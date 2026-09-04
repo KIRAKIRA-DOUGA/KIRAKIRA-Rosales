@@ -10,6 +10,11 @@ import { buildBlockListMongooseFilter } from './BlockService.js'
 import { checkVideoBlockedByKvidService } from './VideoService.js'
 import { logging } from './loggingService.js'
 import { mutateCommentVote } from './CommentVoteMutation.js'
+import {
+	cascadeSoftDeleteUpvoteNotificationsByCommentIdService,
+	createOrRestoreUpvoteNotificationService,
+	softDeleteUpvoteNotificationService,
+} from './UpvoteNotificationService.js'
 
 /**
  * 用户发送视频评论
@@ -461,6 +466,38 @@ const changeCommentVoteService = async (request: { videoId: number; id: string }
 		const UUID = await getUserUuid(uid)
 		if (!UUID) { return { success: false, message: '评论投票失败，UUID 不存在' } }
 		const changed = await mutateCommentVote(request.videoId, request.id, uid, UUID, direction, active)
+
+		// 点赞状态实际变化后再写通知；失败只记日志，不影响投票结果
+		if (changed && direction === 'upvote') {
+			try {
+				const commentId = request.id.toLowerCase()
+				const commentAuthor = await getVideoCommentAuthorById(commentId)
+				if (commentAuthor) {
+					if (active) {
+						await createOrRestoreUpvoteNotificationService({
+							receiverUuid: commentAuthor.UUID,
+							receiverUid: commentAuthor.uid,
+							likerUuid: UUID,
+							likerUid: uid,
+							category: 'video_comment',
+							videoId: request.videoId,
+							commentId,
+						})
+					} else {
+						await softDeleteUpvoteNotificationService({
+							receiverUuid: commentAuthor.UUID,
+							likerUuid: UUID,
+							category: 'video_comment',
+							videoId: request.videoId,
+							commentId,
+						})
+					}
+				}
+			} catch (notifyError) {
+				logging('WARN', active ? '评论点赞成功，但通知写入失败' : '取消评论点赞成功，但通知软删失败', notifyError, { request, uid })
+			}
+		}
+
 		return { success: changed, message: changed ? '评论投票更新成功' : '评论投票状态未改变' }
 	} catch (error) {
 		logging('ERROR', '评论投票失败，事务未完成', error, { request, uid })
@@ -583,6 +620,14 @@ export const deleteSelfVideoCommentService = async (deleteSelfVideoCommentReques
 
 				await session.commitTransaction()
 				session.endSession()
+				try {
+					const deletedCommentId = deleteSelfVideoCommentSelectResult.result[0]._id?.toString()
+					if (deletedCommentId) {
+						await cascadeSoftDeleteUpvoteNotificationsByCommentIdService(deletedCommentId)
+					}
+				} catch (notifyError) {
+					logging('WARN', '删除视频评论成功，但级联软删点赞通知失败', notifyError, { commentRoute, videoId })
+				}
 				return { success: true, message: '删除视频评论成功' }
 			} catch (error) {
 				if (session.inTransaction()) {
@@ -698,6 +743,14 @@ export const adminDeleteVideoCommentService = async (adminDeleteVideoCommentRequ
 
 				await session.commitTransaction()
 				session.endSession()
+				try {
+					const deletedCommentId = deleteSelfVideoCommentSelectResult.result[0]._id?.toString()
+					if (deletedCommentId) {
+						await cascadeSoftDeleteUpvoteNotificationsByCommentIdService(deletedCommentId)
+					}
+				} catch (notifyError) {
+					logging('WARN', '管理员删除视频评论成功，但级联软删点赞通知失败', notifyError, { commentRoute, videoId })
+				}
 				return { success: true, message: '管理员删除视频评论成功' }
 			} catch (error) {
 				if (session.inTransaction()) {
@@ -717,6 +770,32 @@ export const adminDeleteVideoCommentService = async (adminDeleteVideoCommentRequ
 	}
 }
 
+
+/**
+ * 根据评论 MongoDB _id 获取评论作者
+ */
+const getVideoCommentAuthorById = async (commentId: string): Promise<{ UUID: string; uid: number } | undefined> => {
+	try {
+		if (!commentId) {
+			return undefined
+		}
+		const { collectionName, schemaInstance } = VideoCommentSchema
+		type VideoComment = InferSchemaType<typeof schemaInstance>
+		const where: QueryType<VideoComment> = { _id: commentId }
+		const select: SelectType<VideoComment> = { UUID: 1, uid: 1 }
+		const result = await selectDataFromMongoDB<VideoComment>(where, select, schemaInstance, collectionName)
+		if (result.success && result.result && result.result.length === 1) {
+			const comment = result.result[0]
+			if (comment.UUID && typeof comment.uid === 'number') {
+				return { UUID: comment.UUID, uid: comment.uid }
+			}
+		}
+		return undefined
+	} catch (error) {
+		logging('ERROR', '获取评论作者失败', error, { commentId })
+		return undefined
+	}
+}
 
 /**
  * 校验发送视频评论数据是否合法
