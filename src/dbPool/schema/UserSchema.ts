@@ -313,7 +313,7 @@ class General2FAEmailVerificationCodeSchemaFactory {
 	schema = {
 		/** 用户的 UUID - 非空 - 唯一 */
 		uuid: { type: String, required: true, unique: true },
-		/** 验证码绑定的业务名，按业务校验时须与发送时的名称一致 - 非空 */
+		/** 验证码绑定的业务名，按业务校验时须与发送时的名称一致 - 非空 （例如：请求发送一个修改密码的邮箱验证码，该验证码能且仅能在相同业务时验证）*/
 		exclusive: { type: String, required: true },
 		/** 用户的验证码 - 非空 */
 		verificationCode: { type: String, required: true },
