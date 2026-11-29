@@ -16,17 +16,15 @@
  * 首次迁移评论时，从旧点赞表和点踩表取每人最后一条有效记录，时间相同取较大的原记录 ID。
  * 已完成旧版评论单表迁移时，只读 video-comment-votes 的当前状态，避免重新导入已经取消的赞踩。
  * 用原评论的 _id 找到 commentRoute，跳过已删除的评论和旧双表中视频错配的记录。新版使用
- * video-comment-reactions，以 (commentRoute, UUID) 唯一标识赞踩。已迁移到 video-comment-route-votes 的环境直接读取该表。原集合保留用于回退。迁移后按路由重建所有评论的赞数和踩数，包括零。
+ * video-comment-reactions，以 (commentRoute, UUID) 唯一标识赞踩。已迁移到 video-comment-route-votes 的环境直接读取该表。原集合保留用于回退。首次合并后按路由算出每条评论的初始赞数和踩数，包括零。
+ * 已执行过旧版脚本的环境也需重跑本命令。脚本会从评论和已删除评论中移除两个版本号和待核对标记，保留已有赞数和踩数。
  * 旧版本将私人 UUID 用作用户名时，替换成不含身份信息的随机用户名。旧版分组封面地址仍存档，新页面显示默认封面，重新上传后可恢复自定义封面。
  * 两类邮箱验证码缺少 lastVerifierAttemptDate 或值为 null 时，用该记录的 verificationCreatedDate 回填，保留已有校验次数。
  * 若无法取得数值型时间戳，按报错中的集合和记录 ID 核对并修复数据，再重跑迁移。
  * 恢复写入后如需回退，先将新状态迁回旧表，或恢复至经确认的备份。
  *
- * 新版评论列表直接读取缓存总数，登录用户另查自己的状态。增减达到或跨过斐波那契数时，按该方向的
- * 全部明细核对。同一实例合并相同校准版本的增减。部署时先排空旧实例的赞踩请求，再开放新版写入。
- * 用户状态和缓存分两次写入。增量只应用于修改明细前读到的校准版本。若版本已变或增量结果未知，
- * 标记该评论待核对两个方向；后续更新也会接手核对。按明细写回时检查缓存版本，并更新校准版本。
- * 进程中断留下的误差可能保留到下次成功核对，计数长期停在两个阈值之间时也可能长期有偏差。
+ * 用户的赞踩状态改变后，按实际变化增减评论上的数量。如果明细已保存、计数漏写，数量就会有偏差。
+ * 评论列表直接读取这两个数，负数按 0 返回。登录用户另查自己的赞踩状态。
  */
 import { randomBytes } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
@@ -149,6 +147,24 @@ export async function migrateCommentVotes(db) {
 	return true
 }
 
+/** 清理旧版评论赞踩使用的版本号和待核对标记。 */
+async function removeCommentVoteRecountFields(db) {
+	const migrations = db.collection('schema-migrations')
+	const marker = 'remove-comment-vote-recount-fields-pr119'
+	if (await migrations.findOne({ _id: marker })) {
+		return 0
+	}
+	let changed = 0
+	for (const collectionName of ['video-comments', 'removed-video-comments']) {
+		const result = await db.collection(collectionName).updateMany({}, {
+			$unset: { voteRevision: '', voteRecountRevision: '', voteRecountPending: '' },
+		})
+		changed += result.modifiedCount
+	}
+	await migrations.insertOne({ _id: marker, completedAt: new Date() })
+	return changed
+}
+
 function legacyVideoVotes(direction, timeField) {
 	return [
 		{ $match: { invalidFlag: false } },
@@ -255,6 +271,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 		const db = client.db(database)
 		const commentsChanged = await migrateCommentVotes(db)
 		console.info(database, commentsChanged ? '评论赞踩记录迁移完成' : '评论赞踩记录已迁移')
+		console.info(database, '本次移除旧计数字段的评论及已删除评论数', await removeCommentVoteRecountFields(db))
 		const videosChanged = await migrateVideoVotes(db)
 		console.info(database, videosChanged ? '视频赞踩记录迁移完成' : '视频赞踩记录已迁移')
 		console.info(database, '本次替换旧用户名数量', await migratePrivateUsernames(db))

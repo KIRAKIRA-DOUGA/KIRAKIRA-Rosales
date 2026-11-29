@@ -1,7 +1,7 @@
 import mongoose, { InferSchemaType, PipelineStage } from 'mongoose'
 import { GetUserInfoByUidRequestDto } from '../controller/UserControllerDto.js'
 import { AdminDeleteVideoCommentRequestDto, AdminDeleteVideoCommentResponseDto, CancelVideoCommentDownvoteRequestDto, CancelVideoCommentDownvoteResponseDto, CancelVideoCommentUpvoteRequestDto, CancelVideoCommentUpvoteResponseDto, DeleteSelfVideoCommentRequestDto, DeleteSelfVideoCommentResponseDto, EmitVideoCommentDownvoteRequestDto, EmitVideoCommentDownvoteResponseDto, EmitVideoCommentRequestDto, EmitVideoCommentResponseDto, EmitVideoCommentUpvoteRequestDto, EmitVideoCommentUpvoteResponseDto, GetVideoCommentByKvidRequestDto, GetVideoCommentByKvidResponseDto, VideoCommentResult } from '../controller/VideoCommentControllerDto.js'
-import { insertData2MongoDB, selectDataFromMongoDB, deleteOneDataFromMongoDB, selectDataByAggregateFromMongoDB, findOneAndUpdateData4MongoDB, findOneAndUpdateWithOperators4MongoDB, countDataFromMongoDB } from '../dbPool/DbClusterPool.js'
+import { insertData2MongoDB, selectDataFromMongoDB, deleteOneDataFromMongoDB, selectDataByAggregateFromMongoDB, findOneAndUpdateData4MongoDB, findOneAndUpdateWithOperators4MongoDB } from '../dbPool/DbClusterPool.js'
 import { QueryType, SelectType } from '../dbPool/DbClusterPoolTypes.js'
 import { RemovedVideoCommentSchema, VideoCommentSchema, VideoCommentVoteSchema } from '../dbPool/schema/VideoCommentSchema.js'
 import { getNextSequenceValueService } from './SequenceValueService.js'
@@ -336,103 +336,36 @@ export const getVideoCommentListByKvidService = async (getVideoCommentByKvidRequ
 
 
 type CommentVoteDirection = 'upvote' | 'downvote'
-type Counts = { upvoteCount: number; downvoteCount: number }
-type CountBatch = { recountRevision: number | null; upvoteDelta: number; downvoteDelta: number; started: boolean; done: Promise<void> }
+type CountBatch = { upvoteDelta: number; downvoteDelta: number; started: boolean; done: Promise<void> }
 
 const comments = VideoCommentSchema
 const votes = VideoCommentVoteSchema
 const countBatches = new Map<string, CountBatch>()
 
-function crossedFibonacciThreshold(total: number, delta: number) {
-	if (delta === 0) {
-		return false
-	}
-	if (total <= 0) {
-		return true
-	}
-	// 只看本次经过的数，排除起点。从 4 到 6、从 6 到 4 都要核对经过的 5。
-	const before = total - delta
-	const lowest = delta > 0 ? before + 1 : total
-	const highest = delta > 0 ? total : before - 1
-	let current = 1
-	let next = 2
-	while (current < lowest) {
-		const following = current + next
-		current = next
-		next = following
-	}
-	return current <= highest
-}
-
-async function applyCountBatch(commentRoute: string, batch: CountBatch) {
-	const { upvoteDelta, downvoteDelta, recountRevision } = batch
-	let comment
-	try {
-		const updated = await findOneAndUpdateWithOperators4MongoDB(
-			{ commentRoute, voteRecountRevision: recountRevision },
-			{ $inc: { upvoteCount: upvoteDelta, downvoteCount: downvoteDelta, voteRevision: 1 } },
-			comments.schemaInstance, comments.collectionName,
-		)
-		comment = updated.result
-	} catch (error) {
-		// 写入结果未知，重复加减会破坏计数，改用明细恢复。
-		logging('ERROR', '更新评论赞踩计数失败', error, { commentRoute })
-	}
-
-	if (!comment) {
-		// 其他实例的校准可能已经包含本批的部分明细。登记待校准状态，
-		// 后续批次即使抢先更新了 voteRevision，也会接手核对两个方向。
-		const marked = await findOneAndUpdateWithOperators4MongoDB(
-			{ commentRoute }, { $set: { voteRecountPending: true }, $inc: { voteRevision: 1 } },
-			comments.schemaInstance, comments.collectionName,
-		)
-		comment = marked.result
-		if (!comment) {
-			throw new Error('视频评论不存在')
-		}
-	}
-
-	const correction: Partial<Counts> = {}
-	for (const direction of ['upvote', 'downvote'] as const) {
-		const field = direction === 'upvote' ? 'upvoteCount' : 'downvoteCount'
-		const delta = direction === 'upvote' ? upvoteDelta : downvoteDelta
-		if (!comment.voteRecountPending && !crossedFibonacciThreshold(comment[field], delta)) {
-			continue
-		}
-		const count = await countDataFromMongoDB({ commentRoute, direction }, votes.schemaInstance, votes.collectionName, { readPreference: 'primary' })
-		if (count.result === undefined) {
-			throw new Error('获取评论赞踩计数失败')
-		}
-		if (count.result !== comment[field]) {
-			correction[field] = count.result
-		}
-	}
-	if (comment.voteRecountPending || Object.keys(correction).length) {
-		// 版本检查挡住统计期间已更新的缓存；新的校准版本挡住尚未更新缓存的旧明细增量。
-		await findOneAndUpdateWithOperators4MongoDB(
-			{ commentRoute, voteRevision: comment.voteRevision },
-			{ $set: correction, $unset: { voteRecountPending: 1 }, $inc: { voteRevision: 1, voteRecountRevision: 1 } },
-			comments.schemaInstance, comments.collectionName,
-		)
-	}
-}
-
-function queueCountUpdate(commentRoute: string, recountRevision: number | null, upvoteDelta: number, downvoteDelta: number) {
+function queueCountUpdate(commentRoute: string, upvoteDelta: number, downvoteDelta: number) {
 	const previous = countBatches.get(commentRoute)
-	if (previous && !previous.started && previous.recountRevision === recountRevision) {
+	// 同一条评论有一批加减尚未写入时，合在一起更新，减少并发写入次数。
+	if (previous && !previous.started) {
 		previous.upvoteDelta += upvoteDelta
 		previous.downvoteDelta += downvoteDelta
 		return previous.done
 	}
 
-	const batch: CountBatch = { recountRevision, upvoteDelta, downvoteDelta, started: false, done: Promise.resolve() }
+	const batch: CountBatch = { upvoteDelta, downvoteDelta, started: false, done: Promise.resolve() }
 	const flush = async () => {
 		batch.started = true
 		try {
-			await applyCountBatch(commentRoute, batch)
+			const updated = await findOneAndUpdateWithOperators4MongoDB(
+				{ commentRoute },
+				{ $inc: { upvoteCount: batch.upvoteDelta, downvoteCount: batch.downvoteDelta } },
+				comments.schemaInstance, comments.collectionName,
+			)
+			if (!updated.success) {
+				throw new Error(updated.message)
+			}
 		} catch (error) {
-			// 用户的投票已经落库，校准故障单独记录；已登记的待校准状态保留到下次更新。
-			logging('ERROR', '校准评论赞踩计数失败', error, { commentRoute })
+			// 赞踩明细已保存。计数写入结果不确定时，重试可能会重复加减。
+			logging('ERROR', '更新评论赞踩计数失败', error, { commentRoute })
 		} finally {
 			if (countBatches.get(commentRoute) === batch) {
 				countBatches.delete(commentRoute)
@@ -445,7 +378,7 @@ function queueCountUpdate(commentRoute: string, recountRevision: number | null, 
 }
 
 /**
- * 原子设置一个用户对一条评论的点赞或点踩状态，并更新评论上缓存的数量。
+ * 设置用户对评论的赞踩状态，再按实际变化增减评论上的数量。
  * @param videoId 视频 ID
  * @param commentRoute 评论的业务唯一标识
  * @param uuid 当前用户的 UUID
@@ -455,11 +388,10 @@ function queueCountUpdate(commentRoute: string, recountRevision: number | null, 
  */
 const mutateCommentVote = async (videoId: number, commentRoute: string, uuid: string, direction: CommentVoteDirection, active: boolean): Promise<boolean> => {
 	const selected = await selectDataFromMongoDB(
-		{ commentRoute, videoId }, { voteRecountRevision: 1, voteRecountPending: 1 },
+		{ commentRoute, videoId }, { commentRoute: 1 },
 		comments.schemaInstance, comments.collectionName, { readPreference: 'primary' },
 	)
-	const comment = selected.result?.[0]
-	if (!comment) {
+	if (!selected.result?.length) {
 		throw new Error('视频评论不存在')
 	}
 
@@ -475,13 +407,15 @@ const mutateCommentVote = async (videoId: number, commentRoute: string, uuid: st
 		before = deleted.result?.deletedCount ? direction : undefined
 	}
 	const after = active ? direction : undefined
-	const changed = before !== after
-	if (changed || comment.voteRecountPending) {
-		await queueCountUpdate(commentRoute, comment.voteRecountRevision ?? null,
-			Number(after === 'upvote') - Number(before === 'upvote'),
-			Number(after === 'downvote') - Number(before === 'downvote'))
+	if (before === after) {
+		return false
 	}
-	return changed
+	await queueCountUpdate(
+		commentRoute,
+		Number(after === 'upvote') - Number(before === 'upvote'),
+		Number(after === 'downvote') - Number(before === 'downvote'),
+	)
+	return true
 }
 
 /** 四个接口共用鉴权和目标状态的处理。 */
