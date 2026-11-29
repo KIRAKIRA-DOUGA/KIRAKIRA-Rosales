@@ -276,12 +276,14 @@ export type AdminGetUserRolesByUidResponseDto = {
 	result?: {
 		/** 用户的 UID */
 		uid: number;
+		/** 目标用户的 UUID，仅供有权限的管理员更新角色时核对 */
+		uuid: string;
 		/** 用户名 */
-		username: string;
+		username?: string;
 		/** 用户昵称 */
-		userNickname: string;
+		userNickname?: string;
 		/** 用户头像 */
-		avatar: string;
+		avatar?: string;
 		/** 用户的角色 */
 		roles: RbacRole[];
 	};
@@ -293,6 +295,8 @@ export type AdminGetUserRolesByUidResponseDto = {
 export type AdminUpdateUserRoleRequestDto = {
 	/** 目标用户的公开 UID */
 	uid: number;
+	/** 管理员通过角色查询接口取得的同一用户的 UUID */
+	uuid: string;
 	/** 新的角色 */
 	newRoles: string[];
 };

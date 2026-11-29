@@ -2,7 +2,7 @@ import { InferSchemaType, PipelineStage } from 'mongoose'
 import { AdminGetUserRolesByUidRequestDto, AdminGetUserRolesByUidResponseDto, AdminUpdateUserRoleRequestDto, AdminUpdateUserRoleResponseDto, CheckUserRbacParams, CheckUserRbacResult, CreateRbacApiPathRequestDto, CreateRbacApiPathResponseDto, CreateRbacRoleRequestDto, CreateRbacRoleResponseDto, DeleteRbacApiPathRequestDto, DeleteRbacApiPathResponseDto, DeleteRbacRoleRequestDto, DeleteRbacRoleResponseDto, GetRbacApiPathRequestDto, GetRbacApiPathResponseDto, GetRbacRoleRequestDto, GetRbacRoleResponseDto, UpdateApiPathPermissionsForRoleRequestDto, UpdateApiPathPermissionsForRoleResponseDto } from '../controller/RbacControllerDto.js'
 import { checkUserTokenByUuidService } from './UserService.js'
 import { deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
-import { UserAuthSchema, UserInfoSchema } from '../dbPool/schema/UserSchema.js'
+import { UserAuthSchema } from '../dbPool/schema/UserSchema.js'
 import { RbacApiSchema, RbacRoleSchema } from '../dbPool/schema/RbacSchema.js'
 import { v4 as uuidV4 } from 'uuid'
 import { QueryType, SelectType, UpdateType } from '../dbPool/DbClusterPoolTypes.js'
@@ -646,7 +646,7 @@ export const adminUpdateUserRoleService = async (adminUpdateUserRoleRequest: Adm
 			return { success: false, message: '管理员更新用户角色失败，用户 Token 校验未通过' }
 		}
 
-		const { uid, newRoles } = adminUpdateUserRoleRequest
+		const { uid, uuid, newRoles } = adminUpdateUserRoleRequest
 		const uniqueNewRoels = [...new Set(newRoles)]
 
 		const { collectionName: rbacRoleCollectionName, schemaInstance: _rbacRoleSchemaInstance } = RbacRoleSchema
@@ -680,8 +680,9 @@ export const adminUpdateUserRoleService = async (adminUpdateUserRoleRequest: Adm
 		const { collectionName: userAuthCollectionName, schemaInstance: userAuthSchemaInstance } = UserAuthSchema
 		type UserAuth = InferSchemaType<typeof userAuthSchemaInstance>
 
-		const updateApiPathPermissions4RoleWhere: QueryType<UserAuth> = {
+		const targetUser: QueryType<UserAuth> = {
 			uid,
+			UUID: uuid,
 		}
 
 		const now = new Date().getTime()
@@ -690,7 +691,7 @@ export const adminUpdateUserRoleService = async (adminUpdateUserRoleRequest: Adm
 			editDateTime: now,
 		}
 
-		const updateRoles4UserResult = await findOneAndUpdateData4MongoDB<UserAuth>(updateApiPathPermissions4RoleWhere, updateApiPathPermissions4RoleData, userAuthSchemaInstance, userAuthCollectionName, { session }, false)
+		const updateRoles4UserResult = await findOneAndUpdateData4MongoDB<UserAuth>(targetUser, updateApiPathPermissions4RoleData, userAuthSchemaInstance, userAuthCollectionName, { session }, false)
 
 		if (!updateRoles4UserResult.success) {
 			logging('ERROR', '管理员更新用户角色失败，更新失败')
@@ -713,7 +714,7 @@ export const adminUpdateUserRoleService = async (adminUpdateUserRoleRequest: Adm
 
 
 /**
- * 通过 UID 获取一个用户的角色
+ * 管理员通过 UID 获取目标用户的 UUID 和角色
  * @param adminGetUserRolesByUidRequest 通过 UID 获取一个用户的角色的请求载荷
  * @param adminUuid 管理员 UUID
  * @param adminToken 管理员 Token
@@ -757,11 +758,13 @@ export const adminGetUserRolesByUidService = async (adminGetUserRolesByUidReques
 				},
 			},
 			{
-				$unwind: '$userInfo',
+				// 无个人资料的账号同样可以被封禁或解封。
+				$unwind: { path: '$userInfo', preserveNullAndEmptyArrays: true },
 			},
 			{
 				$project: {
 					uid: 1,
+					uuid: '$UUID',
 					username: '$userInfo.username',
 					userNickname: '$userInfo.userNickname',
 					avatar: '$userInfo.avatar',
@@ -771,30 +774,16 @@ export const adminGetUserRolesByUidService = async (adminGetUserRolesByUidReques
 		]
 
 		const { collectionName: userAuthCollectionName, schemaInstance: userAuthSchemaInstance } = UserAuthSchema
-		type UserAuth = InferSchemaType<typeof userAuthSchemaInstance>
+		type AdminUserRoles = NonNullable<AdminGetUserRolesByUidResponseDto['result']>
+		const userRolesResult = await selectDataByAggregateFromMongoDB<AdminUserRoles>(userAuthSchemaInstance, userAuthCollectionName, adminGetUserRolesPipeline)
+		const userRoles = userRolesResult.result?.[0]
 
-		const { schemaInstance: _userInfoSchemaInstance } = UserInfoSchema
-		type UserInfo = InferSchemaType<typeof _userInfoSchemaInstance>
-
-		const { schemaInstance: _rbacRoleSchemaInstance } = RbacRoleSchema
-		type RbacRole = InferSchemaType<typeof _rbacRoleSchemaInstance>
-
-
-		const adminGerUserRolesResult = await selectDataByAggregateFromMongoDB<{
-			uid: UserAuth['uid'];
-			username: UserInfo['username'];
-			userNickname: UserInfo['userNickname'];
-			avatar: UserInfo['avatar'];
-			roles: RbacRole[];
-		}>(userAuthSchemaInstance, userAuthCollectionName, adminGetUserRolesPipeline)
-		const adminGerUserRolesData = adminGerUserRolesResult.result?.[0]
-
-		if (!adminGerUserRolesResult.success || !adminGerUserRolesData) {
+		if (!userRolesResult.success || !userRoles) {
 			logging('ERROR', '通过 UID 获取一个用户的角色失败，查询数据失败')
 			return { success: false, message: '通过 UID 获取一个用户的角色失败，查询数据失败' }
 		}
 
-		return { success: true, message: '通过 UID 获取一个用户的角色成功', result: adminGerUserRolesData }
+		return { success: true, message: '通过 UID 获取一个用户的角色成功', result: userRoles }
 	} catch (error) {
 		logging('ERROR', '通过 UID 获取一个用户的角色时出错，未知错误：', error)
 		return { success: false, message: '通过 UID 获取一个用户的角色时出错，未知错误' }
@@ -883,7 +872,8 @@ const checkUpdateApiPathPermissionsForRoleRequest = (updateApiPathPermissionsFor
 const checkAdminUpdateUserRoleRequest = (adminUpdateUserRoleRequest: AdminUpdateUserRoleRequestDto): boolean => {
 	return (
 		Number.isSafeInteger(adminUpdateUserRoleRequest.uid) && adminUpdateUserRoleRequest.uid >= 0
-		&& !!adminUpdateUserRoleRequest.newRoles && Array.isArray(adminUpdateUserRoleRequest.newRoles)
+		&& typeof adminUpdateUserRoleRequest.uuid === 'string' && adminUpdateUserRoleRequest.uuid.trim().length > 0
+		&& Array.isArray(adminUpdateUserRoleRequest.newRoles)
 		&& adminUpdateUserRoleRequest.newRoles.every(role => typeof role === 'string' && !!role)
 	)
 }
@@ -894,5 +884,5 @@ const checkAdminUpdateUserRoleRequest = (adminUpdateUserRoleRequest: AdminUpdate
  * @returns 合法返回 true, 不合法返回 false
  */
 const checkAdminGetUserRolesByUidRequest = (adminGetUserRolesByUidRequest: AdminGetUserRolesByUidRequestDto): boolean => {
-	return (adminGetUserRolesByUidRequest.uid !== undefined && adminGetUserRolesByUidRequest.uid !== null)
+	return Number.isSafeInteger(adminGetUserRolesByUidRequest.uid) && adminGetUserRolesByUidRequest.uid >= 0
 }

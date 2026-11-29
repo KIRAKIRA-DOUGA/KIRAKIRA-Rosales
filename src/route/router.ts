@@ -869,16 +869,17 @@ router.post('/rbac/updateApiPathPermissionsForRole', updateApiPathPermissionsFor
 
 router.post('/rbac/adminUpdateUserRole', adminUpdateUserRoleController) // 管理员更新用户角色 // WARN: 仅限管理员
 // https://localhost:30000/rbac/adminUpdateUserRole
-// cookie: uuid, token
+// cookie: uuid, token（管理员自己的登录凭据）
 // {
 // 	"uid": 123,
+// 	"uuid": "<从管理员角色查询接口取得的目标用户 UUID>",
 // 	"newRoles": [
 // 		"administrator",
 // 		"user"
 // 	]
 // }
 
-router.get('/rbac/adminGetUserRolesByUid', adminGetUserRolesByUidController) // 通过 UID 获取一个用户的角色
+router.get('/rbac/adminGetUserRolesByUid', adminGetUserRolesByUidController) // 管理员通过 UID 获取目标用户的角色和 UUID
 // https://localhost:30000/rbac/adminGetUserRolesByUid
 // cookie: uuid, token
 //
