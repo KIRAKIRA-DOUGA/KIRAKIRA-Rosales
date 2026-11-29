@@ -16,28 +16,36 @@ import { logging } from './loggingService.js'
 // 旧版封面文件名含有创建者的用户 UUID，改用默认封面，用户可重新上传。
 const legacyGroupCover = /feed-group-cover-(?:[a-z0-9]{24}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})-/i
 
-// 分组在库内使用 UUID 关联账号，返回给客户端时一次查询所有成员的公开 UID。
+// 分组在库内使用 UUID 关联账号，返回给客户端时一次查询创建者和成员的公开 UID。
 async function publicFeedGroups(groups: InferSchemaType<typeof FeedGroupSchema.schemaInstance>[], session?: ClientSession): Promise<GetFeedGroupListResponseDto['result']> {
-	const members = [...new Set(groups.flatMap(group => group.uuidList ?? []))]
+	const accountUuids = [...new Set(groups.flatMap(group => [group.feedGroupCreatorUuid, ...(group.uuidList ?? [])]))]
 	const uidByUuid = new Map<string, number>()
-	if (members.length) {
+	if (accountUuids.length) {
 		const { collectionName, schemaInstance } = UserAuthSchema
-		const accounts = await selectDataFromMongoDB({ UUID: { $in: members } }, { UUID: 1, uid: 1 }, schemaInstance, collectionName, { session })
-		if (!accounts.success) {
-			throw new Error('获取分组成员的公开 UID 失败')
+		const accounts = await selectDataFromMongoDB({ UUID: { $in: accountUuids } }, { UUID: 1, uid: 1 }, schemaInstance, collectionName, { session })
+		if (!accounts.success || !accounts.result) {
+			throw new Error('获取分组创建者和成员的公开 UID 失败')
 		}
 		for (const account of accounts.result) {
 			uidByUuid.set(account.UUID, account.uid)
 		}
 	}
-	return groups.map(group => ({
-		feedGroupUuid: group.feedGroupUuid,
-		feedGroupName: group.feedGroupName,
-		uidList: (group.uuidList ?? []).map(uuid => uidByUuid.get(uuid)).filter(uid => uid !== undefined),
-		customCover: legacyGroupCover.test(group.customCover ?? '') ? undefined : group.customCover,
-		editDateTime: group.editDateTime,
-		createDateTime: group.createDateTime,
-	}))
+	return groups.map(group => {
+		const feedGroupCreatorUid = uidByUuid.get(group.feedGroupCreatorUuid)
+		if (!Number.isSafeInteger(feedGroupCreatorUid)) {
+			throw new Error('找不到分组创建者的公开 UID')
+		}
+
+		return {
+			feedGroupUuid: group.feedGroupUuid,
+			feedGroupName: group.feedGroupName,
+			feedGroupCreatorUid,
+			uidList: (group.uuidList ?? []).map(uuid => uidByUuid.get(uuid)).filter(uid => uid !== undefined),
+			customCover: legacyGroupCover.test(group.customCover ?? '') ? undefined : group.customCover,
+			editDateTime: group.editDateTime,
+			createDateTime: group.createDateTime,
+		}
+	})
 }
 
 /**
@@ -310,7 +318,7 @@ export const createFeedGroupService = async (createFeedGroupRequest: CreateFeedG
  * @param addNewUser2FeedGroupRequest 向一个动态分组中添加新的 UID 的请求载荷
  * @param uuid 用户的 UUID
  * @param token 用户的 token
- * @returns 成功时返回已提交的分组及成员公开 UID；读取成员失败时回滚并返回失败。
+ * @returns 成功时返回分组资料，包含创建者和成员的公开 UID。读取账号失败时回滚并返回失败。
  */
 export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: AddNewUid2FeedGroupRequestDto, uuid: string, token: string): Promise<AddNewUid2FeedGroupResponseDto> => {
 	let session: ClientSession | false = false
@@ -420,7 +428,7 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
  * @param removeUidFromFeedGroupRequest 从一个动态分组中移除 UID 的请求载荷
  * @param uuid 用户的 UUID
  * @param token 用户的 token
- * @returns 成功时返回已提交的分组及成员公开 UID；读取成员失败时回滚并返回失败。
+ * @returns 成功时返回分组资料，包含创建者和成员的公开 UID。读取账号失败时回滚并返回失败。
  */
 export const removeUidFromFeedGroupService = async (removeUidFromFeedGroupRequest: RemoveUidFromFeedGroupRequestDto, uuid: string, token: string): Promise<RemoveUidFromFeedGroupResponseDto> => {
 	let session: ClientSession | false = false
@@ -599,7 +607,7 @@ export const getFeedGroupCoverUploadSignedUrlService = async (uuid: string, toke
  * @param createOrEditFeedGroupInfoRequest 创建或更新动态分组信息的请求载荷
  * @param uuid 用户的 UUID
  * @param token 用户的 token
- * @returns 成功时返回已提交的分组及成员公开 UID；读取成员失败时回滚并返回失败。
+ * @returns 成功时返回分组资料，包含创建者和成员的公开 UID。读取账号失败时回滚并返回失败。
  */
 export const createOrEditFeedGroupInfoService = async (createOrEditFeedGroupInfoRequest: CreateOrEditFeedGroupInfoRequestDto, uuid: string, token: string): Promise<CreateOrEditFeedGroupInfoResponseDto> => {
 	let session: ClientSession | false = false
