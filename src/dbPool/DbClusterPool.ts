@@ -376,8 +376,8 @@ export const updateData4MongoDB = async <T, P = DbPoolOptionsMarkerType>(where: 
 }
 
 /**
- * 更新一条匹配的记录。
- * @param where 查询条件，应能唯一定位要更新的记录
+ * 从数据库中寻找一条匹配的数据并更新，默认返回更新后的结果 // WARN 请在业务中避免查询条件匹配到多条数据，如果匹配到多条数据，则只会更新第一条，造成数据不匹配！
+ * @param where 查询条件 // WARN 请在业务中避免查询条件匹配到多条数据，如果匹配到多条数据，则只会更新第一条，造成数据不匹配！
  * @param update 需要更新的数据
  * @param schema MongoDB Schema 对象
  * @param collectionName 查询数据时使用的 MongoDB 集合的名字（输入单数名词会自动创建该名词的复数形式的集合名）
