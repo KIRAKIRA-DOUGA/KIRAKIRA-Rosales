@@ -28,8 +28,8 @@ export class VideoWatchRecordSchemaFactory {
 	/** Mongoose Schema 实例 */
 	schemaInstance = new Schema(this.schema)
 
-	/** 按用户 UUID、视频 ID 和日期键 `watchDate` 声明联合唯一索引。 */
 	constructor() {
+		// 按用户 UUID、视频 ID 和日期键 `watchDate` 声明联合唯一索引。
 		this.schemaInstance.index({ UUID: 1, videoId: 1, watchDate: 1 }, { unique: true })
 	}
 }

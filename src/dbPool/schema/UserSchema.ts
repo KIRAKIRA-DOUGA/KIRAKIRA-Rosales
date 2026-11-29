@@ -272,8 +272,8 @@ class UserTotpAuthenticatorSchemaFactory {
 	/** Mongoose Schema 实例 */
 	schemaInstance = new Schema(this.schema)
 
-	/** 为用户 UUID 和验证器密钥声明联合唯一索引。 */
 	constructor() {
+		// 为用户 UUID 和验证器密钥声明联合唯一索引。
 		this.schemaInstance.index({ UUID: 1, secret: 1 }, { unique: true })
 	}
 }
