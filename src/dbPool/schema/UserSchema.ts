@@ -323,7 +323,10 @@ class General2FAEmailVerificationCodeSchemaFactory {
 		totalCreateTimesToday: { type: Number, required: true },
 		/** 用户今日连续请求验证该验证码的次数，用于防止滥用 - 非空 */
 		totalVerifierTimesToday: { type: Number, required: true },
-		/** 当日校验次数对应的时间戳（毫秒），发送或尝试校验验证码时更新 */
+		/**
+		 * 上一次发送或校验验证码的时间（毫秒）。
+		 * 例如，今天已试过 3 次，今天重发验证码后再试算第 4 次。到了明天，再试就算第 1 次。
+		 */
 		lastVerifierAttemptDate: { type: Number, required: true },
 		/** 该验证码是否已经用于一次验证，用于防止滥用 - 非空 */
 		used: { type: Boolean, required: true },
@@ -363,7 +366,10 @@ class GeneralEmailVerificationCodeSchemaFactory {
 		totalCreateTimesToday: { type: Number, required: true },
 		/** 用户今日连续请求验证该验证码的次数，用于防止滥用 - 非空 */
 		totalVerifierTimesToday: { type: Number, required: true },
-		/** 当日校验次数对应的时间戳（毫秒），发送或尝试校验验证码时更新 */
+		/**
+		 * 上一次发送或校验验证码的时间（毫秒）。
+		 * 例如，今天已试过 3 次，今天重发验证码后再试算第 4 次。到了明天，再试就算第 1 次。
+		 */
 		lastVerifierAttemptDate: { type: Number, required: true },
 		/** 该验证码是否已经用于一次验证，用于防止滥用 - 非空 */
 		used: { type: Boolean, required: true },
