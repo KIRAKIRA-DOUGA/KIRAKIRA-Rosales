@@ -72,16 +72,15 @@ export const checkUserByRbac = async (params: CheckUserRbacParams, token?: strin
 }
 
 /**
- * 在 Controller 层通过登录凭据和 RBAC 检查发起人的权限
+ * 在 Controller 层检查 RBAC 权限。先用 UUID 和登录凭据验证发起人，需要时再按公开 UID 检查被操作用户的角色权限。
  * 该函数是 checkUserByRbac 的二次封装，包含校验失败时 ctx 中状态码和错误信息的补全功能，并返回简单的 boolean 类型结果，该结果用于在 Controller 中判断后续代码是否需要继续执行
  * @param params 通过 RBAC 检查用户的权限的参数
  * @param ctx koa context
  * @returns boolean 类型的权限检查结果，通过返回 true，不通过返回 false
  */
-export const isPassRbacCheck = async (params: { uuid: string; apiPath: string }, ctx: koaCtx): Promise<boolean> => {
+export const isPassRbacCheck = async (params: CheckUserRbacParams, ctx: koaCtx): Promise<boolean> => {
 	try {
-		const { uuid, apiPath } = params
-		const rbacCheckResult = await checkUserByRbac({ uuid, apiPath }, ctx.cookies.get('token'))
+		const rbacCheckResult = await checkUserByRbac(params, ctx.cookies.get('token'))
 		const { status: rbacStatus, message: rbacMessage } = rbacCheckResult
 		if (rbacStatus !== 200) {
 			ctx.status = rbacStatus

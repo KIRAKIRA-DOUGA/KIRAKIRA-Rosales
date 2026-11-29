@@ -1,7 +1,6 @@
 import { limitPageSize, parseInteger } from '../common/ValidTool.js'
 import { addNewUid2FeedGroupService, administratorApproveFeedGroupInfoChangeService, administratorDeleteFeedGroupService, createFeedGroupService, createOrEditFeedGroupInfoService, deleteFeedGroupService, followingUploaderService, getFeedContentService, getFeedGroupCoverUploadSignedUrlService, getFeedGroupListService, getFollowerListService, getFollowingListService, getFollowStatsService, removeUidFromFeedGroupService, unfollowingUploaderService } from '../service/FeedService.js'
-import { checkUserByRbac, isPassRbacCheck } from '../service/RbacService.js'
-import { logging } from '../service/loggingService.js'
+import { isPassRbacCheck } from '../service/RbacService.js'
 import { koaCtx, koaNext } from '../type/koaTypes.js'
 import { AddNewUid2FeedGroupRequestDto, AdministratorApproveFeedGroupInfoChangeRequestDto, AdministratorDeleteFeedGroupRequestDto, CreateFeedGroupRequestDto, CreateOrEditFeedGroupInfoRequestDto, DeleteFeedGroupRequestDto, FollowingUploaderRequestDto, GetFeedContentRequestDto, GetFollowListRequestDto, GetFollowStatsRequestDto, RemoveUidFromFeedGroupRequestDto, UnfollowingUploaderRequestDto } from './FeedControllerDto.js'
 
@@ -15,6 +14,7 @@ export const followingUploaderController = async (ctx: koaCtx, next: koaNext) =>
 	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
 	const data = ctx.request.body as Partial<FollowingUploaderRequestDto>
+
 	// RBAC 权限验证
 	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path }, ctx)) {
 		return
@@ -22,14 +22,8 @@ export const followingUploaderController = async (ctx: koaCtx, next: koaNext) =>
 
 	// RBAC 权限验证，对于关注目标用户
 	const followingUid = data?.followingUid
-	if (followingUid !== undefined) {
-		const permission = await checkUserByRbac({ uid: followingUid, apiPath: ctx.path })
-		if (permission.status !== 200) {
-			ctx.status = permission.status
-			ctx.body = permission.message
-			logging('WARN', `RBAC - ${permission.status} - ${permission.message}`)
-			return
-		}
+	if (followingUid !== undefined && !await isPassRbacCheck({ uid: followingUid, apiPath: ctx.path }, ctx)) {
+		return
 	}
 
 	const feedingUploaderRequest: FollowingUploaderRequestDto = {
