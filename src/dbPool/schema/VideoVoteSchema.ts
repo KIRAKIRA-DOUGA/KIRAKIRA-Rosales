@@ -19,7 +19,10 @@ class VideoVoteSchemaFactory {
 	collectionName = 'video-votes'
 	/** Mongoose Schema 实例 */
 	schemaInstance = new Schema(this.schema, { collection: this.collectionName })
-		.index({ videoId: 1, UUID: 1 }, { unique: true })
-		.index({ videoId: 1, direction: 1 })
+
+	/** 每个用户对同一视频只能保留一条赞踩记录。 */
+	constructor() {
+		this.schemaInstance.index({ videoId: 1, UUID: 1 }, { unique: true })
+	}
 }
 export const VideoVoteSchema = new VideoVoteSchemaFactory()

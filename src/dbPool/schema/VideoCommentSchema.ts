@@ -128,7 +128,10 @@ class VideoCommentVoteSchemaFactory {
 	collectionName = 'video-comment-reactions'
 	/** Mongoose Schema 实例 */
 	schemaInstance = new Schema(this.schema, { collection: this.collectionName })
-		.index({ commentRoute: 1, UUID: 1 }, { unique: true })
-		.index({ commentRoute: 1, direction: 1 })
+
+	/** 每个用户对同一条评论只能保留一条赞踩记录。 */
+	constructor() {
+		this.schemaInstance.index({ commentRoute: 1, UUID: 1 }, { unique: true })
+	}
 }
 export const VideoCommentVoteSchema = new VideoCommentVoteSchemaFactory()

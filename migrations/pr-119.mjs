@@ -230,8 +230,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 		console.info(database, commentsChanged ? '评论赞踩记录迁移完成' : '评论赞踩记录已迁移')
 		const videosChanged = await migrateVideoVotes(db)
 		console.info(database, videosChanged ? '视频赞踩记录迁移完成' : '视频赞踩记录已迁移')
-		// 初始化标识用于读取展示偏好，部署时为已有账号显式建立查询索引。
-		await db.collection('user-auths').createIndex({ userDataBootstrapHint: 1 }, { sparse: true })
 		console.info(database, '本次替换旧用户名数量', await migratePrivateUsernames(db))
 	} finally {
 		await client.close()
