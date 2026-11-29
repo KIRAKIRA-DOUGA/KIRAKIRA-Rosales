@@ -256,7 +256,7 @@ class UserTotpAuthenticatorSchemaFactory {
 		recoveryCodeHash: { type: String },
 		/** 备份码 */
 		backupCodeHash: { type: [String] },
-		/** 用于生成验证器绑定二维码的 otpauth URI */
+		/** 用于生成验证器绑定二维码的 otpauth URI - 唯一 */
 		otpAuth: { type: String, unique: true },
 		/** 尝试次数 */
 		attempts: { type: Number },
@@ -324,7 +324,7 @@ class General2FAEmailVerificationCodeSchemaFactory {
 		/** 用户今日连续请求验证该验证码的次数，用于防止滥用 - 非空 */
 		totalVerifierTimesToday: { type: Number, required: true },
 		/**
-		 * 上一次发送或校验验证码的时间（毫秒）。
+		 * 上一次发送或校验验证码的时间（毫秒） - 非空
 		 * 例如，今天已试过 3 次，今天重发验证码后再试算第 4 次。到了明天，再试就算第 1 次。
 		 */
 		lastVerifierAttemptDate: { type: Number, required: true },
@@ -367,7 +367,7 @@ class GeneralEmailVerificationCodeSchemaFactory {
 		/** 用户今日连续请求验证该验证码的次数，用于防止滥用 - 非空 */
 		totalVerifierTimesToday: { type: Number, required: true },
 		/**
-		 * 上一次发送或校验验证码的时间（毫秒）。
+		 * 上一次发送或校验验证码的时间（毫秒） - 非空
 		 * 例如，今天已试过 3 次，今天重发验证码后再试算第 4 次。到了明天，再试就算第 1 次。
 		 */
 		lastVerifierAttemptDate: { type: Number, required: true },

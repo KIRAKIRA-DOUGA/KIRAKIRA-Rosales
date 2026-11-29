@@ -53,7 +53,7 @@ const VideoSubCommentIdSchema = {
 class VideoCommentSchemaFactory {
 	/** MongoDB Schema */
 	schema = {
-		/** 评论的业务唯一标识，例如 `1.2.3` 表示 1 号视频第 2 条评论的第 3 条回复 - 非空 */
+		/** 评论的业务唯一标识，例如 `1.2.3` 表示 1 号视频第 2 条评论的第 3 条回复 - 非空 - 唯一 */
 		commentRoute: { type: String, required: true, unique: true },
 		/** KVID 视频 ID - 非空 */
 		videoId: { type: Number, required: true },
