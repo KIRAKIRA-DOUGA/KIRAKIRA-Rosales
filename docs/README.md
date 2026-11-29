@@ -20,7 +20,7 @@ KIRAKIRA-Rosales 由 TypeScript 编写。因为 TypeScript 的类型检查能够
 后端的生产环境部署在 AWS 的 EKS 集群中。
 后端依赖于一个 MongoDB 数据库集群和一个 Elasticsearch 搜索引擎集群，它们同样部署在 AWS EKS 中。
 
-对于存储，MongoDB 和 Elasticsearch 产生的数据被存储在挂载在 AWS EKS 上的 AWS EBS(Elastic Block Store) 块存储中，图片和视频文件则由 Cloudflare 的 R2、Images 和 Stream 存储。
+对于存储，MongoDB 和 Elasticsearch 产生的数据被存储在挂载在 AWS EKS 上的 AWS EBS(Elastic Block Store) 块存储中，历史图片和视频使用 Cloudflare 的 R2、Images 和 Stream。新投稿可按账号启用腾讯云 COS、SCF 和 DASH 签名播放，部署步骤见[腾讯云视频服务](tencent-video.md)。
 
 [![](https://img.shields.io/badge/-JavaScript-F7DF1E?style=flat-square&logo=javascript&logoColor=black)](https://tc39.es)
 [![](https://img.shields.io/badge/-TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
@@ -455,5 +455,5 @@ docker buildx build --platform linux/amd64,linux/arm64 -t <username>/<repo-name>
 > 生产环境及容器镜像环境也不要忘记配置环境变量！
 
 ## 六、开源与安全
-* 本项目遵守 BSD-3-Clause license 开源协议。
+* 本项目采用 [GNU Affero General Public License v3.0 only（AGPL-3.0）](../LICENSE)。
 * 一般问题请创建 Issue，涉及隐私或报告安全问题请前往 [Discord 频道](https://discord.gg/maveEWn6VP)。

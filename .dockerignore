@@ -11,7 +11,9 @@
 .vscode
 
 crowdin.yml
+deploy-package.tgz
 dist
+build
 Dockerfile
 local
 node_modules

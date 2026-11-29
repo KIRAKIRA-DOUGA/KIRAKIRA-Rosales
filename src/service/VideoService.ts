@@ -1,146 +1,130 @@
 import { Client } from '@elastic/elasticsearch'
-import mongoose, { ClientSession, InferSchemaType, PipelineStage } from 'mongoose'
+import { ClientSession, InferSchemaType, PipelineStage } from 'mongoose'
 import { createCloudflareImageUploadSignedUrl } from '../cloudflare/index.js'
+import { abortAndEndSession, commitAndEndSession, createAndStartSession } from '../common/MongoDBSessionTool.js'
 import { isEmptyObject } from '../common/ObjectTool.js'
 import { generateSecureRandomString } from '../common/RandomTool.js'
 import { CreateOrUpdateBrowsingHistoryRequestDto } from '../controller/BrowsingHistoryControllerDto.js'
-import { ApprovePendingReviewVideoRequestDto, ApprovePendingReviewVideoResponseDto, CheckVideoBlockedByKvidResponseDto, CheckVideoExistRequestDto, CheckVideoExistResponseDto, DeleteVideoRequestDto, DeleteVideoResponseDto, EditVideoRequestDto, EditVideoResponseDto, GetVideoByKvidRequestDto, GetVideoByKvidResponseDto, GetVideoByUidRequestDto, GetVideoByUidResponseDto, GetVideoCoverUploadSignedUrlResponseDto, GetVideoFileTusEndpointRequestDto, PendingReviewVideoResponseDto, SearchVideoByKeywordRequestDto, SearchVideoByKeywordResponseDto, SearchVideoByVideoTagIdRequestDto, SearchVideoByVideoTagIdResponseDto, ThumbVideoResponseDto, UploaderGetVideoByKvidRequestDto, UploaderGetVideoByKvidResponseDto, UploadVideoRequestDto, UploadVideoResponseDto, VideoPartDto } from '../controller/VideoControllerDto.js'
+import { ApprovePendingReviewVideoRequestDto, ApprovePendingReviewVideoResponseDto, CheckVideoBlockedByKvidResponseDto, CheckVideoExistRequestDto, CheckVideoExistResponseDto, DeleteVideoRequestDto, DeleteVideoResponseDto, EditVideoRequestDto, EditVideoResponseDto, GetSelfVideosResponseDto, GetVideoByKvidRequestDto, GetVideoByKvidResponseDto, GetVideoByUidRequestDto, GetVideoByUidResponseDto, GetVideoCoverUploadSignedUrlResponseDto, GetVideoFileTusEndpointRequestDto, PendingReviewVideoResponseDto, SearchVideoByKeywordRequestDto, SearchVideoByKeywordResponseDto, SearchVideoByVideoTagIdRequestDto, SearchVideoByVideoTagIdResponseDto, ThumbVideoResponseDto, UploaderGetVideoByKvidRequestDto, UploaderGetVideoByKvidResponseDto, UploadVideoRequestDto, UploadVideoResponseDto } from '../controller/VideoControllerDto.js'
 import { DbPoolOptions, deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB, findOneAndPlusByMongodbId, insertIfNotExist, isQueryResultsEmpty } from '../dbPool/DbClusterPool.js'
 import { OrderByType, QueryType, SelectType, UpdateType } from '../dbPool/DbClusterPoolTypes.js'
 import { UserInfoSchema } from '../dbPool/schema/UserSchema.js'
+import { VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
 import { RemovedVideoSchema, VideoSchema } from '../dbPool/schema/VideoSchema.js'
-import { deleteDataFromElasticsearchCluster, insertData2ElasticsearchCluster, searchDataFromElasticsearchCluster, updateData4ElasticsearchCluster } from '../elasticsearchPool/ElasticsearchClusterPool.js'
+import { deleteDataFromElasticsearchCluster, searchDataFromElasticsearchCluster, updateData4ElasticsearchCluster } from '../elasticsearchPool/ElasticsearchClusterPool.js'
 import { EsSchema2TsType } from '../elasticsearchPool/ElasticsearchClusterPoolTypes.js'
 import { VideoDocument } from '../elasticsearchPool/template/VideoDocument.js'
 import { createOrUpdateBrowsingHistoryService } from './BrowsingHistoryService.js'
 import { getNextSequenceValueEjectService } from './SequenceValueService.js'
 import { checkUserTokenByUuidService, checkUserTokenService, getUserUid, getUserUuid } from './UserService.js'
-import { FollowingSchema } from '../dbPool/schema/FeedSchema.js'
 import { buildBlockListMongooseFilter, checkBlockUserService, checkIsBlockedByOtherUserService } from './BlockService.js'
 import { logging } from './loggingService.js'
 import { VideoWatchRecordSchema } from '../dbPool/schema/VideoWatchRecordSchema.js'
 import { checkUserHasDownvoted, checkUserHasUpvoted, getVideoDownvoteCount, getVideoUpvoteCount } from './VideoVoteService.js'
 import { getTodayBeginTimestampAndEndTimestamp } from '../common/DateTool.js'
-import { abortAndEndSession, commitAndEndSession, createAndStartSession } from '../common/MongoDBSessionTool.js'
+import { getVideoPartLinksService, summarizeCreatorVideoStatusService, validateVideoAssetsService } from './VideoAssetService.js'
 
 /**
  * 上传视频
  * @param uploadVideoRequest 上传视频请求携带的请求载荷
- * @param esClient Elasticsearch 客户端连接
+ * @param uuid 当前登录用户的私有 UUID
+ * @param token 当前登录用户的会话凭证
  * @returns 上传视频的结果
  */
-export const uploadVideoService = async (uploadVideoRequest: UploadVideoRequestDto, uid: number, token: string, esClient?: Client): Promise<UploadVideoResponseDto> => {
+export const uploadVideoService = async (uploadVideoRequest: UploadVideoRequestDto, uuid: string, token: string): Promise<UploadVideoResponseDto> => {
+	let session: ClientSession | undefined
 	try {
-		if (checkUploadVideoRequest(uploadVideoRequest) && esClient && !isEmptyObject(esClient)) {
-			if (!(await checkUserTokenService(uid, token)).success) {
-				logging('ERROR', '上传视频失败，用户校验未通过')
-				return { success: false, message: '上传视频失败，用户校验未通过' }
-			}
-
-			if (uploadVideoRequest.uploaderId !== uid) {
-				logging('ERROR', '上传视频失败, UID 与 cookie 不相符')
-				return { success: false, message: '上传视频失败, 账户未对齐' }
-			}
-
-			const UUID = await getUserUuid(uid) // FIXME: 这是一个临时解决方法，应该使用 cookie 中的 uuid
-			if (!UUID) {
-				logging('ERROR', '上传视频失败，UUID 不存在', undefined, { uid })
-				return { success: false, message: '上传视频失败，UUID 不存在' }
-			}
-
-			// 启动事务
-			const session = await mongoose.startSession()
-			session.startTransaction()
-
-			const __VIDEO_SEQUENCE_EJECT__ = [9, 42, 233, 404, 2233, 10388, 10492, 114514] // 生成 KVID 时要跳过的数字
-			const videoIdNextSequenceValueResult = await getNextSequenceValueEjectService('video', __VIDEO_SEQUENCE_EJECT__, 1, 1, session)
-			const videoId = videoIdNextSequenceValueResult.sequenceValue
-			if (videoIdNextSequenceValueResult?.success && videoId !== null && videoId !== undefined) {
-				// 准备视频数据
-				const nowDate = new Date().getTime()
-				const title = uploadVideoRequest.title
-				const description = uploadVideoRequest.description
-				const videoCategory = uploadVideoRequest.videoCategory
-				const videoPart = uploadVideoRequest.videoPart.map(video => ({ ...video, editDateTime: nowDate }))
-				const videoTagList = uploadVideoRequest.videoTagList.map(tag => ({ ...tag, editDateTime: nowDate }))
-
-				// 准备上传到 MongoDB 的数据
-				const { collectionName, schemaInstance } = VideoSchema
-				type Video = InferSchemaType<typeof schemaInstance>
-
-				const video: Video = {
-					videoId,
-					videoPart: videoPart as Video['videoPart'], // TODO: Mongoose issue: #12420
-					title,
-					image: uploadVideoRequest.image,
-					uploadDate: nowDate,
-					watchedCount: 0,
-					uploaderUUID: UUID,
-					uploaderId: uploadVideoRequest.uploaderId,
-					duration: uploadVideoRequest.duration,
-					description,
-					videoCategory,
-					copyright: uploadVideoRequest.copyright,
-					originalAuthor: uploadVideoRequest.originalAuthor,
-					originalLink: uploadVideoRequest.originalLink,
-					pushToFeed: uploadVideoRequest.pushToFeed,
-					ensureOriginal: uploadVideoRequest.ensureOriginal,
-					videoTagList: videoTagList as Video['videoTagList'], // TODO: Mongoose issue: #12420
-					pendingReview: true,
-					editDateTime: nowDate,
-				}
-
-				// 准备上传到 Elasticsearch 的数据
-				const { indexName: esIndexName, schema: videoEsSchema } = VideoDocument
-				const videoEsData: EsSchema2TsType<typeof videoEsSchema> = {
-					title,
-					description,
-					kvid: videoId,
-					videoCategory,
-					videoTagList,
-				}
-
-				try {
-					const insert2MongoDBPromise = insertData2MongoDB<Video>(video, schemaInstance, collectionName, { session })
-					const refreshFlag = true
-					const insert2ElasticsearchPromise = insertData2ElasticsearchCluster(esClient, esIndexName, videoEsSchema, videoEsData, refreshFlag)
-					const [insert2MongoDBResult, insert2ElasticsearchResult] = await Promise.all([insert2MongoDBPromise, insert2ElasticsearchPromise])
-
-					if (insert2MongoDBResult.success && insert2ElasticsearchResult.success) {
-						await session.commitTransaction()
-						session.endSession()
-						return { success: true, videoId, message: '视频上传成功' }
-					} else {
-						if (session.inTransaction()) {
-							await session.abortTransaction()
-						}
-						session.endSession()
-						logging('ERROR', '视频上传失败，数据无法导入数据库或搜索引擎')
-						return { success: false, message: '视频上传失败，数据无法导入数据库或搜索引擎' }
-					}
-				} catch (error) {
-					if (session.inTransaction()) {
-						await session.abortTransaction()
-					}
-					session.endSession()
-					logging('ERROR', '视频上传失败，数据无法导入数据库，错误：', error)
-					return { success: false, message: '视频上传失败，无法记录视频信息' }
-				}
-			} else {
-				if (session.inTransaction()) {
-					await session.abortTransaction()
-				}
-				session.endSession()
-				logging('ERROR', '获取视频自增 ID 失败', undefined, { uploadVideoRequest })
-				return { success: false, message: '视频上传失败，获取视频 ID 失败' }
-			}
-		} else {
-			logging('ERROR', `上传视频时的字段校验未通过或 Es 客户端未连接，用户ID：${uploadVideoRequest.uploaderId}`)
-			return { success: false, message: '上传时携带的参数不正确或搜索引擎客户端未连接' }
+		if (!checkUploadVideoRequest(uploadVideoRequest)) {
+			logging('ERROR', '上传视频失败，请求参数不正确')
+			return { success: false, message: '上传视频失败，请求参数不正确' }
 		}
+
+		if (!(await checkUserTokenByUuidService(uuid, token)).success) {
+			logging('ERROR', '上传视频失败，用户校验未通过')
+			return { success: false, message: '上传视频失败，用户校验未通过' }
+		}
+
+		const uploaderId = await getUserUid(uuid)
+		if (!uploaderId) {
+			logging('ERROR', '上传视频失败，找不到上传者账号')
+			return { success: false, message: '上传视频失败，找不到上传者账号' }
+		}
+
+		session = await createAndStartSession()
+		if (!await validateVideoAssetsService(uploadVideoRequest, uuid, uploaderId, session)) {
+			return { success: false, message: '投稿失败，请检查素材或重新获取上传凭证' }
+		}
+
+		const __VIDEO_SEQUENCE_EJECT__ = [9, 42, 233, 404, 2233, 10388, 10492, 114514] // 生成 KVID 时要跳过的数字
+		const videoIdNextSequenceValueResult = await getNextSequenceValueEjectService('video', __VIDEO_SEQUENCE_EJECT__, 1, 1, session)
+		const videoId = videoIdNextSequenceValueResult.sequenceValue
+		if (videoIdNextSequenceValueResult?.success && videoId !== null && videoId !== undefined) {
+			// 准备视频数据
+			const nowDate = new Date().getTime()
+			const title = uploadVideoRequest.title
+			const description = uploadVideoRequest.description
+			const videoCategory = uploadVideoRequest.videoCategory
+			const videoPart = uploadVideoRequest.videoPart.map(({ id, videoPartTitle, assetId, link }) => ({
+				id,
+				videoPartTitle,
+				...(assetId ? { assetId } : { link }),
+				editDateTime: nowDate,
+			}))
+			const hasAssets = uploadVideoRequest.videoPart.some(part => Boolean(part.assetId))
+			const image = hasAssets && uploadVideoRequest.image === 'default' ? process.env.VIDEO_DEFAULT_COVER || '' : uploadVideoRequest.image
+			const coverAssetId = hasAssets ? uploadVideoRequest.image.match(/\/covers\/([a-f0-9]{32})\.jpg$/)?.[1] : undefined
+			const videoTagList = uploadVideoRequest.videoTagList.map(tag => ({ ...tag, editDateTime: nowDate }))
+
+			// 准备上传到 MongoDB 的数据
+			const { collectionName, schemaInstance } = VideoSchema
+			type Video = InferSchemaType<typeof schemaInstance>
+
+			const video: Video = {
+				videoId,
+				videoPart: videoPart as Video['videoPart'], // TODO: Mongoose issue: #12420
+				title,
+				image,
+				coverAssetId,
+				uploadDate: nowDate,
+				watchedCount: 0,
+				uploaderUUID: uuid,
+				uploaderId,
+				duration: uploadVideoRequest.duration,
+				description,
+				videoCategory,
+				copyright: uploadVideoRequest.copyright,
+				originalAuthor: uploadVideoRequest.originalAuthor,
+				originalLink: uploadVideoRequest.originalLink,
+				pushToFeed: uploadVideoRequest.pushToFeed,
+				ensureOriginal: uploadVideoRequest.ensureOriginal,
+				videoTagList: videoTagList as Video['videoTagList'], // TODO: Mongoose issue: #12420
+				pendingReview: true,
+				editDateTime: nowDate,
+			}
+
+			// 待审核视频只保存到数据库，审核通过后才写入搜索索引。
+			const insert2MongoDBResult = await insertData2MongoDB<Video>(video, schemaInstance, collectionName, { session })
+			if (insert2MongoDBResult.success) {
+				await commitAndEndSession(session)
+				session = undefined
+				return { success: true, videoId, message: '视频上传成功' }
+			}
+			logging('ERROR', '视频上传失败，数据无法导入数据库')
+			return { success: false, message: '视频上传失败，无法记录视频信息' }
+		}
+		logging('ERROR', '获取视频自增 ID 失败', undefined, { uploadVideoRequest })
+		return { success: false, message: '视频上传失败，获取视频 ID 失败' }
 	} catch (error) {
 		logging('ERROR', '视频上传失败：', error)
 		return { success: false, message: '视频上传失败' }
+	} finally {
+		if (session) {
+			if (session.inTransaction()) {
+				await abortAndEndSession(session).catch(err => logging('ERROR', '回滚视频上传事务失败', err, undefined, { recordingLogs: false }))
+			} else {
+				await session.endSession().catch(err => logging('ERROR', '关闭视频上传会话失败', err, undefined, { recordingLogs: false }))
+			}
+		}
 	}
 }
 
@@ -172,9 +156,19 @@ export const editVideoService = async (editVideoRequest: EditVideoRequestDto, up
 			uploaderUUID: uploaderUuid,
 		}
 		const videoTagList = editVideoRequest.videoTagList.map(tag => ({ ...tag, editDateTime: nowDate }))
+		const mediaOrigin = typeof process !== 'undefined' ? process.env.VIDEO_MEDIA_ORIGIN : undefined
+		const defaultCover = typeof process !== 'undefined' ? process.env.VIDEO_DEFAULT_COVER : undefined
+		const cosCoverMatch = mediaOrigin && editVideoRequest.image.startsWith(`${new URL(mediaOrigin).origin}/covers/`)
+			? editVideoRequest.image.match(/\/covers\/([a-f0-9]{32})\.jpg$/)
+			: undefined
+		const resolvedImage = editVideoRequest.image === 'default' && defaultCover
+			? defaultCover
+			: editVideoRequest.image
 		const updateData: UpdateType<Video> = {
 			title: editVideoRequest.title,
-			image: editVideoRequest.image,
+			image: resolvedImage,
+			...(editVideoRequest.image === 'default' && defaultCover ? { coverAssetId: '' } : {}),
+			...(cosCoverMatch ? { coverAssetId: cosCoverMatch[1] } : {}),
 			description: editVideoRequest.description,
 			videoCategory: editVideoRequest.videoCategory,
 			copyright: editVideoRequest.copyright,
@@ -187,29 +181,48 @@ export const editVideoService = async (editVideoRequest: EditVideoRequestDto, up
 		}
 
 		session = await createAndStartSession()
+		if (cosCoverMatch) {
+			type Asset = InferSchemaType<typeof VideoAssetSchema.schemaInstance>
+			const cover = await selectDataFromMongoDB<Asset>(
+				{ assetId: cosCoverMatch[1], kind: 'cover', ownerUUID: uploaderUuid },
+				{ assetId: 1 },
+				VideoAssetSchema.schemaInstance,
+				VideoAssetSchema.collectionName,
+				{ session },
+			)
+			if (!cover.success || cover.result?.length !== 1) {
+				return { success: false, message: '编辑视频信息失败，封面素材无效或无权使用' }
+			}
+		}
+
 		const updateVideoResult = await findOneAndUpdateData4MongoDB<Video>(where, updateData, videoSchemaInstance, videoCollectionName, { session }, false)
 		if (!updateVideoResult.success || !updateVideoResult.result) {
 			const errorMessage = '编辑视频信息失败，未找到视频或无权编辑'
 			logging('ERROR', errorMessage, undefined, { videoId: editVideoRequest.videoId, uploaderUuid })
 			return { success: false, message: errorMessage }
 		}
-		const { indexName: esIndexName, schema: videoEsSchema } = VideoDocument
-		const videoEsData: EsSchema2TsType<typeof videoEsSchema> = {
-			title: editVideoRequest.title,
-			description: editVideoRequest.description,
-			kvid: editVideoRequest.videoId,
-			videoCategory: editVideoRequest.videoCategory,
-			videoTagList,
-		}
-		const updateElasticsearchResult = await updateData4ElasticsearchCluster(esClient, esIndexName, videoEsSchema, { kvid: editVideoRequest.videoId }, videoEsData, true)
 
-		if (!updateElasticsearchResult.success) {
-			const errorMessage = '编辑视频信息失败，搜索引擎更新失败'
-			logging('ERROR', errorMessage, undefined, { videoId: editVideoRequest.videoId })
-			return { success: false, videoId: editVideoRequest.videoId, message: errorMessage }
+		// 待审核视频尚未写入搜索引擎索引，仅在已过审时同步更新 Elasticsearch。
+		if (updateVideoResult.result.pendingReview !== true) {
+			const { indexName: esIndexName, schema: videoEsSchema } = VideoDocument
+			const videoEsData: EsSchema2TsType<typeof videoEsSchema> = {
+				title: editVideoRequest.title,
+				description: editVideoRequest.description,
+				kvid: editVideoRequest.videoId,
+				videoCategory: editVideoRequest.videoCategory,
+				videoTagList,
+			}
+			const updateElasticsearchResult = await updateData4ElasticsearchCluster(esClient, esIndexName, videoEsSchema, { kvid: editVideoRequest.videoId }, videoEsData, true)
+
+			if (!updateElasticsearchResult.success) {
+				const errorMessage = '编辑视频信息失败，搜索引擎更新失败'
+				logging('ERROR', errorMessage, undefined, { videoId: editVideoRequest.videoId })
+				return { success: false, videoId: editVideoRequest.videoId, message: errorMessage }
+			}
 		}
 
 		await commitAndEndSession(session)
+		session = undefined
 		return { success: true, videoId: editVideoRequest.videoId, message: '编辑视频信息成功' }
 	} catch (error) {
 		logging('ERROR', '编辑视频信息失败', error, { editVideoRequest, uploaderUuid })
@@ -254,10 +267,11 @@ export const getThumbVideoService = async (uid?: number, uuid?: string, userData
 					category: 'regex',
 				},
 			],
-			{ uid, uuid, userDataBootstrapHint }
+			{ uid, uuid, userDataBootstrapHint },
 		)
 
 		const getThumbVideoPipeline: PipelineStage[] = [
+			{ $match: { pendingReview: false } },
 			{
 				$lookup: {
 					from: 'user-infos',
@@ -291,8 +305,8 @@ export const getThumbVideoService = async (uid?: number, uuid?: string, userData
 					uploader: '$uploader_info.username', // 上传者的名字
 					uploaderNickname: '$uploader_info.userNickname', // 上传者的昵称
 					...blockListFilter.additionalFields, // 黑名单过滤器的额外字段
-				}
-			}
+				},
+			},
 		]
 
 		try {
@@ -331,6 +345,7 @@ export const checkVideoExistByKvidService = async (checkVideoExistRequestDto: Ch
 			type Video = InferSchemaType<typeof schemaInstance>
 			const where: QueryType<Video> = {
 				videoId: checkVideoExistRequestDto.videoId,
+				pendingReview: false,
 			}
 			const select: SelectType<Video> = {
 				videoId: 1,
@@ -341,26 +356,26 @@ export const checkVideoExistByKvidService = async (checkVideoExistRequestDto: Ch
 				if (result.success && videoResult) {
 					const videosCount = videoResult?.length
 					if (videosCount === 1) {
-						return { success: true, message: "视频存在", exist: true }
+						return { success: true, message: '视频存在', exist: true }
 					} else {
 						logging('ERROR', '获取到的视频数组长度不等于 1')
-						return { success: false, message: "获取视频信息错误，视频不存在", exist: false }
+						return { success: false, message: '获取视频信息错误，视频不存在', exist: false }
 					}
 				} else {
 					logging('ERROR', '获取到的视频结果或视频数组为空')
-					return { success: false, message: "获取视频信息错误，视频不存在", exist: false }
+					return { success: false, message: '获取视频信息错误，视频不存在', exist: false }
 				}
 			} catch (error) {
 				logging('ERROR', '获取视频失败：', error)
-				return { success: false, message: "获取视频信息错误，视频不存在", exist: false }
+				return { success: false, message: '获取视频信息错误，视频不存在', exist: false }
 			}
 		} else {
 			logging('ERROR', 'KVID 为空')
-			return { success: false, message: "获取视频信息错误，KVID 为空", exist: false }
+			return { success: false, message: '获取视频信息错误，KVID 为空', exist: false }
 		}
 	} catch (error) {
 		logging('ERROR', '获取视频失败：', error)
-		return { success: false, message: "获取视频信息错误，未知错误", exist: false }
+		return { success: false, message: '获取视频信息错误，未知错误', exist: false }
 	}
 }
 
@@ -372,7 +387,7 @@ export const checkVideoExistByKvidService = async (checkVideoExistRequestDto: Ch
  */
 export const checkVideoBlockedByKvidService = async (videoId: number, selectorUuid: string, selectorToken: string): Promise<CheckVideoBlockedByKvidResponseDto> => {
 	try {
-		let isBlocked = false
+		const isBlocked = false
 		let isBlockedByOther = false
 		let isHidden = false
 
@@ -464,6 +479,7 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 			{
 				$match: {
 					videoId, // 通过 videoId 过滤视频
+					pendingReview: false,
 				},
 			},
 			{
@@ -533,7 +549,7 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 						userBannerImage: '$uploader_info.userBannerImage',
 						signature: '$uploader_info.signature',
 						isSelf: {
-							$eq: ["$uploaderUUID", selectorUuid]
+							$eq: ['$uploaderUUID', selectorUuid ?? null],
 						},
 						isFollowing: {
 							$gt: [{ $size: '$following_info' }, 0],
@@ -546,7 +562,7 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 		try {
 			// 使用 Pipeline 查询视频及上传者数据
 			const result = await selectDataByAggregateFromMongoDB(videoSchemaInstance, videoCollectionName, getThumbVideoPipeline)
-			const video = result.result?.[0] as (GetVideoByKvidResponseDto['video'])
+			const video = result.result?.[0] as GetVideoByKvidResponseDto['video']
 			if (!result.success || !video) {
 				const errorMessage = '视频页 - 获取到的视频结果或视频数组为空'
 				logging('ERROR', errorMessage, undefined, { getVideoByKvidRequest, selectorUuid })
@@ -612,7 +628,7 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 			return {
 				success: true,
 				message: '视频页 - 获取视频成功',
-				video,
+				video: { ...video, videoPart: await getVideoPartLinksService(video.videoPart) },
 				isBlocked: false,
 				isBlockedByOther,
 				isHidden,
@@ -661,7 +677,7 @@ export const uploaderGetVideoByKvidService = async (uploaderGetVideoByKvidReques
 			{
 				$match: { // 通过 videoId 和 uploaderUUID 过滤视频，只会获得创作者的视频
 					videoId,
-					uploaderUUID: uploaderUuid
+					uploaderUUID: uploaderUuid,
 				},
 			},
 			{
@@ -706,9 +722,9 @@ export const uploaderGetVideoByKvidService = async (uploaderGetVideoByKvidReques
 						signature: '$uploader_info.signature',
 						isSelf: { $literal: true },
 						isFollowing: { $literal: false },
-					}
-				}
-			}
+					},
+				},
+			},
 		]
 
 		try {
@@ -736,7 +752,7 @@ export const uploaderGetVideoByKvidService = async (uploaderGetVideoByKvidReques
 			return {
 				success: true,
 				message: '视频页 - 获取视频成功',
-				video,
+				video: { ...video, videoPart: await getVideoPartLinksService(video.videoPart) },
 			}
 		} catch (error) {
 			const errorMessage = '视频发布者根据 kvid 获取视频详细信息时出错，查询视频时出错'
@@ -796,6 +812,7 @@ export const getVideoByUidRequestService = async (getVideoByUidRequest: GetVideo
 		type Video = InferSchemaType<typeof schemaInstance>
 		const where: QueryType<Video> = {
 			uploaderId: uid,
+			pendingReview: false,
 		}
 		const select: SelectType<Video> = {
 			videoId: 1,
@@ -857,12 +874,11 @@ export const searchVideoByKeywordService = async (searchVideoByKeywordRequest: S
 			try {
 				const esSearchResult = await searchDataFromElasticsearchCluster(client, esIndexName, videoEsSchema, esQuery)
 				if (esSearchResult.success) {
-					const videoResult = esSearchResult?.result
+					const videoResult = [...new Map((esSearchResult.result ?? []).map(video => [video.kvid, video])).values()]
 					if (videoResult && videoResult?.length > 0) {
 						try {
-							const videos: SearchVideoByKeywordResponseDto['videos'] = await Promise.all(videoResult.map(async video => {
+							const candidates = await Promise.all(videoResult.map(async video => {
 								const esVideoId = video.kvid
-								const esVideoTitle = video.title
 								const uploadVideoRequest: GetVideoByKvidRequestDto = {
 									videoId: esVideoId,
 								}
@@ -880,21 +896,17 @@ export const searchVideoByKeywordService = async (searchVideoByKeywordRequest: S
 										duration: videoResult.duration,
 										description: videoResult.description,
 									}
-								} else {
-									return {
-										videoId: esVideoId,
-										title: esVideoTitle,
-									}
 								}
+								return undefined
 							}))
-							const videosCount = videos?.length
+							const videos: SearchVideoByKeywordResponseDto['videos'] = candidates.filter(video => video !== undefined)
+							const videosCount = videos.length
 							if (videos && videosCount !== undefined && videosCount !== null && videosCount > 0) {
 								return { success: true, message: '使用关键字搜索视频成功', videosCount, videos }
 							} else {
-								logging('ERROR', '使用关键字搜索视频失败，在 Es 中搜索成功，但在 MongoDB 中没有找到匹配的视频')
-								return { success: false, message: '使用关键字搜索视频失败，搜索到视频了，但是视频信息没有存储在在数据库中', videosCount: 0, videos: [] }
+								return { success: true, message: '使用关键字搜索视频成功，但没有已公开的视频', videosCount: 0, videos: [] }
 							}
-						} catch (error) {
+						} catch (_error) {
 							logging('ERROR', '使用关键字搜索视频失败，在 Es 中搜索成功，但在 MongoDB 中搜索出现异常')
 							return { success: false, message: '使用关键字搜索视频失败，搜索到视频了，但是视频数据获取异常', videosCount: 0, videos: [] }
 						}
@@ -1017,10 +1029,11 @@ export const searchVideoByVideoTagIdService = async (searchVideoByVideoTagIdRequ
 	try {
 		if (checkSearchVideoByVideoTagIdRequest(searchVideoByVideoTagIdRequest)) {
 			const { collectionName: videoCollectionName, schemaInstance: videoSchemaInstance } = VideoSchema
-			const { collectionName: userInfoCollectionName, schemaInstance: userInfoSchemaInstance } = UserInfoSchema
+			const { collectionName: userInfoCollectionName, schemaInstance: _userInfoSchemaInstancee } = UserInfoSchema
 			type Video = InferSchemaType<typeof videoSchemaInstance>
-			type UserInfo = InferSchemaType<typeof userInfoSchemaInstance>
+			type UserInfo = InferSchemaType<typeof _userInfoSchemaInstancee>
 			const where: QueryType<Video> = {
+				pendingReview: false,
 				videoTagList: {
 					$all: searchVideoByVideoTagIdRequest.tagId.map(tagId => ({ $elemMatch: { tagId } })),
 				},
@@ -1216,25 +1229,88 @@ const archiveAndDeleteVideo = async (videoId: number, operatorUid: number, opera
 
 
 /**
+ * 获取当前登录创作者名下全部稿件及其转码/审核状态
+ * @param uuid 当前登录用户的私有 UUID
+ * @param token 当前登录用户的会话凭证
+ * @returns 创作者稿件状态列表
+ */
+export const getSelfVideosService = async (uuid?: string, token?: string): Promise<GetSelfVideosResponseDto> => {
+	try {
+		if (!uuid || !token || !(await checkUserTokenByUuidService(uuid, token)).success) {
+			return { success: false, message: '请先登录', videosCount: 0, videos: [] }
+		}
+
+		const { collectionName, schemaInstance } = VideoSchema
+		type Video = InferSchemaType<typeof schemaInstance>
+		const where: QueryType<Video> = { uploaderUUID: uuid }
+		const select: SelectType<Video> = {
+			_id: 0,
+			videoId: 1,
+			title: 1,
+			image: 1,
+			uploadDate: 1,
+			watchedCount: 1,
+			uploaderId: 1,
+			duration: 1,
+			description: 1,
+			pendingReview: 1,
+			videoPart: 1,
+			coverAssetId: 1,
+		}
+		const orderBy: OrderByType<Video> = { uploadDate: -1 }
+		const result = await selectDataFromMongoDB<Video>(where, select, schemaInstance, collectionName, { readPreference: 'primary' }, orderBy)
+		if (!result.success || !result.result) {
+			logging('ERROR', '获取我的投稿列表失败', result.error instanceof Error ? result.error : undefined, { message: result.message })
+			return { success: false, message: '获取我的投稿列表失败', videosCount: 0, videos: [] }
+		}
+
+		const statuses = await summarizeCreatorVideoStatusService(result.result, uuid)
+		const videos = result.result.map((video, index) => ({
+			videoId: video.videoId,
+			title: video.title,
+			image: video.image,
+			uploadDate: video.uploadDate,
+			watchedCount: video.watchedCount,
+			uploaderId: video.uploaderId,
+			duration: video.duration,
+			description: video.description,
+			pendingReview: video.pendingReview,
+			...statuses[index],
+		}))
+
+		return {
+			success: true,
+			message: '获取我的投稿列表成功',
+			videosCount: videos.length,
+			videos,
+		}
+	} catch (error) {
+		logging('ERROR', '获取我的投稿列表失败：', error)
+		return { success: false, message: '获取我的投稿列表失败', videosCount: 0, videos: [] }
+	}
+}
+
+/**
  * 获取待审核视频列表
- * @param adminUid 管理员 UID
+ * @param adminUuid 管理员 UUID
  * @param adminToken 管理员 token
  * @returns 获取待审核视频列表的请求响应
  */
-export const getPendingReviewVideoService = async (adminUid: number, adminToken: string): Promise<PendingReviewVideoResponseDto> => {
+export const getPendingReviewVideoService = async (adminUuid: string, adminToken: string): Promise<PendingReviewVideoResponseDto> => {
 	try {
-		if (!(await checkUserTokenService(adminUid, adminToken)).success) {
+		if (!(await checkUserTokenByUuidService(adminUuid, adminToken)).success) {
 			logging('ERROR', '获取待审核视频列表失败，用户校验失败！')
 			return { success: false, message: '获取待审核视频列表失败，用户校验失败！', videosCount: 0, videos: [] }
 		}
 
 		const { collectionName: videoCollectionName, schemaInstance: videoSchemaInstance } = VideoSchema
-		const { collectionName: userInfoCollectionName, schemaInstance: userInfoSchemaInstance } = UserInfoSchema
+		const { collectionName: userInfoCollectionName, schemaInstance: _userInfoSchemaInstancee } = UserInfoSchema
 		type Video = InferSchemaType<typeof videoSchemaInstance>
-		type UserInfo = InferSchemaType<typeof userInfoSchemaInstance>
-		const where: QueryType<Video> = {}
+		type UserInfo = InferSchemaType<typeof _userInfoSchemaInstancee>
+		const where: QueryType<Video> = { pendingReview: true }
 		const select: SelectType<Video> = {
 			videoId: 1,
+			videoPart: 1,
 			title: 1,
 			image: 1,
 			uploadDate: 1,
@@ -1270,16 +1346,11 @@ export const getPendingReviewVideoService = async (adminUid: number, adminToken:
 						success: true,
 						message: '获取待审核视频成功',
 						videosCount,
-						videos: videoResult.map(video => {
-							if (video) {
-								const uploaderInfo = uploaderInfoKey in video && video?.[uploaderInfoKey] as UserInfo
-								if (uploaderInfo) {
-									const uploader = uploaderInfo.userNickname ?? uploaderInfo.username
-									return { ...video, uploader }
-								}
-							}
-							return { ...video, uploader: undefined }
-						}),
+						videos: await Promise.all(videoResult.map(async video => {
+							const uploaderInfo = uploaderInfoKey in video && video?.[uploaderInfoKey] as UserInfo
+							const uploader = uploaderInfo ? (uploaderInfo.userNickname ?? uploaderInfo.username) : undefined
+							return { ...video, uploader, videoPart: await getVideoPartLinksService(video.videoPart) }
+						})),
 					}
 				} else {
 					logging('ERROR', '获取待审核视频列表失败，获取到的视频数组长度小于等于 0')
@@ -1302,18 +1373,19 @@ export const getPendingReviewVideoService = async (adminUid: number, adminToken:
 /**
  * 通过一个待审核视频
  * @param approvePendingReviewVideoRequest 通过一个待审核视频的请求载荷
- * @param adminUid 管理员 UID
+ * @param adminUuid 管理员 UUID
  * @param adminToken 管理员 token
+ * @param esClient Elasticsearch 客户端连接
  * @returns 通过一个待审核视频的请求响应
  */
-export const approvePendingReviewVideoService = async (approvePendingReviewVideoRequest: ApprovePendingReviewVideoRequestDto, adminUid: number, adminToken: string): Promise<ApprovePendingReviewVideoResponseDto> => {
+export const approvePendingReviewVideoService = async (approvePendingReviewVideoRequest: ApprovePendingReviewVideoRequestDto, adminUuid: string, adminToken: string, esClient?: Client): Promise<ApprovePendingReviewVideoResponseDto> => {
 	try {
 		if (!checkApprovePendingReviewVideoRequest(approvePendingReviewVideoRequest)) {
 			logging('ERROR', '通过一个待审核视频失败，参数校验失败')
 			return { success: false, message: '通过一个待审核视频失败，参数校验失败' }
 		}
 
-		if (!(await checkUserTokenService(adminUid, adminToken)).success) {
+		if (!(await checkUserTokenByUuidService(adminUuid, adminToken)).success) {
 			logging('ERROR', '通过一个待审核视频失败，用户校验失败！')
 			return { success: false, message: '通过一个待审核视频失败，用户校验失败！' }
 		}
@@ -1326,16 +1398,56 @@ export const approvePendingReviewVideoService = async (approvePendingReviewVideo
 				videoId,
 			}
 
-			const updatePendingReviewVideoData: UpdateType<Video> = {
-				pendingReview: false,
-			}
-			const updatePendingReviewVideoResult = await findOneAndUpdateData4MongoDB<Video>(updatePendingReviewVideoWhere, updatePendingReviewVideoData, videoSchemaInstance, videoCollectionName)
+			if (!esClient) { return { success: false, message: '通过待审核视频失败，搜索服务不可用，请重试' } }
+			const selected = await selectDataFromMongoDB<Video>(updatePendingReviewVideoWhere, {}, videoSchemaInstance, videoCollectionName)
+			const video = selected.result?.[0]
+			if (!selected.success || !video) { return { success: false, message: '通过待审核视频失败，视频不存在' } }
 
-			if (!updatePendingReviewVideoResult.success) {
+			// 素材基础档一旦就绪即可通过审核并绑定实测时长；高清档位后续异步追加不影响已过审稿件。
+			const updatePendingReviewVideoData: UpdateType<Video> = { pendingReview: false }
+			if (video.videoPart.some(part => Boolean(part.assetId))) {
+				const ids = video.videoPart.map(part => part.assetId).filter((id): id is string => Boolean(id))
+				type Asset = InferSchemaType<typeof VideoAssetSchema.schemaInstance>
+				const ready = await selectDataFromMongoDB<Asset>(
+					{ assetId: { $in: ids }, ownerUUID: video.uploaderUUID, kind: 'video', state: 'ready' },
+					{ assetId: 1, durationMs: 1 },
+					VideoAssetSchema.schemaInstance,
+					VideoAssetSchema.collectionName,
+					{ readPreference: 'primary' },
+				)
+				const durations = new Map((ready.result ?? []).map(asset => [asset.assetId, asset.durationMs]))
+				if (!ready.success || ids.some(id => !durations.get(id))) {
+					return { success: false, message: '仍有分 P 未转码完成' }
+				}
+				updatePendingReviewVideoData.duration = ids.reduce((total, id) => total + (durations.get(id) ?? 0), 0)
+				if (video.coverAssetId) {
+					const cover = await selectDataFromMongoDB<Asset>(
+						{ assetId: video.coverAssetId, ownerUUID: video.uploaderUUID, kind: 'cover', state: 'ready' },
+						{ assetId: 1 },
+						VideoAssetSchema.schemaInstance,
+						VideoAssetSchema.collectionName,
+						{ readPreference: 'primary' },
+					)
+					if (!cover?.result?.length) {
+						return { success: false, message: '封面尚未就绪' }
+					}
+				}
+			}
+
+			// 先索引，再公开。索引/更新失败时仍可重试；稳定 ID 避免重复创建索引文档。
+			// 即使数据库更新失败留下旧索引，公开搜索也会再次检查数据库审核状态。
+			const { indexName } = VideoDocument
+			const document = {
+				title: video.title, description: video.description, kvid: video.videoId,
+				videoCategory: video.videoCategory, videoTagList: video.videoTagList,
+			}
+			await esClient.index({ index: indexName, id: String(videoId), document, refresh: true })
+			const updatePendingReviewVideoResult = await findOneAndUpdateData4MongoDB<Video>(updatePendingReviewVideoWhere, updatePendingReviewVideoData, videoSchemaInstance, videoCollectionName, undefined, false)
+
+			if (!updatePendingReviewVideoResult.success || !updatePendingReviewVideoResult.result) {
 				logging('ERROR', '通过一个待审核视频失败，更新失败')
 				return { success: false, message: '通过一个待审核视频失败，更新失败' }
 			}
-
 
 			return { success: true, message: '通过待审核视频成功' }
 		} catch (error) {
@@ -1446,21 +1558,17 @@ const recordVideoWatchAndIncrementCount = async (videoId: number, uuid: string):
  * @param uploadVideoRequest 上传视频请求携带的请求载荷
  * @returns 检查结果，合法返回 true，不合法返回 false
  */
-const checkUploadVideoRequest = (uploadVideoRequest: UploadVideoRequestDto) => {
-	// TODO // WARN 这里可能需要更安全的校验机制
-
-	const VIDEO_CATEGORY = ['anime', 'music', 'otomad', 'tech', 'design', 'game', 'misc']
-	return (
-		uploadVideoRequest.videoPart && uploadVideoRequest.videoPart?.length > 0 && uploadVideoRequest.videoPart.every(checkVideoPartData)
-		&& uploadVideoRequest.title
-		&& uploadVideoRequest.image
-		&& uploadVideoRequest.uploaderId !== null && uploadVideoRequest.uploaderId !== undefined
-		&& uploadVideoRequest.duration
-		&& VIDEO_CATEGORY.includes(uploadVideoRequest.videoCategory)
-		&& uploadVideoRequest.copyright
-		&& uploadVideoRequest.pushToFeed !== undefined && uploadVideoRequest.pushToFeed !== null
-		&& uploadVideoRequest.ensureOriginal !== undefined && uploadVideoRequest.ensureOriginal !== null
-	)
+const checkUploadVideoRequest = (uploadVideoRequest: UploadVideoRequestDto): boolean => {
+	const { videoPart, title, image, duration, videoCategory, copyright, videoTagList, pushToFeed, ensureOriginal } = uploadVideoRequest
+	return Array.isArray(videoPart) && videoPart.length > 0 && videoPart.every(part =>
+		part && Number.isSafeInteger(part.id) && part.id >= 0 && typeof part.videoPartTitle === 'string' && Boolean(part.videoPartTitle.trim())
+		&& (part.link === undefined ? typeof part.assetId === 'string' && /^[a-f0-9]{32}$/.test(part.assetId)
+		: part.assetId === undefined && typeof part.link === 'string' && Boolean(part.link.trim())),
+	) && new Set(videoPart.map(part => part.id)).size === videoPart.length
+		&& typeof title === 'string' && Boolean(title.trim()) && typeof image === 'string' && Boolean(image.trim())
+		&& Number.isFinite(duration) && duration > 0 && ['anime', 'music', 'otomad', 'tech', 'design', 'game', 'misc'].includes(videoCategory)
+		&& typeof copyright === 'string' && Boolean(copyright) && Array.isArray(videoTagList)
+		&& typeof pushToFeed === 'boolean' && typeof ensureOriginal === 'boolean'
 }
 
 /**
@@ -1479,19 +1587,6 @@ const checkEditVideoRequest = (editVideoRequest: EditVideoRequestDto) => {
 		&& editVideoRequest.pushToFeed !== undefined && editVideoRequest.pushToFeed !== null
 		&& editVideoRequest.ensureOriginal !== undefined && editVideoRequest.ensureOriginal !== null
 		&& Array.isArray(editVideoRequest.videoTagList)
-	)
-}
-
-/**
- * 检查上传的视频中的 videoPartDate 参数是否正确且无疏漏
- * @param videoPartDate 每一 P 视频的数据
- * @returns 检查结果，合法返回 true，不合法返回 false
- */
-const checkVideoPartData = (videoPartDate: VideoPartDto) => {
-	return (
-		videoPartDate.id !== null && videoPartDate.id !== undefined
-		&& videoPartDate.link
-		&& videoPartDate.videoPartTitle
 	)
 }
 

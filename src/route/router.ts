@@ -42,7 +42,7 @@ import {
 	getUserBootstrapDataByHintController,
 } from '../controller/UserController.js'
 import { adminDeleteVideoCommentController, cancelVideoCommentDownvoteController, cancelVideoCommentUpvoteController, deleteSelfVideoCommentController, emitVideoCommentController, emitVideoCommentDownvoteController, emitVideoCommentUpvoteController, getVideoCommentListByKvidController } from '../controller/VideoCommentController.js'
-import { approvePendingReviewVideoController, checkVideoExistController, deleteVideoByKvidController, deleteSelfVideoController, editVideoController, getPendingReviewVideoController, getThumbVideoController, getVideoByKvidController, getVideoByUidController, getVideoCoverUploadSignedUrlController, getVideoFileTusEndpointController, searchVideoByKeywordController, searchVideoByVideoTagIdController, uploadVideoController, uploaderGetVideoByKvidController } from '../controller/VideoController.js'
+import { approvePendingReviewVideoController, checkVideoExistController, completeVideoAssetController, deleteSelfVideoController, deleteVideoByKvidController, editVideoController, getPendingReviewVideoController, getSelfVideosController, getThumbVideoController, getVideoByKvidController, getVideoByUidController, getVideoCoverUploadSignedUrlController, getVideoFileTusEndpointController, issueVideoAssetUploadController, searchVideoByKeywordController, searchVideoByVideoTagIdController, updateVideoAssetJobController, uploadVideoController, uploaderGetVideoByKvidController } from '../controller/VideoController.js'
 import { createVideoTagController, getVideoTagByTagIdController, searchVideoTagController } from '../controller/VideoTagController.js'
 import { emitVideoUpvoteController, cancelVideoUpvoteController, emitVideoDownvoteController, cancelVideoDownvoteController } from '../controller/VideoVoteController.js'
 import { adminGetUserRolesByUidController, adminUpdateUserRoleController, createRbacApiPathController, createRbacRoleController, deleteRbacApiPathController, deleteRbacRoleController, getRbacApiPathController, getRbacRoleController, updateApiPathPermissionsForRoleController } from '../controller/RbacController.js'
@@ -450,6 +450,10 @@ router.get('/video/uploaderGetVideoByKvid', uploaderGetVideoByKvidController) //
 router.get('/video/user', getVideoByUidController) // 根据 UID 获取该用户上传的视频
 // https://localhost:30000/video/user?uid=2
 
+router.get('/video/self', getSelfVideosController) // 获取当前登录创作者名下全部稿件及其转码/审核状态
+// https://localhost:30000/video/self
+// cookie: uuid, token
+
 router.get('/video/search', searchVideoByKeywordController) // 根据关键字搜索视频
 // https://localhost:30000/video/search?keyword=fate
 
@@ -459,6 +463,9 @@ router.post('/video/search/tag', searchVideoByVideoTagIdController) // 根据 TA
 // 	"tagId": [1, 2]
 // }
 
+router.post('/video/asset/upload', issueVideoAssetUploadController) // 获取 COS 素材上传凭证
+router.post('/video/asset/:assetId/complete', completeVideoAssetController) // 确认 COS 素材版本并触发异步多容器转码
+router.post('/video/asset/job', updateVideoAssetJobController) // 接收 SCF 转码函数分档回调
 router.post('/video/tus', getVideoFileTusEndpointController) // 获取 TUS 上传 Endpoint
 // https://localhost:30000/video/tus
 // cookie: uid, token

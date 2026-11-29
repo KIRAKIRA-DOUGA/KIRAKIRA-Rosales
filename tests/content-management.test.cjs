@@ -38,7 +38,8 @@ const editRequest = {
 	videoCategory: 'anime', copyright: 'original', pushToFeed: false, ensureOriginal: true, videoTagList: [],
 }
 
-function setup(failure) {
+function setup(failure, videoOverrides = {}) {
+	const video = { ...originalVideo, ...videoOverrides }
 	const calls = []
 	const state = { calls }
 	const session = {
@@ -79,8 +80,8 @@ function setup(failure) {
 				assert.equal(Object.keys(projection).length, 0, 'archive must read all fields')
 				state.readWhere = { ...where }
 				if (failure === 'read') throw new Error('read failed')
-				const matches = where.videoId === originalVideo.videoId && (!where.uploaderUUID || where.uploaderUUID === ownerUuid)
-				return { success: true, result: matches ? [originalVideo] : [] }
+				const matches = where.videoId === video.videoId && (!where.uploaderUUID || where.uploaderUUID === ownerUuid)
+				return { success: true, result: matches ? [video] : [] }
 			},
 			insertData2MongoDB: async (data, _schema, _collection, options) => {
 				calls.push('archive')
@@ -103,7 +104,7 @@ function setup(failure) {
 				assert.equal(upsert, false)
 				assert.equal(where.uploaderUUID, ownerUuid)
 				if (failure === 'update') throw new Error('update failed')
-				return { success: failure !== 'not-found', result: failure === 'not-found' ? undefined : originalVideo }
+				return { success: failure !== 'not-found', result: failure === 'not-found' ? undefined : video }
 			},
 		},
 		'../elasticsearchPool/ElasticsearchClusterPool.js': {
@@ -170,19 +171,26 @@ for (const failure of ['read', 'archive', 'delete', 'no-delete', 'search', 'comm
 }
 
 test('editing succeeds and ends the session without aborting a committed transaction', async () => {
-	const { services, client, state } = setup()
+	const { services, client, state } = setup(undefined, { pendingReview: false })
 	assert.equal((await services.editVideoService(editRequest, ownerUuid, 'valid', client)).success, true)
 	assert.deepEqual(state.calls, ['start', 'update', 'search-update', 'commit', 'end'])
 })
 
 for (const failure of ['update', 'not-found', 'search', 'commit']) {
 	test(`editing ${failure} failure rolls back and ends the session`, async () => {
-		const { services, client, session, state } = setup(failure)
+		const { services, client, session, state } = setup(failure, { pendingReview: false })
 		assert.equal((await services.editVideoService(editRequest, ownerUuid, 'valid', client)).success, false)
 		assert.deepEqual(state.calls.slice(-2), ['abort', 'end'])
 		assert.equal(session.hasEnded, true)
 	})
 }
+
+test('editing a pending-review video skips search update and commits cleanly', async () => {
+	const { services, client, session, state } = setup()
+	assert.equal((await services.editVideoService(editRequest, ownerUuid, 'valid', client)).success, true)
+	assert.deepEqual(state.calls, ['start', 'update', 'commit', 'end'])
+	assert.equal(session.hasEnded, true)
+})
 
 test('session cleanup still ends an inactive or failed-to-abort session', async () => {
 	const inactive = setup()
