@@ -38,8 +38,8 @@ export type UploadVideoRequestDto = {
 	pushToFeed: boolean;
 	/** 声明为原创 */
 	ensureOriginal: boolean;
-	/** 视频 TAG */
-	videoTagList: VideoTag[];
+	/** 按显示顺序提交标签，上传接口只取 tagId */
+	videoTagList: Pick<VideoTag, 'tagId'>[];
 }
 
 /**

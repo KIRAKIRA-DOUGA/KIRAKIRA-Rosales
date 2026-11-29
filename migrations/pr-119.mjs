@@ -1,12 +1,15 @@
 /**
- * PR #119　赞踩、旧用户名和邮箱验证码数据迁移
+ * PR #119　赞踩、旧用户名、邮箱验证码和视频标签数据迁移
  *
  * develop 和 production 分别执行一次。
  * 1. 准备本版本的镜像。从源码运行时，在项目根目录依次执行 npm ci 和 npm run build。
  * 2. 暂停资料编辑与审核、评论发布与删除、评论和视频赞踩，以及普通和 2FA 邮箱验证码的发送与校验。
- *    等旧实例处理完正在执行的请求，备份目标业务库。
+ *    暂停标签创建及视频读写（含首页、详情、搜索、投稿、审核和删除），避免旧实例按已移除的字段读取或屏蔽标签。
+ *    等旧请求完成，备份业务库和 Elasticsearch 视频索引。
  * 3. 通过部署密钥设置 COMMENT_VOTE_MIGRATION_URI（含认证和 TLS 选项）和 MONGODB_NAME（业务库名），
- *    在项目根目录运行 node migrations/pr-119.mjs。
+ *    在项目根目录运行 node migrations/pr-119.mjs。再使用同一环境的 ELASTICSEARCH_CLUSTER_HOST、
+ *    ELASTICSEARCH_ADMIN_USERNAME 和 ELASTICSEARCH_ADMIN_PASSWORD 运行 node migrations/pr-119.mjs --search。
+ *    集群使用私有 CA 时，通过 NODE_EXTRA_CA_CERTS 提供 CA 证书路径。
  * 4. 核对输出的数据库名及各项迁移的完成状态。新版后端启动时会建立赞踩表、评论和视频原表及
  *    归档表的索引。若唯一索引报告重复键，先核对重复记录。前后端均已就绪后恢复写入。
  *    四个评论赞踩接口都接收 { videoId, commentRoute }，例如 { videoId: 13, commentRoute: '13.2' }。
@@ -21,16 +24,23 @@
  * 旧版本将私人 UUID 用作用户名时，替换成不含身份信息的随机用户名。旧版分组封面地址仍存档，新页面显示默认封面，重新上传后可恢复自定义封面。
  * 两类邮箱验证码缺少 lastVerifierAttemptDate 或值为 null 时，用该记录的 verificationCreatedDate 回填，保留已有校验次数。
  * 若无法取得数值型时间戳，按报错中的集合和记录 ID 核对并修复数据，再重跑迁移。
+ * 视频及归档视频仅保留有序的 videoTagIds。脚本先核对标签主表，再逐条核对副本后原子替换。
+ * 标签缺少布尔标记、关联不存在或副本与主表不同会中止，按错误中的记录核对并修正后重跑。
+ * --search 清除视频搜索索引中的旧标签字段，可以重跑。两条命令都成功后再切换新后端。
+ * 如需回退标签变更，恢复迁移前的视频、归档视频及搜索索引备份，再启用旧后端。
  * 恢复写入后如需回退，先将新状态迁回旧表，或恢复至经确认的备份。
  *
  * 用户的赞踩状态改变后，按实际变化增减评论上的数量。如果明细已保存、计数漏写，数量就会有偏差。
  * 评论列表直接读取这两个数，负数按 0 返回。登录用户另查自己的赞踩状态。
  */
 import { randomBytes } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { pathToFileURL } from 'node:url'
+import { Client } from '@elastic/elasticsearch'
 import mongoose from 'mongoose'
 import { VideoCommentVoteSchema } from '../dist/dbPool/schema/VideoCommentSchema.js'
 import { VideoVoteSchema } from '../dist/dbPool/schema/VideoVoteSchema.js'
+import { VideoDocument } from '../dist/elasticsearchPool/template/VideoDocument.js'
 
 function legacyCommentVotes(direction) {
 	return [
@@ -259,7 +269,109 @@ async function migrateEmailVerifierAttemptDates(db) {
 	return changed
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// 只比较业务字段，旧副本与主表各自生成的子文档 _id 和编辑时间可以不同。
+function tagNamesForComparison(languages) {
+	if (!Array.isArray(languages) || !languages.every(language =>
+		typeof language?.lang === 'string' && Array.isArray(language.tagName)
+		&& language.tagName.every(name => typeof name?.name === 'string'
+			&& typeof name.isDefault === 'boolean' && typeof name.isOriginalTagName === 'boolean'),
+	)) {
+		return null
+	}
+	return languages.map(({ lang, tagName }) => ({
+		lang,
+		tagName: tagName.map(({ name, isDefault, isOriginalTagName }) => ({ name, isDefault, isOriginalTagName })),
+	}))
+}
+
+function readVideoTagIds(video, masterTags, record) {
+	let videoTagIds = []
+	for (const field of ['videoTagIds', 'videoTagList', 'videoTags']) {
+		const items = video[field]
+		if (items === null || items === undefined) continue
+		if (!Array.isArray(items)) {
+			throw new Error(`${record} 的 ${field} 不是数组`)
+		}
+		const ids = items.map(item => {
+			const id = typeof item === 'number' ? item : item?.tagId
+			const masterNames = masterTags.get(id)
+			if (!masterNames) {
+				throw new Error(`${record} 的 ${field} 引用了主表中不存在的标签 ${id}`)
+			}
+			if (item?.tagNameList !== undefined && !isDeepStrictEqual(tagNamesForComparison(item.tagNameList), masterNames)) {
+				throw new Error(`${record} 的标签 ${id} 与 video-tags 的名称或标记不一致，请核对后重跑`)
+			}
+			if (item?.tag !== undefined && !masterNames.some(language => language.tagName.some(entry => entry.name === item.tag))) {
+				throw new Error(`${record} 的旧标签 ${id} 在 video-tags 中找不到名称「${item.tag}」`)
+			}
+			return id
+		})
+		if (ids.length) {
+			if (videoTagIds.length && !isDeepStrictEqual(videoTagIds, ids)) {
+				throw new Error(`${record} 的标签 ID 列表互不相符，请核对 ${field}`)
+			}
+			videoTagIds = ids
+		}
+	}
+	return videoTagIds
+}
+
+async function migrateVideoTags(db) {
+	const migrations = db.collection('schema-migrations')
+	const marker = 'video-tag-ids-pr119'
+	if (await migrations.findOne({ _id: marker })) return 0
+	const masterTags = new Map()
+	for await (const tag of db.collection('video-tags').find({}, { projection: { tagId: 1, tagNameList: 1 } })) {
+		const names = tagNamesForComparison(tag.tagNameList)
+		if (!names || !Number.isSafeInteger(tag.tagId) || masterTags.has(tag.tagId)) {
+			throw new Error(`video-tags 记录 ${tag._id} 的标签 ID、名称或布尔标记无效，或标签 ID 重复`)
+		}
+		masterTags.set(tag.tagId, names)
+	}
+	let changed = 0
+	for (const name of ['videos', 'removed-videos']) {
+		const collection = db.collection(name)
+		const projection = { videoId: 1, videoTagIds: 1, videoTagList: 1, videoTags: 1 }
+		for await (const video of collection.find({}, { projection })) {
+			const ids = readVideoTagIds(video, masterTags, `${name} 记录 ${video._id}（视频 ${video.videoId}）`)
+			const result = await collection.updateOne({ _id: video._id }, {
+				$set: { videoTagIds: ids }, $unset: { videoTagList: '', videoTags: '' },
+			})
+			changed += result.modifiedCount
+		}
+	}
+	await migrations.insertOne({ _id: marker, completedAt: new Date() })
+	return changed
+}
+
+async function removeIndexedVideoTags() {
+	const hosts = process.env.ELASTICSEARCH_CLUSTER_HOST
+	const username = process.env.ELASTICSEARCH_ADMIN_USERNAME
+	const password = process.env.ELASTICSEARCH_ADMIN_PASSWORD
+	if (!hosts || !username || !password) throw new Error('请设置本环境的 Elasticsearch 集群地址和管理员凭据')
+	const client = new Client({ nodes: hosts.split(',').map(host => `https://${host.trim()}`), auth: { username, password } })
+	const index = VideoDocument.indexName
+	try {
+		if (!await client.indices.exists({ index })) {
+			console.info(index, '视频索引尚未建立，无需清理')
+			return
+		}
+		await client.indices.refresh({ index })
+		const result = await client.updateByQuery({ index, refresh: true, script: {
+			source: `if (ctx._source.containsKey('videoTagList') || ctx._source.containsKey('videoTags')) {
+				ctx._source.remove('videoTagList'); ctx._source.remove('videoTags');
+			} else { ctx.op = 'noop'; }`,
+		} })
+		if (result.timed_out || result.version_conflicts || result.failures?.length) {
+			throw new Error(`${index} 未完成清理，请保持视频写入暂停并重跑 --search`)
+		}
+		console.info(index, '本次清除标签副本的搜索文档数', result.updated)
+	} finally {
+		await client.close()
+	}
+}
+
+async function migrateMongoDB() {
 	const uri = process.env.COMMENT_VOTE_MIGRATION_URI
 	const database = process.env.MONGODB_NAME
 	if (!uri || !database || ['admin', 'local', 'config'].includes(database)) {
@@ -276,7 +388,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 		console.info(database, videosChanged ? '视频赞踩记录迁移完成' : '视频赞踩记录已迁移')
 		console.info(database, '本次替换旧用户名数量', await migratePrivateUsernames(db))
 		console.info(database, '本次补齐校验计数日期的邮箱验证码记录数', await migrateEmailVerifierAttemptDates(db))
+		console.info(database, '本次改为仅保存标签 ID 的视频及归档视频数', await migrateVideoTags(db))
 	} finally {
 		await client.close()
+	}
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+	if (process.argv.length === 2) {
+		await migrateMongoDB()
+	} else if (process.argv.length === 3 && process.argv[2] === '--search') {
+		await removeIndexedVideoTags()
+	} else {
+		throw new Error('用法：node migrations/pr-119.mjs [--search]')
 	}
 }

@@ -162,10 +162,12 @@ export const getVideoTagByTagIdService = async (getVideoTagByTagIdRequest: GetVi
  * @returns 合法返回 true, 不合法返回 false
  */
 const checkCreateVideoTagRequest = (createVideoTagRequest: CreateVideoTagRequestDto): boolean => {
-	const isAllTagItemNotNull = createVideoTagRequest?.tagNameList?.every(tag => tag && tag.lang && tag.tagName?.length > 0 && tag.tagName.every(tagName => !!tagName.name))
-	return (
-		createVideoTagRequest && createVideoTagRequest?.tagNameList?.length > 0
-		&& isAllTagItemNotNull
+	const languages = createVideoTagRequest?.tagNameList
+	return Array.isArray(languages) && languages.length > 0 && languages.every(language =>
+		typeof language?.lang === 'string' && language.lang.length > 0
+		&& Array.isArray(language.tagName) && language.tagName.length > 0
+		&& language.tagName.every(name => typeof name?.name === 'string' && name.name.length > 0
+			&& typeof name.isDefault === 'boolean' && typeof name.isOriginalTagName === 'boolean'),
 	)
 }
 

@@ -8,8 +8,8 @@ const VideoTagNameSchema = {
 	name: { type: String, required: true, unique: true },
 	/** 是否为该语言默认名 - 非空 */
 	isDefault: { type: Boolean, required: true },
-	/** 是否为标签原名 - 非空（创建标签的请求类型要求传入，MongoDB Schema 允许省略） */
-	isOriginalTagName: { type: Boolean, required: false },
+	/** 是否为标签原名 - 非空 */
+	isOriginalTagName: { type: Boolean, required: true },
 }
 
 /**
