@@ -3135,7 +3135,11 @@ export const adminGetUserInfoService = async (adminGetUserInfoRequest: AdminGetU
 		}
 
 		const { collectionName: userAuthCollectionName, schemaInstance: userAuthSchemaInstance } = UserAuthSchema
-		const adminGetUserInfoCountPipeline: PipelineStage[] = [
+		const userInfoFilters: PipelineStage[] = []
+		if (adminGetUserInfoRequest.uid !== undefined && adminGetUserInfoRequest.uid !== -1) {
+			userInfoFilters.push({ $match: { uid: adminGetUserInfoRequest.uid } })
+		}
+		userInfoFilters.push(
 			{
 				$lookup: {
 					from: 'user-infos', // WARN: 别忘了加复数
@@ -3150,23 +3154,13 @@ export const adminGetUserInfoService = async (adminGetUserInfoRequest: AdminGetU
 					preserveNullAndEmptyArrays: true, // 保留空数组和null值
 				},
 			},
-		]
-
+		)
+		if (adminGetUserInfoRequest.isOnlyShowUserInfoUpdatedAfterReview) {
+			userInfoFilters.push({ $match: { 'user_info_data.isUpdatedAfterReview': true } })
+		}
+		const adminGetUserInfoCountPipeline: PipelineStage[] = [...userInfoFilters, { $count: 'totalCount' }]
 		const adminGetUserInfoPipeline: PipelineStage[] = [
-			{
-				$lookup: {
-					from: 'user-infos', // WARN: 别忘了加复数
-					localField: 'UUID',
-					foreignField: 'UUID',
-					as: 'user_info_data',
-				},
-			},
-			{
-				$unwind: {
-					path: '$user_info_data',
-					preserveNullAndEmptyArrays: true, // 保留空数组和null值
-				},
-			},
+			...userInfoFilters,
 			{
 				$lookup: {
 					from: 'user-invitation-codes',
@@ -3185,26 +3179,6 @@ export const adminGetUserInfoService = async (adminGetUserInfoRequest: AdminGetU
 			{ $skip: skip }, // 跳过指定数量的文档
 			{ $limit: pageSize }, // 限制返回的文档数量
 		]
-
-		if (adminGetUserInfoRequest.isOnlyShowUserInfoUpdatedAfterReview) {
-			const userInfoFilter = {
-				$match: {
-					'user_info_data.isUpdatedAfterReview': true,
-				},
-			}
-			adminGetUserInfoCountPipeline.push(userInfoFilter)
-			adminGetUserInfoPipeline.push(userInfoFilter)
-		}
-
-		if (adminGetUserInfoRequest.uid !== undefined && adminGetUserInfoRequest.uid !== null && adminGetUserInfoRequest.uid !== -1) {
-			const userInfoFilter = {
-				$match: {
-					uid: adminGetUserInfoRequest.uid,
-				},
-			}
-			adminGetUserInfoCountPipeline.push(userInfoFilter)
-			adminGetUserInfoPipeline.push(userInfoFilter)
-		}
 
 		const projectStep = {
 			$project: {
@@ -3228,11 +3202,6 @@ export const adminGetUserInfoService = async (adminGetUserInfoRequest: AdminGetU
 		}
 		adminGetUserInfoPipeline.push(projectStep)
 
-		const countStep = {
-			$count: 'totalCount', // 统计总文档数
-		}
-		adminGetUserInfoCountPipeline.push(countStep)
-
 		try {
 			const userCountResult = await selectDataByAggregateFromMongoDB(userAuthSchemaInstance, userAuthCollectionName, adminGetUserInfoCountPipeline)
 			const userResult = await selectDataByAggregateFromMongoDB(userAuthSchemaInstance, userAuthCollectionName, adminGetUserInfoPipeline)
@@ -3254,14 +3223,15 @@ export const adminGetUserInfoService = async (adminGetUserInfoRequest: AdminGetU
 
 /**
  * 管理员通过用户信息审核
- * @param approveUserInfoRequest 管理员通过用户信息审核的请求载荷
+ * @param approveUserInfoRequest 包含目标用户 UID 和 UUID 的审核请求
  * @param adminUUID 管理员的 UUID
  * @param adminToken 管理员的 Token
  * @returns 管理员通过用户信息审核的请求响应
  */
 export const approveUserInfoService = async (approveUserInfoRequest: ApproveUserInfoRequestDto, adminUUID: string, adminToken: string): Promise<ApproveUserInfoResponseDto> => {
 	try {
-		if (!checkApproveUserInfoRequest(approveUserInfoRequest)) {
+		const { uid, uuid } = approveUserInfoRequest
+		if (!isValidAdminUserInfoTarget(uid, uuid)) {
 			logging('ERROR', '管理员通过用户信息审核失败，参数不合法')
 			return { success: false, message: '管理员通过用户信息审核失败，参数不合法' }
 		}
@@ -3271,12 +3241,12 @@ export const approveUserInfoService = async (approveUserInfoRequest: ApproveUser
 			return { success: false, message: '管理员通过用户信息审核失败，用户校验未通过' }
 		}
 
-		const { uid } = approveUserInfoRequest
 		const { collectionName, schemaInstance } = UserInfoSchema
 		type UserInfo = InferSchemaType<typeof schemaInstance>
 
 		const approveUserInfoWhere: QueryType<UserInfo> = {
 			uid,
+			UUID: uuid,
 		}
 		const approveUserInfoUpdate: UpdateType<UserInfo> = {
 			isUpdatedAfterReview: false,
@@ -3302,14 +3272,15 @@ export const approveUserInfoService = async (approveUserInfoRequest: ApproveUser
 
 /**
  * 管理员清空某个用户的信息
- * @param adminClearUserInfoRequest 指定目标用户公开 UID 的请求载荷
+ * @param adminClearUserInfoRequest 包含目标用户 UID 和 UUID 的请求载荷
  * @param adminUUID 管理员的 UUID
  * @param adminToken 管理员的 Token
  * @returns 管理员清空某个用户的信息请求响应
  */
 export const adminClearUserInfoService = async (adminClearUserInfoRequest: AdminClearUserInfoRequestDto, adminUUID: string, adminToken: string): Promise<AdminClearUserInfoResponseDto> => {
 	try {
-		if (!checkAdminClearUserInfoRequest(adminClearUserInfoRequest)) {
+		const { uid, uuid } = adminClearUserInfoRequest
+		if (!isValidAdminUserInfoTarget(uid, uuid)) {
 			logging('ERROR', '管理员清空某个用户的信息失败，参数不合法')
 			return { success: false, message: '管理员清空某个用户的信息失败，参数不合法' }
 		}
@@ -3319,9 +3290,8 @@ export const adminClearUserInfoService = async (adminClearUserInfoRequest: Admin
 			return { success: false, message: '管理员清空某个用户的信息失败，用户校验未通过' }
 		}
 
-		const uid = adminClearUserInfoRequest.uid
-		const UUID = await getUserUuid(uid)
-		if (!UUID) {
+		// 清空时也可能首次写入资料，先在账号表核对两个标识。
+		if (await getUserUid(uuid) !== uid) {
 			logging('ERROR', '管理员清空用户信息失败，未能找到目标账号', undefined, { uid })
 			return { success: false, message: '管理员清空用户信息失败，未能找到目标账号' }
 		}
@@ -3334,8 +3304,8 @@ export const adminClearUserInfoService = async (adminClearUserInfoRequest: Admin
 		type UserInfo = InferSchemaType<typeof schemaInstance>
 
 		const adminClearUserInfoWhere: QueryType<UserInfo> = {
-			uid, // TODO: 也许可以删掉
-			UUID,
+			uid,
+			UUID: uuid,
 		}
 		const adminClearUserInfoUpdate: UpdateType<UserInfo> = {
 			username,
@@ -3373,10 +3343,10 @@ export const adminClearUserInfoService = async (adminClearUserInfoRequest: Admin
 
 /**  TODO:1231
  * 管理员编辑用户信息
- * @param AdminEditUserInfoRequestDto 管理员编辑用户信息的请求载荷
+ * @param adminEditUserInfoRequest 包含目标用户 UID、UUID 和待更新资料的请求载荷
  * @param adminUUID 管理员的 UUID
  * @param adminToken 管理员的 Token
- * @return 管理员编辑用户信息的请求响应
+ * @returns 管理员编辑用户信息的请求响应
  */
 export const adminEditUserInfoService = async (adminEditUserInfoRequest: AdminEditUserInfoRequestDto, adminUUID: string, adminToken: string): Promise<AdminEditUserInfoResponseDto> => {
 	try {
@@ -3385,37 +3355,32 @@ export const adminEditUserInfoService = async (adminEditUserInfoRequest: AdminEd
 			return { success: false, message: '管理员编辑用户信息失败，参数不合法' }
 		}
 
-		const { uid } = adminEditUserInfoRequest
-		const { username } = adminEditUserInfoRequest.userInfo
-		const usernameStandardized = username.trim().normalize()
-		const { collectionName: userInfoCollectionName, schemaInstance: userInfoSchemaInstance } = UserInfoSchema
-
-		if (username) {
-			const checkResult = await checkUsernameService({ username: usernameStandardized })
-
-			if (!checkResult.success || !checkResult.isAvailableUsername) {
-				logging('ERROR', '管理员编辑用户信息失败，用户名不可用', undefined, { adminEditUserInfoRequest, uid })
-				return { success: false, message: '管理员编辑用户信息失败，用户名不可用' }
-			}
-		}
-
-		const UUID = await getUserUuid(uid)
-		if (!UUID) {
-			logging('ERROR', '管理员编辑用户信息失败，UUID 不存在', undefined, { uid })
-			return { success: false, message: '管理员编辑用户信息失败，UUID 不存在' }
-		}
-
 		if (!await checkUserTokenByUUID(adminUUID, adminToken)) {
 			logging('ERROR', '管理员编辑用户信息失败，用户校验未通过')
 			return { success: false, message: '管理员编辑用户信息失败，用户校验未通过' }
 		}
 
+		const { uid, uuid, userInfo } = adminEditUserInfoRequest
+		// 允许为已有账号首次填写资料，因此先在账号表核对两个标识。
+		if (await getUserUid(uuid) !== uid) {
+			return { success: false, message: '管理员编辑用户信息失败，未能找到目标账号' }
+		}
+		if (userInfo.username !== undefined) {
+			const checkResult = await checkUsernameService({ username: userInfo.username }, [uuid])
+			if (!checkResult.success || !checkResult.isAvailableUsername) {
+				logging('ERROR', '管理员编辑用户信息失败，用户名不可用', undefined, { uid })
+				return { success: false, message: '管理员编辑用户信息失败，用户名不可用' }
+			}
+		}
+
+		const { collectionName: userInfoCollectionName, schemaInstance: userInfoSchemaInstance } = UserInfoSchema
 		type UserInfo = InferSchemaType<typeof userInfoSchemaInstance>
 		const adminEditUserInfoWhere: QueryType<UserInfo> = {
-			UUID,
+			uid,
+			UUID: uuid,
 		}
 		const adminEditUserInfoUpdate: UpdateType<UserInfo> = {
-			...adminEditUserInfoRequest.userInfo,
+			...userInfo,
 			editOperatorUUID: adminUUID,
 			editDateTime: new Date().getTime(),
 		}
@@ -4478,28 +4443,14 @@ const checkCheckUsernameRequest = (checkUsernameRequest: CheckUsernameRequestDto
 const checkAdminGetUserInfoRequest = (adminGetUserInfoRequest: AdminGetUserInfoRequestDto): boolean => {
 	return (
 		adminGetUserInfoRequest.isOnlyShowUserInfoUpdatedAfterReview !== undefined && adminGetUserInfoRequest.isOnlyShowUserInfoUpdatedAfterReview !== null
+		&& (adminGetUserInfoRequest.uid === undefined || (Number.isSafeInteger(adminGetUserInfoRequest.uid) && adminGetUserInfoRequest.uid >= -1))
 		&& !!adminGetUserInfoRequest.pagination && adminGetUserInfoRequest.pagination.page > 0 && adminGetUserInfoRequest.pagination.pageSize > 0
 	)
 }
 
-/**
- * 检查管理员通过用户信息审核的请求载荷
- * @param approveUserInfoRequest 管理员通过用户信息审核的请求载荷
- * @returns 检查结果，合法返回 true，不合法返回 false
- */
-const checkApproveUserInfoRequest = (approveUserInfoRequest: ApproveUserInfoRequestDto): boolean => {
-	return Number.isSafeInteger(approveUserInfoRequest.uid) && approveUserInfoRequest.uid >= 0
-}
-
-/**
- * 检查管理员清空某个用户的信息的请求载荷
- * @param adminClearUserInfoRequest 管理员清空某个用户的信息的请求载荷
- * @returns 检查结果，合法返回 true，不合法返回 false
- */
-const checkAdminClearUserInfoRequest = (adminClearUserInfoRequest: AdminClearUserInfoRequestDto): boolean => {
-	return (
-		adminClearUserInfoRequest.uid !== undefined && adminClearUserInfoRequest.uid !== null && typeof adminClearUserInfoRequest.uid === 'number' && adminClearUserInfoRequest.uid > 0
-	)
+/** 检查管理员操作目标账号所需的 UID 和 UUID 格式。 */
+const isValidAdminUserInfoTarget = (uid: number, uuid: string): boolean => {
+	return Number.isSafeInteger(uid) && uid >= 0 && typeof uuid === 'string' && uuid.trim().length > 0
 }
 
 /**
@@ -4538,10 +4489,12 @@ const checkDeleteUserEmailAuthenticatorRequest = (deleteUserEmailAuthenticatorRe
  * @returns 检查结果，合法返回 true，不合法返回 false
  */
 const checkAdminEditUserInfoRequest = (adminEditUserInfoRequest: AdminEditUserInfoRequestDto): boolean => {
-	return (
-		adminEditUserInfoRequest.uid !== null && adminEditUserInfoRequest.uid !== undefined
-		&& !!adminEditUserInfoRequest.userInfo
-	)
+	const { uid, uuid, userInfo } = adminEditUserInfoRequest
+	if (!isValidAdminUserInfoTarget(uid, uuid) || !userInfo) {
+		return false
+	}
+	const fields = Object.entries(userInfo).filter(([, value]) => value !== undefined)
+	return fields.length > 0 && fields.every(([key, value]) => key === 'isUpdatedAfterReview' ? typeof value === 'boolean' : typeof value === 'string')
 }
 
 /**

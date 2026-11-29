@@ -287,6 +287,7 @@ router.post('/user/adminEditUserInfo', adminEditUserInfoController) // 管理员
 // cookie: uuid, token
 // {
 // 	"uid": 123,
+// 	"uuid": "<目标用户的 UUID>",
 // 	"userInfo" :{
 // 		"username": "XXXXXXXXX",
 // 		"signature": "aaaaaaaaaaaaaaa",
@@ -298,14 +299,16 @@ router.post('/user/approveUserInfo', approveUserInfoController) // 管理员通�
 // https://localhost:30000/user/approveUserInfo
 // cookie: uuid, token
 // {
-// 	"uid": 123
+// 	"uid": 123,
+// 	"uuid": "<目标用户的 UUID>"
 // }
 
 router.post('/user/adminClearUserInfo', adminClearUserInfoController) // 管理员清空某个用户的信息 // WARN: 仅限管理员
 // https://localhost:30000/user/adminClearUserInfo
 // cookie: uuid, token
 // {
-// 	"uid": XXXX
+// 	"uid": 123,
+// 	"uuid": "<目标用户的 UUID>"
 // }
 
 // DANGER: 请勿调用，除非你知道你自己在做什么！

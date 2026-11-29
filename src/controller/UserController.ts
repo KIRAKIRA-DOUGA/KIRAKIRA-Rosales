@@ -756,7 +756,8 @@ export const adminGetUserInfoController = async (ctx: koaCtx, next: koaNext) => 
 	const isOnlyShowUserInfoUpdatedAfterReviewString = ctx.query.isOnlyShowUserInfoUpdatedAfterReview as string
 	const sortBy = ctx.query.sortBy as string
 	const sortOrder = ctx.query.sortOrder as string
-	const uid = parseInteger(ctx.query.uid as string || '-1')
+	const rawUid = ctx.query.uid ?? '-1'
+	const uid = typeof rawUid === 'string' && /^(?:-1|\d+)$/.test(rawUid) ? parseInteger(rawUid) : NaN
 	const page = ctx.query.page as string
 	const pageSize = ctx.query.pageSize as string
 	const finalPageSize = limitPageSize(pageSize)
@@ -765,7 +766,7 @@ export const adminGetUserInfoController = async (ctx: koaCtx, next: koaNext) => 
 		isOnlyShowUserInfoUpdatedAfterReview: typeof isOnlyShowUserInfoUpdatedAfterReviewString === 'string' && isOnlyShowUserInfoUpdatedAfterReviewString === 'true',
 		sortBy: sortBy ?? 'uid',
 		sortOrder: sortOrder ?? 'ascend',
-		uid: uid ?? -1,
+		uid,
 		pagination: {
 			page: parseInteger(page || '1') ?? 1,
 			pageSize: finalPageSize ?? 50,
@@ -797,6 +798,7 @@ export const approveUserInfoController = async (ctx: koaCtx, next: koaNext) => {
 
 	const approveUserInfoRequest: ApproveUserInfoRequestDto = {
 		uid: data?.uid,
+		uuid: data?.uuid,
 	}
 
 	const approveUserInfoResponse = await approveUserInfoService(approveUserInfoRequest, adminUUID, adminToken)
@@ -822,7 +824,8 @@ export const adminClearUserInfoController = async (ctx: koaCtx, next: koaNext) =
 	const data = ctx.request.body as Partial<AdminClearUserInfoRequestDto>
 
 	const adminClearUserInfoRequest: AdminClearUserInfoRequestDto = {
-		uid: data.uid ?? -1,
+		uid: data?.uid,
+		uuid: data?.uuid,
 	}
 
 	const adminClearUserInfoResponse = await adminClearUserInfoService(adminClearUserInfoRequest, adminUUID, adminToken)
@@ -849,15 +852,16 @@ export const adminEditUserInfoController = async (ctx: koaCtx, next: koaNext) =>
 
 	const editUserInfoRequest: AdminEditUserInfoRequestDto = {
 		uid: data?.uid,
+		uuid: data?.uuid,
 		userInfo: {
-			username: data?.userInfo.username,
-			userNickname: data?.userInfo.userNickname,
-			avatar: data?.userInfo.avatar,
-			userBannerImage: data?.userInfo.userBannerImage,
-			signature: data?.userInfo.signature,
-			userBirthday: data?.userInfo.userBirthday,
-			gender: data?.userInfo.gender,
-			isUpdatedAfterReview: data?.userInfo.isUpdatedAfterReview,
+			username: data?.userInfo?.username,
+			userNickname: data?.userInfo?.userNickname,
+			avatar: data?.userInfo?.avatar,
+			userBannerImage: data?.userInfo?.userBannerImage,
+			signature: data?.userInfo?.signature,
+			userBirthday: data?.userInfo?.userBirthday,
+			gender: data?.userInfo?.gender,
+			isUpdatedAfterReview: data?.userInfo?.isUpdatedAfterReview,
 		},
 	}
 	ctx.body = await adminEditUserInfoService(editUserInfoRequest, adminUUID, adminToken)
