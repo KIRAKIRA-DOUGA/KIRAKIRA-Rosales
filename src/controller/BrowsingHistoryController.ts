@@ -18,7 +18,7 @@ export const createOrUpdateUserBrowsingHistoryController = async (ctx: koaCtx, n
 		/** 浏览的内容的唯一 ID - 非空 */
 		id: data.id,
 		/** 浏览的定位锚点，如果是视频就是播放时间，如果是相册可能是上次浏览到相册第n张图片，为了兼容性使用 String */
-		anchor: data.anchor ?? null,
+		anchor: data.anchor,
 	}
 	const createBrowsingHistoryResponse = await createOrUpdateBrowsingHistoryService(createOrUpdateBrowsingHistoryRequest, uuid, token)
 	ctx.body = createBrowsingHistoryResponse
