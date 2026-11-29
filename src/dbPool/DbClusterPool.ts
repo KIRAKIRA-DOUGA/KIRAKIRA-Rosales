@@ -59,12 +59,6 @@ export type DbPoolOptions<T = unknown, P = DbPoolOptionsMarkerType> =
 			populate?: MongoDBVirtualSettingType<T, P>['name'];
 		}
 
-const validateMongoDBQueryOptions = (options?: BaseDbPoolOptions): void => {
-	if (options?.session !== undefined && options.readPreference !== undefined) {
-		throw new TypeError('MongoDB 查询选项不能同时设置 session 和 readPreference')
-	}
-}
-
 /**
  * 连接 MongoDB 复制集，这个方法应当在系统初始化时调用
  */
@@ -151,7 +145,6 @@ export const connectMongoDBCluster = async (): Promise<void> => {
  * @returns 插入数据的状态和结果
  */
 export const insertData2MongoDB = async <T, P = DbPoolOptionsMarkerType>(data: T, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>): Promise< DbPoolResultsType<T & { _id: string }> > => {
-	validateMongoDBQueryOptions(options)
 	try {
 		let mongoModel: Model<T>
 		// 检查模型是否已存在
@@ -188,7 +181,6 @@ export const insertData2MongoDB = async <T, P = DbPoolOptionsMarkerType>(data: T
  * @returns
  */
 export const insertIfNotExist = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, insertData: T, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>): Promise<UpdateResultType> => {
-	validateMongoDBQueryOptions(options)
 	try {
 		let mongoModel: Model<T>
 		// 检查模型是否已存在
@@ -230,7 +222,6 @@ export const insertIfNotExist = async <T, P = DbPoolOptionsMarkerType>(where: Qu
  * @returns 删除状态和结果
  */
 export const deleteOneDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>): Promise< DbPoolResultType<mongoose.mongo.DeleteResult> > => {
-	validateMongoDBQueryOptions(options)
 	try {
 		let mongoModel: Model<T>
 		// 检查模型是否已存在
@@ -270,7 +261,6 @@ type Pagination = {
 	pageSize: number;
 }
 export const selectDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, select: SelectType<T>, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>, sort?: OrderByType<T>, pagination?: Pagination): Promise< DbPoolResultsType<T> > => {
-	validateMongoDBQueryOptions(options)
 	try {
 		if (options && 'virtual' in options && options.virtual) {
 			if (mongoose.models[options.virtual.options.ref]) {
@@ -351,7 +341,6 @@ export const selectDataByAggregateFromMongoDB = async <T>(schema: Schema<T>, col
  * @returns 更新数据的结果
  */
 export const updateData4MongoDB = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, update: UpdateType<T>, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>): Promise<UpdateResultType> => {
-	validateMongoDBQueryOptions(options)
 	try {
 		let mongoModel: Model<T>
 		// 检查模型是否已存在
@@ -404,7 +393,6 @@ export const findOneAndUpdateData4MongoDB = async <T, P = DbPoolOptionsMarkerTyp
 	options?: DbPoolOptions<T, P> & { returnDocument?: 'before' | 'after' },
 	upsert: boolean = true,
 ): Promise<DbPoolResultType<T>> => {
-	validateMongoDBQueryOptions(options)
 	try {
 		let mongoModel: Model<T>
 		// 检查模型是否已存在
@@ -448,7 +436,6 @@ export const findOneAndUpdateData4MongoDB = async <T, P = DbPoolOptionsMarkerTyp
  * @returns 更新后的记录，条件未匹配时返回失败且不插入记录
  */
 export const findOneAndUpdateWithOperators4MongoDB = async <T, P = DbPoolOptionsMarkerType>(where: FilterQuery<T>, update: UpdateQuery<T> | UpdateWithAggregationPipeline, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>): Promise<DbPoolResultType<T>> => {
-	validateMongoDBQueryOptions(options)
 	try {
 		const mongoModel: Model<T> = mongoose.models[collectionName] ?? mongoose.model<T>(collectionName, schema)
 		const updated = await mongoModel.findOneAndUpdate(where, update, {
@@ -471,7 +458,6 @@ export const findOneAndUpdateWithOperators4MongoDB = async <T, P = DbPoolOptions
  * @returns 匹配的数量，设置上限时最多返回该值
  */
 export const countDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(where: FilterQuery<T>, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P> & { limit?: number }): Promise<DbPoolResultType<number>> => {
-	validateMongoDBQueryOptions(options)
 	try {
 		const mongoModel: Model<T> = mongoose.models[collectionName] ?? mongoose.model<T>(collectionName, schema)
 		const count = await mongoModel.countDocuments(where, options)
@@ -492,7 +478,6 @@ export const countDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(where
  * @returns 查询状态和结果，应为自增序列的下一个值
  */
 export const getNextSequenceValuePool = async (sequenceId: string, sequenceDefaultNumber: number = 0, sequenceStep: number = 1, options?: DbPoolOptions): Promise< DbPoolResultType<number> > => {
-	validateMongoDBQueryOptions(options)
 	try {
 		const { collectionName, schemaInstance } = SequenceValueSchema
 		type Schema = InferSchemaType<typeof schemaInstance>
@@ -549,7 +534,6 @@ type KeysMatching<T, V> = {
   [K in keyof T]: T[K] extends V ? K : never
 }[keyof T]
 export const findOneAndPlusByMongodbId = async <T extends Record<string, unknown>, U extends KeysMatching<T, number>, P = unknown>(mongodbId: string, key: U, schema: Schema<T>, collectionName: string, sequenceStep: number = 1, options?: DbPoolOptions<T, P>): Promise< DbPoolResultType<number> > => {
-	validateMongoDBQueryOptions(options)
 	try {
 		let mongoModel: Model<T>
 		// 检查模型是否已存在

@@ -294,7 +294,7 @@ await next() // 假设已经是最后一个中间件
 
 > [!IMPORTANT]
 > 在副本集中，写入由主节点处理，再复制到副本节点。
-> 普通读取默认使用 `secondaryPreferred`，优先从副本节点读取。调用共通 CRUD 时可以传 `{ session }`、传 `{ readPreference }`，或省略两者。同时指定两者会报错。
+> 普通读取默认使用 `secondaryPreferred`，优先从副本节点读取。调用共通 CRUD 时，`session` 和 `readPreference` 都可以省略，同时传入会产生 TypeScript 类型错误。
 > `createAndStartSession()` 在启动事务时指定 `primary`，事务内的操作只需传 `{ session }`。
 
 使用 Mongoose 暴露的 `mongoose` 实例，用户可以直接执行增删改查操作，本项目在 `src\dbPool\DbClusterPool.ts` 文件中也封装了带有类型约束的便捷函数来执行这些操作。
