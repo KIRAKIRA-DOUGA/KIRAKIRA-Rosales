@@ -1,9 +1,10 @@
 /**
- * PR #119　评论和视频的赞踩迁移
+ * PR #119　赞踩、旧用户名和邮箱验证码数据迁移
  *
  * develop 和 production 分别执行一次。
  * 1. 准备本版本的镜像。从源码运行时，在项目根目录依次执行 npm ci 和 npm run build。
- * 2. 暂停资料编辑与审核、评论发布与删除以及评论和视频赞踩，等旧实例处理完正在执行的请求，备份目标业务库。
+ * 2. 暂停资料编辑与审核、评论发布与删除、评论和视频赞踩，以及普通和 2FA 邮箱验证码的发送与校验。
+ *    等旧实例处理完正在执行的请求，备份目标业务库。
  * 3. 通过部署密钥设置 COMMENT_VOTE_MIGRATION_URI（含认证和 TLS 选项）和 MONGODB_NAME（业务库名），
  *    在项目根目录运行 node migrations/pr-119.mjs。
  * 4. 核对输出的数据库名及各项迁移的完成状态。新版后端启动时会建立赞踩表、评论和视频原表及
@@ -17,6 +18,8 @@
  * 用原评论的 _id 找到 commentRoute，跳过已删除的评论和旧双表中视频错配的记录。新版使用
  * video-comment-reactions，以 (commentRoute, UUID) 唯一标识赞踩。已迁移到 video-comment-route-votes 的环境直接读取该表。原集合保留用于回退。迁移后按路由重建所有评论的赞数和踩数，包括零。
  * 旧版本将私人 UUID 用作用户名时，替换成不含身份信息的随机用户名。旧版分组封面地址仍存档，新页面显示默认封面，重新上传后可恢复自定义封面。
+ * 两类邮箱验证码缺少 lastVerifierAttemptDate 或值为 null 时，用该记录的 verificationCreatedDate 回填，保留已有校验次数。
+ * 若无法取得数值型时间戳，按报错中的集合和记录 ID 核对并修复数据，再重跑迁移。
  * 恢复写入后如需回退，先将新状态迁回旧表，或恢复至经确认的备份。
  *
  * 新版评论列表直接读取缓存总数，登录用户另查自己的状态。增减达到或跨过斐波那契数时，按该方向的
@@ -216,6 +219,30 @@ export async function migratePrivateUsernames(db) {
 	return changed
 }
 
+/** 用验证码创建时间补齐旧记录的校验计数日期。 */
+async function migrateEmailVerifierAttemptDates(db) {
+	const migrations = db.collection('schema-migrations')
+	const marker = 'email-verifier-attempt-date-pr119'
+	if (await migrations.findOne({ _id: marker })) {
+		return 0
+	}
+	let changed = 0
+	for (const name of ['general-email-verification-codes', 'general-2fa-email-verification-codes']) {
+		const codes = db.collection(name)
+		const attemptDate = { $ifNull: ['$lastVerifierAttemptDate', '$verificationCreatedDate'] }
+		const invalid = await codes.findOne({ $expr: { $not: [{ $isNumber: attemptDate }] } }, { projection: { _id: 1 } })
+		if (invalid) {
+			throw new Error(`${name} 记录 ${invalid._id} 缺少有效的校验计数日期，请核对 lastVerifierAttemptDate 和 verificationCreatedDate 后重跑迁移`)
+		}
+		const result = await codes.updateMany({ lastVerifierAttemptDate: null }, [
+			{ $set: { lastVerifierAttemptDate: '$verificationCreatedDate' } },
+		])
+		changed += result.modifiedCount
+	}
+	await migrations.insertOne({ _id: marker, completedAt: new Date() })
+	return changed
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
 	const uri = process.env.COMMENT_VOTE_MIGRATION_URI
 	const database = process.env.MONGODB_NAME
@@ -231,6 +258,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 		const videosChanged = await migrateVideoVotes(db)
 		console.info(database, videosChanged ? '视频赞踩记录迁移完成' : '视频赞踩记录已迁移')
 		console.info(database, '本次替换旧用户名数量', await migratePrivateUsernames(db))
+		console.info(database, '本次补齐校验计数日期的邮箱验证码记录数', await migrateEmailVerifierAttemptDates(db))
 	} finally {
 		await client.close()
 	}

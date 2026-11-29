@@ -1272,7 +1272,7 @@ export const sendGeneral2FAEmailVerificationCodeService = async (sendGeneral2FAE
 			const GENERAL_2FA_EMAIL_VERIFICATION_CODE_COOLINGDOWN_SECONDS = parseInteger(process.env.GENERAL_2FA_EMAIL_VERIFICATION_CODE_COOLINGDOWN_SECONDS, 55) || 55 // 默认冷却时间 55 秒，这里没使用 60 秒是为了给前端留出时间差
 
 			isVerificationCodeCreatedDateToday = isToday(verificationCreatedDate)
-			const isLastVerificationAttemptToday = isToday(lastVerifierAttemptDate ?? verificationCreatedDate)
+			const isLastVerificationAttemptToday = isToday(lastVerifierAttemptDate)
 			verifierAttemptsToday = isLastVerificationAttemptToday ? totalVerifierTimesToday : 0
 			if (
 				totalVerifierTimesToday === undefined || totalVerifierTimesToday === null
@@ -1378,9 +1378,8 @@ const claimAttempt = async (schema: Schema, collectionName: string, where: objec
 const claimEmailVerificationAttempt = async (schema: Schema, collectionName: string, where: object, now: number, maxAttempts: number): Promise<boolean> => {
 	const dayStart = new Date(now)
 	dayStart.setHours(0, 0, 0, 0)
-	// 旧记录没有最后尝试时间，使用创建时间判断是否跨日。
 	const count = { $cond: [
-		{ $lt: [{ $ifNull: ['$lastVerifierAttemptDate', '$verificationCreatedDate'] }, dayStart.getTime()] },
+		{ $lt: ['$lastVerifierAttemptDate', dayStart.getTime()] },
 		0,
 		{ $ifNull: ['$totalVerifierTimesToday', 0] },
 	] }
@@ -1545,7 +1544,7 @@ export class General2FAEmailVerifier {
 			const verifyUpdate: UpdateType<General2FAEmailVerificationCode> = {
 				used: true,
 			}
-			const verifyUpdateResult = await findOneAndUpdateData4MongoDB<General2FAEmailVerificationCode>(verifyWhere, verifyUpdate, general2FAEmailVerificationCodeSchemaInstance, general2FAEmailVerificationCodeCollectionName, { session })
+			const verifyUpdateResult = await findOneAndUpdateData4MongoDB<General2FAEmailVerificationCode>(verifyWhere, verifyUpdate, general2FAEmailVerificationCodeSchemaInstance, general2FAEmailVerificationCodeCollectionName, { session }, false)
 			if (!verifyUpdateResult.success) {
 				const errorMessage = '通用 2FA 邮箱验证码验证失败，更新验证码使用状态失败'
 				logging('ERROR', errorMessage, undefined, { uuid: this.#uuid })
@@ -1597,7 +1596,7 @@ export class General2FAEmailVerifier {
 				totalVerifierTimesToday: 0,
 			}
 
-			const resetAttemptsResult = await findOneAndUpdateData4MongoDB<General2FAEmailVerificationCode>(resetAttemptsWhere, resetAttemptsUpdate, general2FAEmailVerificationCodeSchemaInstance, general2FAEmailVerificationCodeCollectionName, { session })
+			const resetAttemptsResult = await findOneAndUpdateData4MongoDB<General2FAEmailVerificationCode>(resetAttemptsWhere, resetAttemptsUpdate, general2FAEmailVerificationCodeSchemaInstance, general2FAEmailVerificationCodeCollectionName, { session }, false)
 			if (!resetAttemptsResult.success) {
 				const errorMessage = '通用 2FA 邮箱验证码尝试次数重置失败，存储尝试次数失败'
 				logging('ERROR', errorMessage, undefined, { uuid: this.#uuid })
@@ -1681,7 +1680,7 @@ export const sendGeneralEmailVerificationCodeService = async (sendGeneralEmailVe
 			const GENERAL_EMAIL_VERIFICATION_CODE_COOLINGDOWN_SECONDS = parseInteger(process.env.GENERAL_EMAIL_VERIFICATION_CODE_COOLINGDOWN_SECONDS, 55) || 55 // 默认冷却时间 55 秒，这里没使用 60 秒是为了给前端留出时间差
 
 			isVerificationCodeCreatedDateToday = isToday(verificationCreatedDate)
-			const isLastVerificationAttemptToday = isToday(lastVerifierAttemptDate ?? verificationCreatedDate)
+			const isLastVerificationAttemptToday = isToday(lastVerifierAttemptDate)
 			verifierAttemptsToday = isLastVerificationAttemptToday ? totalVerifierTimesToday : 0
 			if (
 				totalVerifierTimesToday === undefined || totalVerifierTimesToday === null
@@ -1901,7 +1900,7 @@ export class GeneralEmailVerifier {
 			const verifyUpdate: UpdateType<GeneralEmailVerificationCode> = {
 				used: true,
 			}
-			const verifyUpdateResult = await findOneAndUpdateData4MongoDB<GeneralEmailVerificationCode>(verifyWhere, verifyUpdate, generalEmailVerificationCodeSchemaInstance, generalEmailVerificationCodeCollectionName, { session })
+			const verifyUpdateResult = await findOneAndUpdateData4MongoDB<GeneralEmailVerificationCode>(verifyWhere, verifyUpdate, generalEmailVerificationCodeSchemaInstance, generalEmailVerificationCodeCollectionName, { session }, false)
 			if (!verifyUpdateResult.success) {
 				const errorMessage = '通用邮箱验证码验证失败，更新验证码使用状态失败'
 				logging('ERROR', errorMessage, undefined, { uuid: this.#uuid })
@@ -1953,7 +1952,7 @@ export class GeneralEmailVerifier {
 				totalVerifierTimesToday: 0,
 			}
 
-			const resetAttemptsResult = await findOneAndUpdateData4MongoDB<GeneralEmailVerificationCode>(resetAttemptsWhere, resetAttemptsUpdate, generalEmailVerificationCodeSchemaInstance, generalEmailVerificationCodeCollectionName, { session })
+			const resetAttemptsResult = await findOneAndUpdateData4MongoDB<GeneralEmailVerificationCode>(resetAttemptsWhere, resetAttemptsUpdate, generalEmailVerificationCodeSchemaInstance, generalEmailVerificationCodeCollectionName, { session }, false)
 			if (!resetAttemptsResult.success) {
 				const errorMessage = '通用邮箱验证码尝试次数重置失败，存储尝试次数失败'
 				logging('ERROR', errorMessage, undefined, { uuid: this.#uuid })
