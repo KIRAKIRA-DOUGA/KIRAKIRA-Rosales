@@ -773,6 +773,7 @@ export const adminGetUserInfoController = async (ctx: koaCtx, next: koaNext) => 
 	}
 
 	const adminGetUserInfoResponse = await adminGetUserInfoService(adminGetUserInfoRequest, adminUUID, adminToken)
+	ctx.set('Cache-Control', 'private, no-store')
 	ctx.body = adminGetUserInfoResponse
 	await next()
 }

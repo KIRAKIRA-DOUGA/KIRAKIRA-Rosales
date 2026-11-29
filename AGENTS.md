@@ -9,8 +9,8 @@ Correctness is a prerequisite. When writing new code, modifying existing code, o
 ## User Identity and Privacy
 
 - Authenticate actions on the caller's own account with the private user UUID and a verified session or token. Read the caller's identity from that session. A public UID or a user identifier in the request body cannot establish who is calling.
-- Use the public UID to look up, display, or interact with another user. Keep private user UUIDs out of other users' responses, including administrative lists, nested data, error messages, public URLs, and filenames. Keep UUIDs used for database joins on the server. UUIDs belonging to resources such as roles and groups are separate identifiers.
-- The role-management console has one exception. An authenticated administrator with permission for `/rbac/adminGetUserRolesByUid` may obtain the selected user's UUID from that endpoint. To edit roles, including blocking or unblocking a user, `/rbac/adminUpdateUserRole` must authorize the caller independently and match the target's public `uid` and private `uuid` together in the database update. Ordinary users may receive only their own user UUID.
+- Use the public UID to look up, display, or interact with another user. Ordinary users may receive only their own user UUID, including in nested response data. Keep user UUIDs out of error messages, public URLs, and filenames. Keep UUIDs used for database joins on the server. UUIDs belonging to resources such as roles and groups are separate identifiers.
+- Only two administrative endpoints may return another user's UUID. Both require an authenticated administrator with permission for that endpoint. `/user/adminGetUserInfo` returns each listed account's `result[].UUID`. `/rbac/adminGetUserRolesByUid` returns the selected account's `result.uuid`. To edit roles, including blocking or unblocking a user, `/rbac/adminUpdateUserRole` must authorize the caller independently and match the target's public `uid` and private `uuid` together in the database update.
 
 ## Project Documentation
 

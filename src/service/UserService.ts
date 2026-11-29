@@ -3209,6 +3209,7 @@ export const adminGetUserInfoService = async (adminGetUserInfoRequest: AdminGetU
 		const projectStep = {
 			$project: {
 				uid: 1,
+				UUID: 1,
 				userCreateDateTime: 1, // 用户创建日期
 				roles: 1, // 用户的角色
 				email: 1, // 用户的邮箱
