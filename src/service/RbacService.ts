@@ -42,22 +42,25 @@ async function accountHasPermission(account: { UUID: string; token: string } | {
 /**
  * 通过 RBAC 检查用户的权限
  * @param params 通过 RBAC 检查用户的权限的参数
- * @param token 当前会话的登录凭据
+ * @param token 检查发起人时必须提供的登录凭据
  * @returns 通过 RBAC 检查用户的权限的结果
  */
-export const checkUserByRbac = async (params: CheckUserRbacParams, token: string): Promise<CheckUserRbacResult> => {
+export const checkUserByRbac = async (params: CheckUserRbacParams, token?: string): Promise<CheckUserRbacResult> => {
 	try {
-		const { uuid, apiPath } = params
-		if (!uuid || !token) {
-			return { status: 403, message: '请先登录' }
+		let allowed: boolean
+		if ('uuid' in params) {
+			if (!params.uuid || !token) {
+				return { status: 403, message: '请先登录' }
+			}
+			allowed = await accountHasPermission({ UUID: params.uuid, token }, params.apiPath)
+		} else {
+			if (!Number.isSafeInteger(params.uid) || params.uid < 0) {
+				return { status: 403, message: '目标用户无效' }
+			}
+			allowed = await accountHasPermission({ uid: params.uid }, params.apiPath)
 		}
 
-		const { targetUid } = params
-		if (targetUid !== undefined && (!Number.isSafeInteger(targetUid) || targetUid < 0)) {
-			return { status: 403, message: '目标用户无效' }
-		}
-		const allowed = await accountHasPermission({ UUID: uuid, token }, apiPath)
-		if (allowed && (targetUid === undefined || await accountHasPermission({ uid: targetUid }, apiPath))) {
+		if (allowed) {
 			return { status: 200, message: '有权限访问该接口' }
 		} else {
 			return { status: 403, message: '访问该接口的权限不足' }
@@ -69,15 +72,16 @@ export const checkUserByRbac = async (params: CheckUserRbacParams, token: string
 }
 
 /**
- * 在 Controller 层通过 RBAC 检查用户的权限
+ * 在 Controller 层通过登录凭据和 RBAC 检查发起人的权限
  * 该函数是 checkUserByRbac 的二次封装，包含校验失败时 ctx 中状态码和错误信息的补全功能，并返回简单的 boolean 类型结果，该结果用于在 Controller 中判断后续代码是否需要继续执行
  * @param params 通过 RBAC 检查用户的权限的参数
  * @param ctx koa context
  * @returns boolean 类型的权限检查结果，通过返回 true，不通过返回 false
  */
-export const isPassRbacCheck = async (params: CheckUserRbacParams, ctx: koaCtx): Promise<boolean> => {
+export const isPassRbacCheck = async (params: { uuid: string; apiPath: string }, ctx: koaCtx): Promise<boolean> => {
 	try {
-		const rbacCheckResult = await checkUserByRbac(params, ctx.cookies.get('token'))
+		const { uuid, apiPath } = params
+		const rbacCheckResult = await checkUserByRbac({ uuid, apiPath }, ctx.cookies.get('token'))
 		const { status: rbacStatus, message: rbacMessage } = rbacCheckResult
 		if (rbacStatus !== 200) {
 			ctx.status = rbacStatus

@@ -1,14 +1,11 @@
 /**
  * 通过 RBAC 检查用户的权限的参数
  */
-export type CheckUserRbacParams = {
-	/** 当前登录用户的 UUID */
-	uuid: string;
-	/** 需要验证的接口路径 */
-	apiPath: string;
-	/** 需要同时检查权限的目标用户公开 UID，例如被关注者 */
-	targetUid?: number;
-}
+export type CheckUserRbacParams =
+	/** 用 UUID 和登录凭据检查发起人的权限 */
+	| { uuid: string; apiPath: string }
+	/** 用公开 UID 查询另一个用户的角色权限 */
+	| { uid: number; apiPath: string };
 
 /**
  * 通过 RBAC 检查用户的权限的结果
