@@ -2842,8 +2842,10 @@ export const forgotPasswordService = async (forgotPasswordRequest: ForgotPasswor
 		}
 
 		// 启动事务
-		const session = await mongoose.startSession()
-		session.startTransaction()
+		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, message: '找回密码失败，无法启动事务' }
+		}
 
 		const newPasswordHashHash = hashStringSync(newPasswordHash)
 		if (!newPasswordHashHash) {
@@ -3708,8 +3710,10 @@ export const createUserTotpAuthenticatorService = async (uuid: string, token: st
 			return { success: false, isExists: false, message: '创建 TOTP 身份验证器失败，非法用户' }
 		}
 
-		const session = await mongoose.startSession()
-		session.startTransaction()
+		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, isExists: false, message: '创建 TOTP 身份验证器失败，无法启动事务' }
+		}
 
 		const { collectionName: userAuthCollectionName, schemaInstance: userAuthSchemaInstance } = UserAuthSchema
 		type UserAuth = InferSchemaType<typeof userAuthSchemaInstance>
@@ -3999,8 +4003,10 @@ export const deleteUserEmailAuthenticatorService = async (deleteUserEmailAuthent
 
 		const { passwordHash, verificationCode } = deleteUserEmailAuthenticatorRequest
 
-		const session = await mongoose.startSession()
-		session.startTransaction()
+		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, message: '用户删除 Email 2FA 失败，无法启动事务' }
+		}
 
 		const { collectionName: userAuthCollectionName, schemaInstance: userAuthSchemaInstance } = UserAuthSchema
 		type UserAuth = InferSchemaType<typeof userAuthSchemaInstance>

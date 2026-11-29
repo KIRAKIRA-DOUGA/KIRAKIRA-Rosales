@@ -1,4 +1,5 @@
-import mongoose, { InferSchemaType, PipelineStage } from 'mongoose'
+import { InferSchemaType, PipelineStage } from 'mongoose'
+import { createAndStartSession } from '../common/MongoDBSessionTool.js'
 import { GetUserInfoByUidRequestDto } from '../controller/UserControllerDto.js'
 import { AdminDeleteVideoCommentRequestDto, AdminDeleteVideoCommentResponseDto, CancelVideoCommentDownvoteRequestDto, CancelVideoCommentDownvoteResponseDto, CancelVideoCommentUpvoteRequestDto, CancelVideoCommentUpvoteResponseDto, DeleteSelfVideoCommentRequestDto, DeleteSelfVideoCommentResponseDto, EmitVideoCommentDownvoteRequestDto, EmitVideoCommentDownvoteResponseDto, EmitVideoCommentRequestDto, EmitVideoCommentResponseDto, EmitVideoCommentUpvoteRequestDto, EmitVideoCommentUpvoteResponseDto, GetVideoCommentByKvidRequestDto, GetVideoCommentByKvidResponseDto, VideoCommentResult } from '../controller/VideoCommentControllerDto.js'
 import { insertData2MongoDB, selectDataFromMongoDB, deleteOneDataFromMongoDB, selectDataByAggregateFromMongoDB, findOneAndUpdateData4MongoDB, findOneAndUpdateWithOperators4MongoDB } from '../dbPool/DbClusterPool.js'
@@ -61,8 +62,10 @@ export const emitVideoCommentService = async (emitVideoCommentRequest: EmitVideo
 		}
 
 		// 启动事务
-		const session = await mongoose.startSession()
-		session.startTransaction()
+		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, message: '视频评论发送失败，无法启动事务' }
+		}
 
 		const getCommentIndexResult = await getNextSequenceValueService(`KVID-${emitVideoCommentRequest.videoId}`, 1, 1, session) // 以视频 ID 为键，获取下一个值，即评论楼层
 		const commentIndex = getCommentIndexResult.sequenceValue
@@ -538,8 +541,10 @@ export const deleteSelfVideoCommentService = async (deleteSelfVideoCommentReques
 			}
 
 			// 启动事务
-			const session = await mongoose.startSession()
-			session.startTransaction()
+			const session = await createAndStartSession()
+			if (!session) {
+				return { success: false, message: '删除视频评论失败，无法启动事务' }
+			}
 
 			const removedVideoCommentData: RemovedVideoComment = {
 				...deleteSelfVideoCommentSelectResult.result[0],
@@ -653,8 +658,10 @@ export const adminDeleteVideoCommentService = async (adminDeleteVideoCommentRequ
 			}
 
 			// 启动事务
-			const session = await mongoose.startSession()
-			session.startTransaction()
+			const session = await createAndStartSession()
+			if (!session) {
+				return { success: false, message: '管理员删除视频评论失败，无法启动事务' }
+			}
 
 			const adminRemovedVideoCommentData: RemovedVideoComment = {
 				...deleteSelfVideoCommentSelectResult.result[0],

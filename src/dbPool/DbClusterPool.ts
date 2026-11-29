@@ -1,6 +1,7 @@
 import { ReadPreferenceMode } from 'mongodb'
 import mongoose, { AnyKeys, ClientSession, FilterQuery, InferSchemaType, Model, PipelineStage, Schema, UpdateQuery, UpdateWithAggregationPipeline } from 'mongoose'
 import { DbPoolResultsType, DbPoolResultType, OrderByType, QueryType, SelectType, UpdateResultType, UpdateType } from './DbClusterPoolTypes.js'
+import { FavoritesSchema } from './schema/FavoritesSchema.js'
 import { SequenceValueSchema } from './schema/SequenceSchema.js'
 import { UserInfoSchema, UserTotpAuthenticatorSchema } from './schema/UserSchema.js'
 import { RemovedVideoSchema, VideoSchema } from './schema/VideoSchema.js'
@@ -38,13 +39,10 @@ type MongoDBVirtualSettingType<T, P> = {
 	// };
 }
 
-/** 基础 Mongoose 选项 */
-type BaseDbPoolOptions = {
-		/** 事务的 session */
-		session?: ClientSession;
-		/** 读偏好，会覆盖创建连接时的读偏好，当 session 不为空时 readPreference 需要设为 primary（通常会自动设定） */
-		readPreference?: ReadPreferenceMode;
-}
+/** 共通 CRUD 可指定会话或本次操作的读偏好。两者都省略时沿用连接设置。 */
+type BaseDbPoolOptions =
+	| { session: ClientSession; readPreference?: never }
+	| { session?: never; readPreference?: ReadPreferenceMode }
 
 /** 定义一个不可能在任何类型中出现的独特类型作为标识 */
 type DbPoolOptionsMarkerType = { __FLAG_DB_POOL_OPTIONS_MARKER_TYPE_F6WEISS8900SWEDE5URV3KCAL98HBY8PG5JP4Y5XK1OOXXNBWJ70NVR4SURCOAT3SIB9AXML3Y4LXRCWNOGDH7CRKGNUIGJ7O5__: never } // 定义一个不可能在任何类型中出现的独特类型作为标识
@@ -61,9 +59,11 @@ export type DbPoolOptions<T = unknown, P = DbPoolOptionsMarkerType> =
 			populate?: MongoDBVirtualSettingType<T, P>['name'];
 		}
 
-// MongoDB 事务只能从主节点读取，普通调用沿用传入的读偏好。
-const getMongoDBQueryOptions = (options?: BaseDbPoolOptions) =>
-	options?.session ? { ...options, readPreference: ReadPreferenceMode.primary } : options
+const validateMongoDBQueryOptions = (options?: BaseDbPoolOptions): void => {
+	if (options?.session !== undefined && options.readPreference !== undefined) {
+		throw new TypeError('MongoDB 查询选项不能同时设置 session 和 readPreference')
+	}
+}
 
 /**
  * 连接 MongoDB 复制集，这个方法应当在系统初始化时调用
@@ -100,7 +100,7 @@ export const connectMongoDBCluster = async (): Promise<void> => {
 		const mongoURL = `${protocol}://${databaseUsername}:${databasePassword}@${databaseHost}/${databaseName}?authSource=admin`
 
 		const connectionOptions: mongoose.ConnectOptions = {
-			readPreference: ReadPreferenceMode.secondaryPreferred, // 默认的读偏好为优先从副本中读取，在某些情况下会覆盖这个设置，比如说使用事务时会优先从主读取。
+			readPreference: ReadPreferenceMode.secondaryPreferred, // 普通读取默认优先使用副本节点。
 			tlsAllowInvalidCertificates: false,
 		}
 
@@ -128,6 +128,8 @@ export const connectMongoDBCluster = async (): Promise<void> => {
 			await mongoose.model(RemovedVideoCommentSchema.collectionName, RemovedVideoCommentSchema.schemaInstance).createIndexes()
 			await mongoose.model(VideoSchema.collectionName, VideoSchema.schemaInstance).createIndexes()
 			await mongoose.model(RemovedVideoSchema.collectionName, RemovedVideoSchema.schemaInstance).createIndexes()
+			// 提前建好收藏夹的唯一索引，避免首次创建收藏夹的事务与建索引同时创建集合。
+			await mongoose.model(FavoritesSchema.collectionName, FavoritesSchema.schemaInstance).createIndexes()
 
 			console.info('MongoDB Cluster Connect successfully!\n')
 		} catch (error) {
@@ -149,6 +151,7 @@ export const connectMongoDBCluster = async (): Promise<void> => {
  * @returns 插入数据的状态和结果
  */
 export const insertData2MongoDB = async <T, P = DbPoolOptionsMarkerType>(data: T, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>): Promise< DbPoolResultsType<T & { _id: string }> > => {
+	validateMongoDBQueryOptions(options)
 	try {
 		let mongoModel: Model<T>
 		// 检查模型是否已存在
@@ -162,7 +165,7 @@ export const insertData2MongoDB = async <T, P = DbPoolOptionsMarkerType>(data: T
 		})
 		const model = new mongoModel(data)
 		try {
-			const saved = await model.save(getMongoDBQueryOptions(options))
+			const saved = await model.save(options)
 			const result = { ...saved.toObject<T>(), _id: String(saved._id) }
 			return { success: true, message: '数据插入成功', result: [result] }
 		} catch (error) {
@@ -185,12 +188,8 @@ export const insertData2MongoDB = async <T, P = DbPoolOptionsMarkerType>(data: T
  * @returns
  */
 export const insertIfNotExist = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, insertData: T, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>): Promise<UpdateResultType> => {
+	validateMongoDBQueryOptions(options)
 	try {
-		// 检查是否存在事务 session，如果存在，则设置 readPreference 为'primary'
-		if (options?.session) {
-			options.readPreference = 'primary'
-		}
-
 		let mongoModel: Model<T>
 		// 检查模型是否已存在
 		if (mongoose.models[collectionName]) {
@@ -231,12 +230,8 @@ export const insertIfNotExist = async <T, P = DbPoolOptionsMarkerType>(where: Qu
  * @returns 删除状态和结果
  */
 export const deleteOneDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>): Promise< DbPoolResultType<mongoose.mongo.DeleteResult> > => {
+	validateMongoDBQueryOptions(options)
 	try {
-		// 检查是否存在事务 session，如果存在，则设置 readPreference 为'primary'
-		if (options?.session) {
-			options.readPreference = 'primary'
-		}
-
 		let mongoModel: Model<T>
 		// 检查模型是否已存在
 		if (mongoose.models[collectionName]) {
@@ -275,6 +270,7 @@ type Pagination = {
 	pageSize: number;
 }
 export const selectDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, select: SelectType<T>, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>, sort?: OrderByType<T>, pagination?: Pagination): Promise< DbPoolResultsType<T> > => {
+	validateMongoDBQueryOptions(options)
 	try {
 		if (options && 'virtual' in options && options.virtual) {
 			if (mongoose.models[options.virtual.options.ref]) {
@@ -300,9 +296,9 @@ export const selectDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(wher
 		try {
 			let result
 			if (options && 'populate' in options && options.populate) {
-				result = (await mongoModel.find(where, select, getMongoDBQueryOptions(options)).populate({ path: options.populate, strictPopulate: false }).sort(sort).skip(skip).limit(pageSize)).map(results => results.toObject({ virtuals: true }) as T)
+				result = (await mongoModel.find(where, select, options).populate({ path: options.populate, strictPopulate: false }).sort(sort).skip(skip).limit(pageSize)).map(results => results.toObject({ virtuals: true }) as T)
 			} else {
-				result = (await mongoModel.find(where, select, getMongoDBQueryOptions(options)).sort(sort).skip(skip).limit(pageSize)).map(results => results.toObject() as T)
+				result = (await mongoModel.find(where, select, options).sort(sort).skip(skip).limit(pageSize)).map(results => results.toObject() as T)
 			}
 			return { success: true, message: '数据查询成功', result }
 		} catch (error) {
@@ -355,6 +351,7 @@ export const selectDataByAggregateFromMongoDB = async <T>(schema: Schema<T>, col
  * @returns 更新数据的结果
  */
 export const updateData4MongoDB = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, update: UpdateType<T>, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>): Promise<UpdateResultType> => {
+	validateMongoDBQueryOptions(options)
 	try {
 		let mongoModel: Model<T>
 		// 检查模型是否已存在
@@ -364,7 +361,7 @@ export const updateData4MongoDB = async <T, P = DbPoolOptionsMarkerType>(where: 
 			mongoModel = mongoose.model<T>(collectionName, schema)
 		}
 		try {
-			const updateResult = await mongoModel.updateMany(where, { $set: update }, getMongoDBQueryOptions(options))
+			const updateResult = await mongoModel.updateMany(where, { $set: update }, options)
 			const acknowledged = updateResult.acknowledged
 			const matchedCount = updateResult.matchedCount
 			const modifiedCount = updateResult.modifiedCount
@@ -407,6 +404,7 @@ export const findOneAndUpdateData4MongoDB = async <T, P = DbPoolOptionsMarkerTyp
 	options?: DbPoolOptions<T, P> & { returnDocument?: 'before' | 'after' },
 	upsert: boolean = true,
 ): Promise<DbPoolResultType<T>> => {
+	validateMongoDBQueryOptions(options)
 	try {
 		let mongoModel: Model<T>
 		// 检查模型是否已存在
@@ -418,7 +416,7 @@ export const findOneAndUpdateData4MongoDB = async <T, P = DbPoolOptionsMarkerTyp
 		try {
 			const updateResult = (await mongoModel.findOneAndUpdate(where, { $set: update }, {
 				upsert,
-				...getMongoDBQueryOptions(options),
+				...options,
 				returnDocument: options?.returnDocument ?? 'after',
 			}))?.toObject() as T
 
@@ -450,10 +448,11 @@ export const findOneAndUpdateData4MongoDB = async <T, P = DbPoolOptionsMarkerTyp
  * @returns 更新后的记录，条件未匹配时返回失败且不插入记录
  */
 export const findOneAndUpdateWithOperators4MongoDB = async <T, P = DbPoolOptionsMarkerType>(where: FilterQuery<T>, update: UpdateQuery<T> | UpdateWithAggregationPipeline, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>): Promise<DbPoolResultType<T>> => {
+	validateMongoDBQueryOptions(options)
 	try {
 		const mongoModel: Model<T> = mongoose.models[collectionName] ?? mongoose.model<T>(collectionName, schema)
 		const updated = await mongoModel.findOneAndUpdate(where, update, {
-			...getMongoDBQueryOptions(options), new: true, upsert: false,
+			...options, new: true, upsert: false,
 		})
 		if (!updated) { return { success: false, message: '未匹配到可更新的记录' } }
 		return { success: true, message: '数据原子更新成功', result: updated.toObject() as T }
@@ -472,9 +471,10 @@ export const findOneAndUpdateWithOperators4MongoDB = async <T, P = DbPoolOptions
  * @returns 匹配的数量，设置上限时最多返回该值
  */
 export const countDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(where: FilterQuery<T>, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P> & { limit?: number }): Promise<DbPoolResultType<number>> => {
+	validateMongoDBQueryOptions(options)
 	try {
 		const mongoModel: Model<T> = mongoose.models[collectionName] ?? mongoose.model<T>(collectionName, schema)
-		const count = await mongoModel.countDocuments(where, getMongoDBQueryOptions(options))
+		const count = await mongoModel.countDocuments(where, options)
 		return { success: true, message: '数据计数成功', result: count }
 	} catch (error) {
 		logging('ERROR', '统计数据失败', error, undefined, { recordingLogs: false })
@@ -492,12 +492,8 @@ export const countDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(where
  * @returns 查询状态和结果，应为自增序列的下一个值
  */
 export const getNextSequenceValuePool = async (sequenceId: string, sequenceDefaultNumber: number = 0, sequenceStep: number = 1, options?: DbPoolOptions): Promise< DbPoolResultType<number> > => {
+	validateMongoDBQueryOptions(options)
 	try {
-		// 检查是否存在事务 session，如果存在，则设置 readPreference 为'primary'
-		if (options?.session) {
-			options.readPreference = 'primary'
-		}
-
 		const { collectionName, schemaInstance } = SequenceValueSchema
 		type Schema = InferSchemaType<typeof schemaInstance>
 		let mongoModel: Model<Schema>
@@ -509,7 +505,7 @@ export const getNextSequenceValuePool = async (sequenceId: string, sequenceDefau
 			mongoModel = mongoose.model(collectionName, schemaInstance)
 		}
 		try {
-			let sequenceDocument = await mongoModel.findOne({ _id: sequenceId })
+			let sequenceDocument = await mongoModel.findOne({ _id: sequenceId }, null, options)
 			if (!sequenceDocument) {
 				sequenceDocument = await mongoModel.findOneAndUpdate(
 					{ _id: sequenceId },
@@ -553,12 +549,8 @@ type KeysMatching<T, V> = {
   [K in keyof T]: T[K] extends V ? K : never
 }[keyof T]
 export const findOneAndPlusByMongodbId = async <T extends Record<string, unknown>, U extends KeysMatching<T, number>, P = unknown>(mongodbId: string, key: U, schema: Schema<T>, collectionName: string, sequenceStep: number = 1, options?: DbPoolOptions<T, P>): Promise< DbPoolResultType<number> > => {
+	validateMongoDBQueryOptions(options)
 	try {
-		// 检查是否存在事务 session，如果存在，则设置 readPreference 为'primary'
-		if (options?.session) {
-			options.readPreference = 'primary'
-		}
-
 		let mongoModel: Model<T>
 		// 检查模型是否已存在
 		if (mongoose.models[collectionName]) {
@@ -570,7 +562,7 @@ export const findOneAndPlusByMongodbId = async <T extends Record<string, unknown
 			const sequenceDocument = await mongoModel.findOneAndUpdate(
 				{ _id: mongodbId },
 				{ $inc: ({ [key]: sequenceStep }) as AnyKeys<T> }, // key: 自增键；sequenceStep: 步长（可以为负数）
-				{ new: false, options },
+				{ ...options, new: false },
 			)
 			return { success: true, message: '自增成功', result: sequenceDocument.sequenceValue as number }
 		} catch (error) {

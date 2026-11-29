@@ -2,7 +2,7 @@ import mongoose, { ClientSession } from 'mongoose'
 import { logging } from '../service/loggingService.js'
 
 /**
- * 创建会话并启动事务
+ * 创建会话并启动从主节点读取的事务
  * @returns 已启动事务的会话。创建会话或启动事务失败时返回 false，调用方应立即结束本次操作。
  */
 export const createAndStartSession = async (): Promise<ClientSession | false> => {
@@ -15,7 +15,7 @@ export const createAndStartSession = async (): Promise<ClientSession | false> =>
 	}
 
 	try {
-		session.startTransaction()
+		session.startTransaction({ readPreference: 'primary' })
 		return session
 	} catch (startError) {
 		logging('ERROR', '启动 MongoDB 事务失败', startError, undefined, { recordingLogs: false })

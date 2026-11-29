@@ -1,4 +1,5 @@
-import mongoose, { InferSchemaType } from 'mongoose'
+import { InferSchemaType } from 'mongoose'
+import { createAndStartSession } from '../common/MongoDBSessionTool.js'
 import { CreateFavoritesRequestDto, CreateFavoritesResponseDto, GetFavoritesResponseDto } from '../controller/FavoritesControllerDto.js'
 import { insertData2MongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { QueryType, SelectType } from '../dbPool/DbClusterPoolTypes.js'
@@ -29,8 +30,10 @@ export const createFavoritesService = async (createFavoritesRequest: CreateFavor
 				type FavoritesType = InferSchemaType<typeof schemaInstance>
 
 				// 启动事务
-				const session = await mongoose.startSession()
-				session.startTransaction()
+				const session = await createAndStartSession()
+				if (!session) {
+					return { success: false, message: '创建收藏夹失败，无法启动事务' }
+				}
 
 				const favoritesId = (await getNextSequenceValueService('favorites', 1, 1, session))?.sequenceValue
 
@@ -48,7 +51,7 @@ export const createFavoritesService = async (createFavoritesRequest: CreateFavor
 				}
 
 				try {
-					const createFavoritesResult = await insertData2MongoDB<FavoritesType>(createFavoritesData, schemaInstance, collectionName)
+					const createFavoritesResult = await insertData2MongoDB<FavoritesType>(createFavoritesData, schemaInstance, collectionName, { session })
 					if (createFavoritesResult.success && createFavoritesResult.result?.length === 1 && createFavoritesResult.result?.[0]) {
 						await session.commitTransaction()
 						session.endSession()
