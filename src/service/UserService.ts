@@ -830,8 +830,6 @@ export const getUserBootstrapDataByHintService = async (getUserBootstrapDataByHi
 					timezone: '$user_settings_data.timezone', // 时区
 					unitSystemType: '$user_settings_data.unitSystemType', // 单位系统类型
 					devMode: '$user_settings_data.devMode', // 是否进入开发者模式
-					sharpAppearanceMode: '$user_settings_data.sharpAppearanceMode', // 实验性：启用直角模式
-					flatAppearanceMode: '$user_settings_data.flatAppearanceMode', // 实验性：启用扁平模式
 				},
 			},
 		]
@@ -1051,9 +1049,6 @@ function toUserSettingsResponse(settings: InferSchemaType<typeof UserSettingsSch
 		timezone: settings.timezone,
 		unitSystemType: settings.unitSystemType,
 		devMode: settings.devMode,
-		showCssDoodle: settings.showCssDoodle,
-		sharpAppearanceMode: settings.sharpAppearanceMode,
-		flatAppearanceMode: settings.flatAppearanceMode,
 		userWebsitePrivacySetting: settings.userWebsitePrivacySetting as UserSettings['userWebsitePrivacySetting'],
 		userPrivaryVisibilitiesSetting: settings.userPrivaryVisibilitiesSetting?.map(({ privaryId, visibilitiesType }) => ({
 			privaryId,

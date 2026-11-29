@@ -186,12 +186,6 @@ class UserSettingsSchemaFactory {
 		unitSystemType: { type: String },
 		/** 是否进入了开发者模式 - 布尔 */
 		devMode: { type: Boolean },
-		/** 实验性：启用动态背景 - 布尔 */ // DELETE ME: 已废弃
-		showCssDoodle: { type: Boolean },
-		/** 实验性：启用直角模式 - 布尔 */
-		sharpAppearanceMode: { type: Boolean },
-		/** 实验性：启用扁平模式 - 布尔 */
-		flatAppearanceMode: { type: Boolean },
 		/** 用户关联网站的隐私设置 */
 		userWebsitePrivacySetting: { type: String },
 		/** 用户隐私数据可见性设置 */
