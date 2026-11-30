@@ -1,5 +1,5 @@
 import { ReadPreferenceMode } from 'mongodb'
-import mongoose, { AnyKeys, ClientSession, FilterQuery, InferSchemaType, Model, PipelineStage, Schema, UpdateQuery, UpdateWithAggregationPipeline } from 'mongoose'
+import mongoose, { AnyKeys, ClientSession, FilterQuery, InferSchemaType, Model, PipelineStage, Schema, UpdateQueryKnownOnly, UpdateWithAggregationPipeline } from 'mongoose'
 import { DbPoolResultsType, DbPoolResultType, OrderByType, QueryType, SelectType, UpdateResultType, UpdateType } from './DbClusterPoolTypes.js'
 import { FavoritesSchema } from './schema/FavoritesSchema.js'
 import { SequenceValueSchema } from './schema/SequenceSchema.js'
@@ -375,19 +375,22 @@ export const updateData4MongoDB = async <T, P = DbPoolOptionsMarkerType>(where: 
 	}
 }
 
+/** 普通字段和 $inc 使用 UpdateType 的类型约束，确保只有数值字段能自增。其他操作符沿用 Mongoose 的定义。 */
+type MongoDBUpdateDocument<T> = UpdateType<T> & Omit<UpdateQueryKnownOnly<T>, '$inc'>
+
 /**
  * 从数据库中寻找一条匹配的数据并更新，默认返回更新后的结果 // WARN 请在业务中避免查询条件匹配到多条数据，如果匹配到多条数据，则只会更新第一条，造成数据不匹配！
  * @param where 查询条件 // WARN 请在业务中避免查询条件匹配到多条数据，如果匹配到多条数据，则只会更新第一条，造成数据不匹配！
- * @param update 需要更新的数据
+ * @param update 普通字段按 $set 赋值，也可以传入更新操作符（如 $inc）或根据记录当前值计算的更新管道。
  * @param schema MongoDB Schema 对象
  * @param collectionName 查询数据时使用的 MongoDB 集合的名字（输入单数名词会自动创建该名词的复数形式的集合名）
  * @param options 查询选项。returnDocument 默认为 after，返回写入后的记录。设为 before 则返回这次写入前的记录。
- * @param upsert 找不到匹配记录时是否插入，默认为 true
+ * @param upsert 找不到匹配记录时是否插入。默认插入新记录，设为 false 则返回失败。
  * @returns 写入结果。若本次插入新记录且选择 before，success 为 true，result 为空。
  */
 export const findOneAndUpdateData4MongoDB = async <T, P = DbPoolOptionsMarkerType>(
-	where: QueryType<T>,
-	update: UpdateType<T>,
+	where: FilterQuery<T>,
+	update: MongoDBUpdateDocument<T> | UpdateWithAggregationPipeline,
 	schema: Schema<T>,
 	collectionName: string,
 	options?: DbPoolOptions<T, P> & { returnDocument?: 'before' | 'after' },
@@ -402,15 +405,17 @@ export const findOneAndUpdateData4MongoDB = async <T, P = DbPoolOptionsMarkerTyp
 			mongoModel = mongoose.model<T>(collectionName, schema)
 		}
 		try {
-			const updateResult = (await mongoModel.findOneAndUpdate(where, { $set: update }, {
-				upsert,
+			const updateResult = (await mongoModel.findOneAndUpdate(where, update, {
 				...options,
+				upsert,
 				returnDocument: options?.returnDocument ?? 'after',
 			}))?.toObject() as T
 
 			if (updateResult) {
 				return { success: true, message: '数据更新成功', result: updateResult }
-			} else if (upsert && options?.returnDocument === 'before') {
+			} else if (!upsert) {
+				return { success: false, message: '未匹配到可更新的记录' }
+			} else if (options?.returnDocument === 'before') {
 				return { success: true, message: '数据已插入，没有更新前的记录' }
 			} else {
 				logging('ERROR', '数据更新失败，没有找到返回结果', undefined, { where, update }, { recordingLogs: false })
@@ -423,29 +428,6 @@ export const findOneAndUpdateData4MongoDB = async <T, P = DbPoolOptionsMarkerTyp
 	} catch (error) {
 		logging('ERROR', '数据更新失败，未知错误', error, undefined, { recordingLogs: false })
 		throw { success: false, message: '数据更新失败，findOneAndUpdateData4MongoDB 中发生错误：', error }
-	}
-}
-
-/**
- * 对一条已有记录执行原子更新，例如带次数上限的验证码校验或同时增减两个计数。
- * @param where 定位记录及写入时必须满足的条件
- * @param update 原样交给 MongoDB 的更新操作符或聚合管道
- * @param schema 记录的 MongoDB Schema
- * @param collectionName 集合名
- * @param options 读偏好或本次事务的会话
- * @returns 更新后的记录，条件未匹配时返回失败且不插入记录
- */
-export const findOneAndUpdateWithOperators4MongoDB = async <T, P = DbPoolOptionsMarkerType>(where: FilterQuery<T>, update: UpdateQuery<T> | UpdateWithAggregationPipeline, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>): Promise<DbPoolResultType<T>> => {
-	try {
-		const mongoModel: Model<T> = mongoose.models[collectionName] ?? mongoose.model<T>(collectionName, schema)
-		const updated = await mongoModel.findOneAndUpdate(where, update, {
-			...options, new: true, upsert: false,
-		})
-		if (!updated) { return { success: false, message: '未匹配到可更新的记录' } }
-		return { success: true, message: '数据原子更新成功', result: updated.toObject() as T }
-	} catch (error) {
-		logging('ERROR', '原子更新数据失败', error, undefined, { recordingLogs: false })
-		throw { success: false, message: '数据原子更新失败', error }
 	}
 }
 

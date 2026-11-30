@@ -71,7 +71,7 @@ import {
 	GetUserBootstrapDataByHintResponseDto,
 	GetUserBootstrapDataByHintRequestDto,
 } from '../controller/UserControllerDto.js'
-import { findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataFromMongoDB, updateData4MongoDB, selectDataByAggregateFromMongoDB, deleteOneDataFromMongoDB, findOneAndUpdateWithOperators4MongoDB } from '../dbPool/DbClusterPool.js'
+import { findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataFromMongoDB, updateData4MongoDB, selectDataByAggregateFromMongoDB, deleteOneDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { DbPoolResultsType, QueryType, SelectType, UpdateType } from '../dbPool/DbClusterPoolTypes.js'
 import {
 	UserAuthSchema,
@@ -1357,11 +1357,12 @@ export const sendGeneral2FAEmailVerificationCodeService = async (sendGeneral2FAE
 
 // 检查剩余次数和扣除一次机会必须由同一次数据库更新完成。
 const claimAttempt = async (schema: Schema, collectionName: string, where: object, count: object, maxAttempts: number, update: object): Promise<boolean> => {
-	const result = await findOneAndUpdateWithOperators4MongoDB(
+	const result = await findOneAndUpdateData4MongoDB(
 		{ ...where, $expr: { $lt: [count, maxAttempts] } },
 		[{ $set: update }],
 		schema,
 		collectionName,
+		undefined, false, // 次数达到上限时，不能新建记录来占用验证机会。
 	)
 	return result.success && !!result.result
 }

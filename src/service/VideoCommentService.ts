@@ -2,7 +2,7 @@ import { InferSchemaType, PipelineStage } from 'mongoose'
 import { createAndStartSession } from '../common/MongoDBSessionTool.js'
 import { GetUserInfoByUidRequestDto } from '../controller/UserControllerDto.js'
 import { AdminDeleteVideoCommentRequestDto, AdminDeleteVideoCommentResponseDto, CancelVideoCommentDownvoteRequestDto, CancelVideoCommentDownvoteResponseDto, CancelVideoCommentUpvoteRequestDto, CancelVideoCommentUpvoteResponseDto, DeleteSelfVideoCommentRequestDto, DeleteSelfVideoCommentResponseDto, EmitVideoCommentDownvoteRequestDto, EmitVideoCommentDownvoteResponseDto, EmitVideoCommentRequestDto, EmitVideoCommentResponseDto, EmitVideoCommentUpvoteRequestDto, EmitVideoCommentUpvoteResponseDto, GetVideoCommentByKvidRequestDto, GetVideoCommentByKvidResponseDto, VideoCommentResult } from '../controller/VideoCommentControllerDto.js'
-import { insertData2MongoDB, selectDataFromMongoDB, deleteOneDataFromMongoDB, selectDataByAggregateFromMongoDB, findOneAndUpdateData4MongoDB, findOneAndUpdateWithOperators4MongoDB } from '../dbPool/DbClusterPool.js'
+import { insertData2MongoDB, selectDataFromMongoDB, deleteOneDataFromMongoDB, selectDataByAggregateFromMongoDB, findOneAndUpdateData4MongoDB } from '../dbPool/DbClusterPool.js'
 import { QueryType, SelectType } from '../dbPool/DbClusterPoolTypes.js'
 import { RemovedVideoCommentSchema, VideoCommentSchema, VideoCommentVoteSchema } from '../dbPool/schema/VideoCommentSchema.js'
 import { getNextSequenceValueService } from './SequenceValueService.js'
@@ -358,10 +358,11 @@ function queueCountUpdate(commentRoute: string, upvoteDelta: number, downvoteDel
 	const flush = async () => {
 		batch.started = true
 		try {
-			const updated = await findOneAndUpdateWithOperators4MongoDB(
+			const updated = await findOneAndUpdateData4MongoDB(
 				{ commentRoute },
 				{ $inc: { upvoteCount: batch.upvoteDelta, downvoteCount: batch.downvoteDelta } },
 				comments.schemaInstance, comments.collectionName,
+				undefined, false, // 评论已删除时，计数更新不能重新创建评论。
 			)
 			if (!updated.success) {
 				throw new Error(updated.message)
