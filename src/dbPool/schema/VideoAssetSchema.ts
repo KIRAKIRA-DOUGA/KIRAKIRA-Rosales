@@ -34,6 +34,8 @@ const schema = {
 	ownerUUID: { type: String, required: true },
 	/** 素材类型（视频或封面） - 非空 */
 	kind: { type: String, enum: ['video', 'cover'], required: true },
+	/** 已绑定的稿件 KVID，视频素材投稿后写入，防止同一素材重复生成稿件 */
+	boundVideoId: Number,
 	/** 素材整体处理状态 - 非空 */
 	state: { type: String, enum: ['uploading', 'queued', 'processing', 'failed', 'ready'], required: true },
 	/** 存储桶名称 */

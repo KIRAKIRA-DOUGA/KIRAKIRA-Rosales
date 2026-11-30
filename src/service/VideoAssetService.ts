@@ -5,8 +5,9 @@ import { scf } from 'tencentcloud-sdk-nodejs-scf'
 import { sts } from 'tencentcloud-sdk-nodejs-sts'
 import { CompleteVideoAssetResponseDto, SelfVideoPartStatusDto, SelfVideoPublishStatus, UploadVideoRequestDto, VideoAssetUploadResponseDto, VideoPartDto, VideoTierName, VideoTierState } from '../controller/VideoControllerDto.js'
 import { abortAndEndSession, commitAndEndSession, createAndStartSession } from '../common/MongoDBSessionTool.js'
-import { findOneAndUpdateWithOperators4MongoDB, insertData2MongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
+import { countDataFromMongoDB, findOneAndUpdateWithOperators4MongoDB, insertData2MongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
+import { VideoSchema } from '../dbPool/schema/VideoSchema.js'
 import { logging } from './loggingService.js'
 import { checkUserTokenByUuidService, getUserUid } from './UserService.js'
 
@@ -541,6 +542,82 @@ export const validateVideoAssetsService = async (submission: UploadVideoRequestD
 	}
 	const cover = await selectDataFromMongoDB<Asset>({ assetId: coverId, kind: 'cover', ownerUUID: uuid }, { assetId: 1 }, schemaInstance, collectionName, { session })
 	return cover.success && cover.result?.length === 1
+}
+
+/**
+ * 在投稿事务中将视频素材原子绑定到新稿件，防止同一素材重复生成稿件
+ * @param submission 本次投稿
+ * @param uuid 已验证的投稿人 UUID
+ * @param videoId 新稿件的 KVID
+ * @param session 投稿事务
+ * @returns 绑定结果；素材已全部绑定到同一个仍存在的稿件时返回该稿件 KVID
+ */
+export const bindVideoAssetsService = async (submission: UploadVideoRequestDto, uuid: string, videoId: number, session: ClientSession): Promise<{ bound: true } | { bound: false; existingVideoId?: number }> => {
+	const ids = [...new Set(submission.videoPart.map(part => part.assetId).filter((id): id is string => Boolean(id)))]
+	if (!ids.length) {
+		return { bound: true }
+	}
+
+	const assetsResult = await selectDataFromMongoDB<Asset>(
+		{ assetId: { $in: ids }, kind: 'video', ownerUUID: uuid },
+		{ assetId: 1, boundVideoId: 1 },
+		schemaInstance,
+		collectionName,
+		{ session },
+	)
+	const assets = assetsResult.result ?? []
+	if (!assetsResult.success || assets.length !== ids.length) {
+		return { bound: false }
+	}
+
+	const boundVideoIds = [...new Set(assets.map(asset => asset.boundVideoId).filter((boundVideoId): boundVideoId is number => typeof boundVideoId === 'number'))]
+	const staleIds: number[] = []
+	const existingIds: number[] = []
+	for (const boundVideoId of boundVideoIds) {
+		const videoCount = await countDataFromMongoDB(
+			{ videoId: boundVideoId, uploaderUUID: uuid },
+			VideoSchema.schemaInstance,
+			VideoSchema.collectionName,
+			{ session },
+		)
+		if (videoCount.success && (videoCount.result ?? 0) > 0) {
+			existingIds.push(boundVideoId)
+		} else {
+			staleIds.push(boundVideoId)
+		}
+	}
+
+	if (existingIds.length) {
+		const existingVideoId = existingIds[0]
+		if (assets.every(asset => asset.boundVideoId === existingVideoId)) {
+			return { bound: false, existingVideoId }
+		}
+		return { bound: false }
+	}
+
+	// 同一素材的并发投稿会在事务内写入同一个素材文档，后到的事务将因写冲突回滚，不会产生两个绑定成功的稿件。
+	for (const assetId of ids) {
+		const claimResult = await findOneAndUpdateWithOperators4MongoDB<Asset>(
+			{
+				assetId,
+				ownerUUID: uuid,
+				kind: 'video',
+				$or: [
+					{ boundVideoId: { $exists: false } },
+					{ boundVideoId: null },
+					{ boundVideoId: { $in: staleIds } },
+				],
+			},
+			{ $set: { boundVideoId: videoId } },
+			schemaInstance,
+			collectionName,
+			{ session, preserveError: true },
+		)
+		if (!claimResult.success) {
+			return { bound: false }
+		}
+	}
+	return { bound: true }
 }
 
 /**

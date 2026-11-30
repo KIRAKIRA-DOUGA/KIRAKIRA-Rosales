@@ -22,10 +22,10 @@ import { logging } from './loggingService.js'
 import { VideoWatchRecordSchema } from '../dbPool/schema/VideoWatchRecordSchema.js'
 import { checkUserHasDownvoted, checkUserHasUpvoted, getVideoDownvoteCount, getVideoUpvoteCount } from './VideoVoteService.js'
 import { getTodayBeginTimestampAndEndTimestamp } from '../common/DateTool.js'
-import { getVideoPartLinksService, summarizeCreatorVideoStatusService, validateVideoAssetsService } from './VideoAssetService.js'
+import { bindVideoAssetsService, getVideoPartLinksService, summarizeCreatorVideoStatusService, validateVideoAssetsService } from './VideoAssetService.js'
 
 /**
- * 上传视频
+ * 上传视频；同一批 COS 视频素材重复投稿时幂等返回已绑定稿件的 KVID
  * @param uploadVideoRequest 上传视频请求携带的请求载荷
  * @param uuid 当前登录用户的私有 UUID
  * @param token 当前登录用户的会话凭证
@@ -59,6 +59,16 @@ export const uploadVideoService = async (uploadVideoRequest: UploadVideoRequestD
 		const videoIdNextSequenceValueResult = await getNextSequenceValueEjectService('video', __VIDEO_SEQUENCE_EJECT__, 1, 1, session)
 		const videoId = videoIdNextSequenceValueResult.sequenceValue
 		if (videoIdNextSequenceValueResult?.success && videoId !== null && videoId !== undefined) {
+			const bindVideoAssetsResult = await bindVideoAssetsService(uploadVideoRequest, uuid, videoId, session)
+			if (bindVideoAssetsResult.bound === false) {
+				if (bindVideoAssetsResult.existingVideoId !== undefined) {
+					logging('WARN', '视频重复投稿，返回已绑定的既有稿件', undefined, { existingVideoId: bindVideoAssetsResult.existingVideoId })
+					return { success: true, videoId: bindVideoAssetsResult.existingVideoId, message: '视频已投稿' }
+				}
+				logging('ERROR', '视频上传失败，视频素材已被其他稿件使用', undefined, { videoId })
+				return { success: false, message: '投稿失败，视频素材已被其他稿件使用' }
+			}
+
 			// 准备视频数据
 			const nowDate = new Date().getTime()
 			const title = uploadVideoRequest.title
