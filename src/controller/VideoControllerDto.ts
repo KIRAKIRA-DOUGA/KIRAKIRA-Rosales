@@ -10,6 +10,8 @@ export type VideoPartDto = {
 	videoPartTitle: string;
 	/** 视频直链 */
 	link: string;
+	/** 正在转码中、尚不可播放的分辨率档位 */
+	pendingTiers?: VideoTierName[];
 }
 
 /**
@@ -62,11 +64,25 @@ export type UploadVideoResponseDto = {
 }
 
 /**
- * 编辑视频信息的请求载荷。// TODO: 暂时不包含视频分 P 文件、上传者和时长等文件相关字段
+ * 编辑视频时单个分 P 的期望数据
+ */
+export type EditVideoPartDto = {
+	/** 视频分 P 标题 */
+	videoPartTitle: string;
+	/** 腾讯云上传返回的素材 ID，新增分 P 必须使用 */
+	assetId?: string;
+	/** 历史分 P 的直链，仅用于匹配已有分 P */
+	link?: string;
+}
+
+/**
+ * 编辑视频信息的请求载荷。// TODO: 暂时不包含上传者和时长等文件相关字段
  */
 export type EditVideoRequestDto = Omit<UploadVideoRequestDto, 'videoPart' | 'uploaderId' | 'duration'> & {
 	/** 视频 ID (KVID) */
 	videoId: number;
+	/** 期望的分 P 最终顺序，省略时表示不修改分 P */
+	videoPart?: EditVideoPartDto[];
 }
 
 /**
@@ -217,7 +233,14 @@ export type UploaderGetVideoByKvidResponseDto = {
 	/** 附加的文本消息 */
 	message?: string;
 	/** 请求到的视频的数据 */
-	video?: VideoInfo & {
+	video?: Omit<VideoInfo, 'videoPart'> & {
+		/** 视频分 P 数据，创作者可见待审核分 P 及素材标识 */
+		videoPart: (VideoPartDto & {
+			/** 腾讯云 COS 素材标识 */
+			assetId?: string;
+			/** 该分 P 是否待审核？ */
+			pendingReview?: boolean;
+		})[];
 		/** 原作者 */
 		originalAuthor?: string;
 		/** 原视频链接 */
@@ -353,7 +376,15 @@ export type DeleteVideoResponseDto = {
  */
 export type PendingReviewVideoResponseDto = Omit<ThumbVideoResponseDto, 'videos'> & {
 	/** 含分 P 预览链接的待审核视频 */
-	videos: (ThumbVideoResponseDto['videos'][number] & { videoPart: VideoPartDto[] })[];
+	videos: (ThumbVideoResponseDto['videos'][number] & {
+		/** 待审核分 P 预览链接 */
+		videoPart: (VideoPartDto & {
+			/** 该分 P 是否待审核？ */
+			pendingReview?: boolean;
+		})[];
+		/** 视频本身是否待审核？ false 表示仅有新增分 P 待审核 */
+		pendingReview: boolean;
+	})[];
 }
 
 /**
@@ -385,6 +416,8 @@ export type SelfVideoPartStatusDto = {
 	readyTiers: VideoTierName[];
 	/** 各分辨率档位当前处理状态 */
 	tiers?: Partial<Record<VideoTierName, VideoTierState>>;
+	/** 该分 P 是否待审核？ */
+	pendingReview?: boolean;
 }
 
 /**
@@ -421,6 +454,8 @@ export type SelfVideoItemDto = {
 	readyTiers: VideoTierName[];
 	/** 各分 P 状态摘要 */
 	partStatuses: SelfVideoPartStatusDto[];
+	/** 稿件已发布时仍处于待审核状态的新增分 P 数量 */
+	pendingPartCount: number;
 }
 
 /**

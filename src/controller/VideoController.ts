@@ -42,6 +42,7 @@ export const uploadVideoController = async (ctx: koaCtx, next: koaNext) => {
 		pushToFeed: data.pushToFeed,
 		ensureOriginal: data.ensureOriginal,
 		videoTagList: data.videoTagList || [],
+		...(Array.isArray(data.videoPart) ? { videoPart: data.videoPart } : {}),
 	}
 	const uploadVideoResponse = await uploadVideoService(uploadVideoRequest, uuid, token)
 	ctx.body = uploadVideoResponse

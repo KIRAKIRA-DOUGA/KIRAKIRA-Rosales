@@ -12,6 +12,8 @@ const VideoPartSchema = {
 	link: String,
 	/** COS 素材标识，新投稿分 P 使用 */
 	assetId: String,
+	/** 该分 P 是否待审核？编辑已发布稿件时新增的分 P 为 true，缺省视为已过审 */
+	pendingReview: Boolean,
 	/** 系统专用字段-最后编辑时间 - 非空 */
 	editDateTime: { type: Number, required: true },
 }

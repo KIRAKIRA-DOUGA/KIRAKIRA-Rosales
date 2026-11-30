@@ -552,7 +552,7 @@ export const validateVideoAssetsService = async (submission: UploadVideoRequestD
  * @param session 投稿事务
  * @returns 绑定结果；素材已全部绑定到同一个仍存在的稿件时返回该稿件 KVID
  */
-export const bindVideoAssetsService = async (submission: UploadVideoRequestDto, uuid: string, videoId: number, session: ClientSession): Promise<{ bound: true } | { bound: false; existingVideoId?: number }> => {
+export const bindVideoAssetsService = async (submission: Pick<UploadVideoRequestDto, 'videoPart'>, uuid: string, videoId: number, session: ClientSession): Promise<{ bound: true } | { bound: false; existingVideoId?: number }> => {
 	const ids = [...new Set(submission.videoPart.map(part => part.assetId).filter((id): id is string => Boolean(id)))]
 	if (!ids.length) {
 		return { bound: true }
@@ -621,15 +621,15 @@ export const bindVideoAssetsService = async (submission: UploadVideoRequestDto, 
 }
 
 /**
- * 将已验证可见的分 P 转换为播放地址，未完成的素材在审核或预览时显示空链接。
+ * 将已验证可见的分 P 转换为播放地址，未完成的素材在审核或预览时显示空链接，并附带仍在转码的分辨率档位。
  * @param parts 稿件分 P 列表
  * @returns 保留顺序的播放器数据
  */
 export const getVideoPartLinksService = async (parts: Part[]): Promise<VideoPartDto[]> => {
 	const ids = parts.map(part => part.assetId).filter((id): id is string => Boolean(id))
-	const ready = new Map<string, string>()
+	const ready = new Map<string, { link: string; pendingTiers: VideoTierName[] }>()
 	if (ids.length) {
-		const assets = await selectDataFromMongoDB<Asset>({ assetId: { $in: ids }, state: 'ready', kind: 'video' }, { assetId: 1, manifestKey: 1 }, schemaInstance, collectionName, { readPreference: 'primary' })
+		const assets = await selectDataFromMongoDB<Asset>({ assetId: { $in: ids }, state: 'ready', kind: 'video' }, { assetId: 1, manifestKey: 1, tiers: 1 }, schemaInstance, collectionName, { readPreference: 'primary' })
 		if (!assets.success) {
 			throw new Error('读取播放素材失败')
 		}
@@ -644,10 +644,21 @@ export const getVideoPartLinksService = async (parts: Part[]): Promise<VideoPart
 				throw new Error('素材清单路径无效')
 			}
 			const signature = createHmac('sha256', secret).update(`${expires}/${scope}`).digest('hex')
-			ready.set(asset.assetId, `${mediaOrigin(process.env.VIDEO_MANIFEST_ORIGIN || '')}/p/${expires}.${signature}/${scope}/manifest.mpd`)
+			const link = `${mediaOrigin(process.env.VIDEO_MANIFEST_ORIGIN || '')}/p/${expires}.${signature}/${scope}/manifest.mpd`
+			const pendingTiers = VIDEO_TIERS.filter(tier => asset.tiers?.[tier]?.state === 'queued' || asset.tiers?.[tier]?.state === 'processing')
+			ready.set(asset.assetId, { link, pendingTiers })
 		}
 	}
-	return parts.map(({ id, videoPartTitle, link, assetId }) => ({ id, videoPartTitle, link: assetId ? ready.get(assetId) || '' : link || '' }))
+	return parts.map(({ id, videoPartTitle, link, assetId }) => {
+		const asset = assetId ? ready.get(assetId) : undefined
+		const pendingTiers = asset?.pendingTiers ?? []
+		return {
+			id,
+			videoPartTitle,
+			link: assetId ? asset?.link || '' : link || '',
+			...(pendingTiers.length > 0 ? { pendingTiers } : {}),
+		}
+	})
 }
 
 /**
@@ -657,7 +668,7 @@ export const getVideoPartLinksService = async (parts: Part[]): Promise<VideoPart
  * @returns 按原顺序对齐的稿件状态摘要列表
  */
 export const summarizeCreatorVideoStatusService = async (
-	videos: { videoPart: Part[]; coverAssetId?: string | null; pendingReview: boolean }[],
+	videos: { videoPart: (Part & { pendingReview?: boolean })[]; coverAssetId?: string | null; pendingReview: boolean }[],
 	ownerUuid: string,
 ): Promise<{
 	publishStatus: SelfVideoPublishStatus
@@ -666,6 +677,7 @@ export const summarizeCreatorVideoStatusService = async (
 	totalPartCount: number
 	readyTiers: VideoTierName[]
 	partStatuses: SelfVideoPartStatusDto[]
+	pendingPartCount: number
 }[]> => {
 	const assetIds = new Set<string>()
 	for (const video of videos) {
@@ -710,6 +722,7 @@ export const summarizeCreatorVideoStatusService = async (
 					videoPartTitle: part.videoPartTitle,
 					state: 'ready',
 					readyTiers: [],
+					...(part.pendingReview === true ? { pendingReview: true } : {}),
 				}
 			}
 			const asset = assetMap.get(part.assetId)
@@ -748,6 +761,7 @@ export const summarizeCreatorVideoStatusService = async (
 				state: partState,
 				readyTiers,
 				...(Object.keys(tiersObj).length > 0 ? { tiers: tiersObj } : {}),
+				...(part.pendingReview === true ? { pendingReview: true } : {}),
 			}
 		})
 
@@ -782,6 +796,7 @@ export const summarizeCreatorVideoStatusService = async (
 			totalPartCount: video.videoPart.length,
 			readyTiers,
 			partStatuses,
+			pendingPartCount: video.pendingReview ? 0 : video.videoPart.filter(part => part.pendingReview === true).length,
 		}
 	})
 }
