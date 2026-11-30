@@ -3,61 +3,16 @@ import mongoose, { ClientSession, InferSchemaType, Model, PipelineStage, Schema,
 import { DbPoolResultsType, DbPoolResultType, OrderByType, QueryType, SelectType, UpdateResultType, UpdateType } from './DbClusterPoolTypes.js'
 import { FavoritesSchema } from './schema/FavoritesSchema.js'
 import { SequenceValueSchema } from './schema/SequenceSchema.js'
-import { UserInfoSchema, UserTotpAuthenticatorSchema } from './schema/UserSchema.js'
+import { UserTotpAuthenticatorSchema } from './schema/UserSchema.js'
 import { RemovedVideoSchema, VideoSchema } from './schema/VideoSchema.js'
 import { VideoVoteSchema } from './schema/VideoVoteSchema.js'
 import { RemovedVideoCommentSchema, VideoCommentSchema, VideoCommentVoteSchema } from './schema/VideoCommentSchema.js'
 import { logging } from '../service/loggingService.js'
 
-/**
- * 虚拟属性，用于关联查询
- *
- * @example 定义虚拟属性 'uploader', 通过用户名来进行关联（可以理解为 SQL JOIN）
- * videoSchema.virtual('uploader', {
- *   ref: 'User', // 关联到 User 模型
- *   localField: 'uploaderUsername', // Video 模型中用于关联的字段
- *   foreignField: 'username', // User 模型中用于关联的字段
- *   justOne: true // 只返回一个用户文档
- * });
- * const Video = mongoose.model('Video', videoSchema);
- *
- * // 在查询时使用 populate 方法来查询这个虚拟属性
- * Video.find().populate('uploader')
- *
- */
-type MongoDBVirtualSettingType<T, P> = {
-	name: string; // 虚拟属性名
-	options: {
-		ref: string; // 关联的子模型
-		localField: Extract<keyof T, string>; // 父模型中用于关联的字段
-		foreignField: Extract<keyof P, string>; // 子模型中用于关联的字段
-		justOne: boolean; // 如果为 true 则只一条数据关联一个文档（即使有很多符合条件的）
-	};
-	// model: {
-	// 	modelName: string;
-	// 	model: Model<P>;
-	// };
-}
-
 /** 共通 CRUD 可指定会话或本次操作的读偏好。两者都省略时沿用连接设置。 */
-type BaseDbPoolOptions =
+export type DbPoolOptions =
 	| { session: ClientSession; readPreference?: never }
 	| { session?: never; readPreference?: ReadPreferenceMode }
-
-/** 定义一个不可能在任何类型中出现的独特类型作为标识 */
-type DbPoolOptionsMarkerType = { __FLAG_DB_POOL_OPTIONS_MARKER_TYPE_F6WEISS8900SWEDE5URV3KCAL98HBY8PG5JP4Y5XK1OOXXNBWJ70NVR4SURCOAT3SIB9AXML3Y4LXRCWNOGDH7CRKGNUIGJ7O5__: never } // 定义一个不可能在任何类型中出现的独特类型作为标识
-
-/** Mongoose 选项 */
-export type DbPoolOptions<T = unknown, P = DbPoolOptionsMarkerType> =
-	P extends DbPoolOptionsMarkerType ?
-		BaseDbPoolOptions
-	:
-		BaseDbPoolOptions & {
-			/** 虚拟属性，用于关联查询 // WARN 不要设置，除非你知道你在做什么！ */
-			virtual?: MongoDBVirtualSettingType<T, P>;
-			/** populate 方法中关联的虚拟属性名，用于关联查询 // WARN 不要设置，除非你知道你在做什么！ */
-			populate?: MongoDBVirtualSettingType<T, P>['name'];
-		}
 
 /**
  * 连接 MongoDB 复制集，这个方法应当在系统初始化时调用
@@ -110,8 +65,6 @@ export const connectMongoDBCluster = async (): Promise<void> => {
 			await mongoose.connect(mongoURL, connectionOptions)
 
 			// 在此处放置需要提前注册的 Model
-			// 用户信息应当提前注册才能让其他表使用 Mongoose 的虚拟属性来关联用户信息数据
-			mongoose.model(UserInfoSchema.collectionName, UserInfoSchema.schemaInstance)
 			// 用户 TOTP 认证集合需要提前注册，否则执行事务时会出错。
 			mongoose.model(UserTotpAuthenticatorSchema.collectionName, UserTotpAuthenticatorSchema.schemaInstance)
 			// 默认优先读副本，Mongoose 会跳过自动建索引。接收赞踩请求前要显式建好每人每条目标的唯一索引。
@@ -144,7 +97,7 @@ export const connectMongoDBCluster = async (): Promise<void> => {
  * @param options 设置项
  * @returns 插入数据的状态和结果
  */
-export const insertData2MongoDB = async <T, P = DbPoolOptionsMarkerType>(data: T, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>): Promise< DbPoolResultsType<T & { _id: string }> > => {
+export const insertData2MongoDB = async <T>(data: T, schema: Schema<T>, collectionName: string, options?: DbPoolOptions): Promise< DbPoolResultsType<T & { _id: string }> > => {
 	try {
 		let mongoModel: Model<T>
 		// 检查模型是否已存在
@@ -180,12 +133,12 @@ export const insertData2MongoDB = async <T, P = DbPoolOptionsMarkerType>(data: T
  * @param options 传给 updateOne 的数据库选项，upsert 固定为 true
  * @returns 仅在 MongoDB 确认新插入一条记录时返回 success 为 true
  */
-export const insertIfNotExist = async <T, P = DbPoolOptionsMarkerType, TSchema extends Schema = Schema<T>>(
+export const insertIfNotExist = async <T, TSchema extends Schema = Schema<T>>(
 	where: QueryType<InferSchemaType<TSchema>>,
 	insertData: T,
 	schema: Schema<T> & TSchema,
 	collectionName: string,
-	options?: DbPoolOptions<T, P>,
+	options?: DbPoolOptions,
 ): Promise<UpdateResultType> => {
 	try {
 		let mongoModel: Model<T>
@@ -227,11 +180,11 @@ export const insertIfNotExist = async <T, P = DbPoolOptionsMarkerType, TSchema e
  * @param options 设置项
  * @returns 删除状态和结果
  */
-export const deleteOneDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType, TSchema extends Schema = Schema<T>>(
+export const deleteOneDataFromMongoDB = async <T, TSchema extends Schema = Schema<T>>(
 	where: QueryType<InferSchemaType<TSchema>>,
 	schema: Schema<T> & TSchema,
 	collectionName: string,
-	options?: DbPoolOptions<T, P>,
+	options?: DbPoolOptions,
 ): Promise<DbPoolResultType<mongoose.mongo.DeleteResult>> => {
 	try {
 		let mongoModel: Model<T>
@@ -271,22 +224,16 @@ type Pagination = {
 	/** 一页显示多少条 */
 	pageSize: number;
 }
-export const selectDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType, TSchema extends Schema = Schema<T>>(
+export const selectDataFromMongoDB = async <T, TSchema extends Schema = Schema<T>>(
 	where: QueryType<InferSchemaType<TSchema>>,
 	select: SelectType<T>,
 	schema: Schema<T> & TSchema,
 	collectionName: string,
-	options?: DbPoolOptions<T, P>,
+	options?: DbPoolOptions,
 	sort?: OrderByType<T>,
 	pagination?: Pagination,
 ): Promise<DbPoolResultsType<T>> => {
 	try {
-		if (options && 'virtual' in options && options.virtual) {
-			if (mongoose.models[options.virtual.options.ref]) {
-				schema.virtual(options.virtual.name, options.virtual.options)
-			}
-		}
-
 		let mongoModel: Model<T>
 		// 检查模型是否已存在
 		if (mongoose.models[collectionName]) {
@@ -303,12 +250,8 @@ export const selectDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType, TSch
 		}
 
 		try {
-			let result
-			if (options && 'populate' in options && options.populate) {
-				result = (await mongoModel.find(where, select, options).populate({ path: options.populate, strictPopulate: false }).sort(sort).skip(skip).limit(pageSize)).map(results => results.toObject({ virtuals: true }) as T)
-			} else {
-				result = (await mongoModel.find(where, select, options).sort(sort).skip(skip).limit(pageSize)).map(results => results.toObject() as T)
-			}
+			const documents = await mongoModel.find(where, select, options).sort(sort).skip(skip).limit(pageSize)
+			const result = documents.map(document => document.toObject() as T)
 			return { success: true, message: '数据查询成功', result }
 		} catch (error) {
 			logging('ERROR', '数据查询失败：', error, undefined, { recordingLogs: false })
@@ -351,20 +294,20 @@ export const selectDataByAggregateFromMongoDB = async <T>(schema: Schema<T>, col
 }
 
 /**
- * 向数据库中更新数据
- * @param where 查询条件
+ * 批量更新 MongoDB 中所有匹配的记录
+ * @param where 查询条件，所有匹配的记录都会被更新
  * @param update 需要更新的数据
  * @param schema MongoDB Schema 对象
  * @param collectionName 查询数据时使用的 MongoDB 集合的名字（输入单数名词会自动创建该名词的复数形式的集合名）
  * @param options 设置项
- * @returns 更新数据的结果
+ * @returns 匹配数和实际修改数。未匹配到记录时返回失败。
  */
-export const updateData4MongoDB = async <T, P = DbPoolOptionsMarkerType, TSchema extends Schema = Schema<T>>(
+export const updateManyData4MongoDB = async <T, TSchema extends Schema = Schema<T>>(
 	where: QueryType<InferSchemaType<TSchema>>,
 	update: UpdateType<T>,
 	schema: Schema<T> & TSchema,
 	collectionName: string,
-	options?: DbPoolOptions<T, P>,
+	options?: DbPoolOptions,
 ): Promise<UpdateResultType> => {
 	try {
 		let mongoModel: Model<T>
@@ -396,7 +339,7 @@ export const updateData4MongoDB = async <T, P = DbPoolOptionsMarkerType, TSchema
 		}
 	} catch (error) {
 		logging('ERROR', '数据更新失败，未知错误', error, undefined, { recordingLogs: false })
-		throw { success: false, message: '数据更新失败，updateData4MongoDB 中发生错误：', error }
+		throw { success: false, message: '数据更新失败，updateManyData4MongoDB 中发生错误：', error }
 	}
 }
 
@@ -413,12 +356,12 @@ type MongoDBUpdateDocument<T> = UpdateType<T> & Omit<UpdateQueryKnownOnly<T>, '$
  * @param upsert 找不到匹配记录时是否插入。默认插入新记录，设为 false 则返回失败。
  * @returns 写入结果。若本次插入新记录且选择 before，success 为 true，result 为空。
  */
-export const findOneAndUpdateData4MongoDB = async <T, P = DbPoolOptionsMarkerType, TSchema extends Schema = Schema<T>>(
+export const findOneAndUpdateData4MongoDB = async <T, TSchema extends Schema = Schema<T>>(
 	where: QueryType<InferSchemaType<TSchema>>,
 	update: MongoDBUpdateDocument<T> | UpdateWithAggregationPipeline,
 	schema: Schema<T> & TSchema,
 	collectionName: string,
-	options?: DbPoolOptions<T, P> & { returnDocument?: 'before' | 'after' },
+	options?: DbPoolOptions & { returnDocument?: 'before' | 'after' },
 	upsert: boolean = true,
 ): Promise<DbPoolResultType<T>> => {
 	try {
@@ -464,11 +407,11 @@ export const findOneAndUpdateData4MongoDB = async <T, P = DbPoolOptionsMarkerTyp
  * @param options 读偏好、会话或统计数量上限
  * @returns 匹配的数量，设置上限时最多返回该值
  */
-export const countDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType, TSchema extends Schema = Schema<T>>(
+export const countDataFromMongoDB = async <T, TSchema extends Schema = Schema<T>>(
 	where: QueryType<InferSchemaType<TSchema>>,
 	schema: Schema<T> & TSchema,
 	collectionName: string,
-	options?: DbPoolOptions<T, P> & { limit?: number },
+	options?: DbPoolOptions & { limit?: number },
 ): Promise<DbPoolResultType<number>> => {
 	try {
 		const mongoModel: Model<T> = mongoose.models[collectionName] ?? mongoose.model<T>(collectionName, schema)

@@ -71,7 +71,7 @@ import {
 	GetUserBootstrapDataByHintResponseDto,
 	GetUserBootstrapDataByHintRequestDto,
 } from '../controller/UserControllerDto.js'
-import { findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataFromMongoDB, updateData4MongoDB, selectDataByAggregateFromMongoDB, deleteOneDataFromMongoDB } from '../dbPool/DbClusterPool.js'
+import { findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataFromMongoDB, selectDataByAggregateFromMongoDB, deleteOneDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { DbPoolResultsType, QueryType, SelectType, UpdateType } from '../dbPool/DbClusterPoolTypes.js'
 import {
 	UserAuthSchema,
@@ -502,18 +502,15 @@ export const updateUserEmailService = async (updateUserEmailRequest: UpdateUserE
 			return { success: false, message: errorMessage }
 		}
 
-		const updateUserEmailWhere: QueryType<UserAuth> = {
-			UUID: cookieUuid,
-		}
-		const updateUserEmailUpdate: QueryType<UserAuth> = {
+		const updateUserEmailUpdate: UpdateType<UserAuth> = {
 			email: newEmail,
 			emailLowerCase: newEmailLowerCase,
 			editDateTime: now,
 		}
 		try {
-			const updateResult = await updateData4MongoDB(updateUserEmailWhere, updateUserEmailUpdate, schemaInstance, collectionName)
+			const updateResult = await findOneAndUpdateData4MongoDB(userAuthWhere, updateUserEmailUpdate, schemaInstance, collectionName, { session }, false)
 
-			if (!updateResult || !updateResult.success || !updateResult.result) {
+			if (!updateResult.success) {
 				logging('ERROR', '更新用户邮箱时，更新数量为 0', undefined, { cookieUuid, oldEmail, newEmail })
 				await abortAndEndSession(session)
 				return { success: false, message: '用户邮箱更新失败，无法更新用户邮箱' }
@@ -3706,9 +3703,9 @@ const resetUser2FATypeByUUID = async (uuid: string, session: ClientSession): Pro
 		const userAuthWhere: QueryType<UserAuth> = { UUID: uuid }
 		const userAuthUpdate: UpdateType<UserAuth> = { authenticatorType: 'none' }
 
-		const updateResult = await updateData4MongoDB<UserAuth>(userAuthWhere, userAuthUpdate, userAuthSchemaInstance, userAuthCollectionName, { session })
+		const updateResult = await findOneAndUpdateData4MongoDB<UserAuth>(userAuthWhere, userAuthUpdate, userAuthSchemaInstance, userAuthCollectionName, { session }, false)
 
-		return !!updateResult.success
+		return updateResult.success
 	} catch (error) {
 		logging('ERROR', '根据 UUID 重置 user-auth 表中用户的 authenticatorType 字段时出错，未知错误：', error)
 		return false
