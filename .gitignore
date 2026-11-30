@@ -7,7 +7,6 @@ dist/
 
 # ignore some local file
 local/
-/tests/
 
 # ignore environment variable files
 .env
