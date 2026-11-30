@@ -122,7 +122,7 @@ export const deleteDataFromElasticsearchCluster = async (client: Client, indexNa
  * @param indexName 索引的名字，该字段应当与 schema 存放于同一个对象中（这样 schema 和 indexName 构成了绑定关系）
  * @param schema 要插入的索引的 schema （在 Elasticsearch 中应该叫做：索引模板），主要功能是只是提供了泛型 T 并限定了 data 的类型，该字段应当与 indexName 存放于同一个对象中（这样 schema 和 indexName 构成了绑定关系）
  * @param data 要插入的数据，类型是根据 schema 的类型泛型推算而来
- * @param refreshFlag 是否立即刷新搜索索引
+ * @param refreshFlag 在插入数据后是否立即刷新搜索（在高并发场景下不建议立即刷新搜索）
  * @param id 指定文档 ID 时，重复索引同一对象会覆盖原文档
  * @returns 插入数据的结果，如果成功则返回 {success: true}，否则 {success: false}
  */
@@ -134,6 +134,7 @@ export const insertData2ElasticsearchCluster = async <T>(client: Client, indexNa
 					index: indexName,
 					id,
 					document: data,
+					// 在索引（v.）数据之后要等刷新才能显示在搜索结果里。传 true 会随本次写入立即刷新，否则默认由集群定期刷新。
 					refresh: refreshFlag,
 				})
 				if (indexResult.result) {
