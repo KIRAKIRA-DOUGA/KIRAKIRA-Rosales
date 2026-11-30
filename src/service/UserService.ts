@@ -1356,7 +1356,14 @@ export const sendGeneral2FAEmailVerificationCodeService = async (sendGeneral2FAE
 }
 
 // 检查剩余次数和扣除一次机会必须由同一次数据库更新完成。
-const claimAttempt = async (schema: Schema, collectionName: string, where: object, count: object, maxAttempts: number, update: object): Promise<boolean> => {
+const claimAttempt = async <TSchema extends Schema>(
+	schema: TSchema,
+	collectionName: string,
+	where: QueryType<InferSchemaType<TSchema>>,
+	count: object,
+	maxAttempts: number,
+	update: object,
+): Promise<boolean> => {
 	const result = await findOneAndUpdateData4MongoDB(
 		{ ...where, $expr: { $lt: [count, maxAttempts] } },
 		[{ $set: update }],
@@ -1376,7 +1383,13 @@ const claimAttempt = async (schema: Schema, collectionName: string, where: objec
  * @param maxAttempts 允许的最大尝试次数
  * @returns 本次请求是否取得验证机会
  */
-const claimEmailVerificationAttempt = async (schema: Schema, collectionName: string, where: object, now: number, maxAttempts: number): Promise<boolean> => {
+const claimEmailVerificationAttempt = async <TSchema extends Schema>(
+	schema: TSchema,
+	collectionName: string,
+	where: QueryType<InferSchemaType<TSchema>>,
+	now: number,
+	maxAttempts: number,
+): Promise<boolean> => {
 	const dayStart = new Date(now)
 	dayStart.setHours(0, 0, 0, 0)
 	const count = { $cond: [
@@ -1400,7 +1413,14 @@ const claimEmailVerificationAttempt = async (schema: Schema, collectionName: str
  * @param lockTime 冷却时间，单位为毫秒
  * @returns 本次请求是否取得验证机会
  */
-const claimTotpVerificationAttempt = async (schema: Schema, collectionName: string, where: object, now: number, maxAttempts: number, lockTime: number): Promise<boolean> => {
+const claimTotpVerificationAttempt = async <TSchema extends Schema>(
+	schema: TSchema,
+	collectionName: string,
+	where: QueryType<InferSchemaType<TSchema>>,
+	now: number,
+	maxAttempts: number,
+	lockTime: number,
+): Promise<boolean> => {
 	const count = { $cond: [
 		{ $gte: [{ $subtract: [now, { $ifNull: ['$lastAttemptTime', 0] }] }, lockTime] },
 		0,
@@ -2963,7 +2983,7 @@ export const checkUserExistsByUuidService = async (checkUserExistsByUuidRequest:
 		const { collectionName, schemaInstance } = UserAuthSchema
 		type UserAuth = InferSchemaType<typeof schemaInstance>
 		const where: QueryType<UserAuth> = {
-			uuid,
+			UUID: uuid,
 		}
 		const select: SelectType<UserAuth> = {
 			UUID: 1,
@@ -3881,7 +3901,7 @@ export const confirmUserTotpAuthenticatorService = async (confirmUserTotpAuthent
 			authenticatorType: 'totp',
 			editDateTime: now,
 		}
-		const updateUserAuthResult = await findOneAndUpdateData4MongoDB<UserAuthenticator>(userAuthWhere, userAuthUpdate, userAuthSchemaInstance, userAuthCollectionName, { session })
+		const updateUserAuthResult = await findOneAndUpdateData4MongoDB<UserAuth>(userAuthWhere, userAuthUpdate, userAuthSchemaInstance, userAuthCollectionName, { session })
 
 		if (!updateAuthenticatorResult.success || !updateAuthenticatorResult.result || !updateUserAuthResult.success || !updateUserAuthResult.result) {
 			const errorMessage = '确认绑定 TOTP 设备失败，更新失败'

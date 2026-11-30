@@ -1,4 +1,4 @@
-import { Types } from 'mongoose'
+import type { mongo, QuerySelector, RootQuerySelector, Types } from 'mongoose'
 
 /**
  * 数据操作的结果列表（结果为对象数组）
@@ -49,36 +49,26 @@ export type UpdateResultType = {
 }
 
 /**
- * MongoDB 可用的查询条件
+ * 按字段类型检查查询值和操作符。数组字段也可以按其中一项查询。
+ * 例如 { status: { $in: ['A', 'B'] } } 匹配任一状态，{ tags: { $all: ['tech', 'health'] } } 要求标签包含两项。
+ * { tags: { $size: 3 } } 指定数组长度，{ age: { $type: 'number' } } 匹配字段的 BSON 类型。
  */
-type MongoDBConditionsType<T> = {
-	$gt?: number; // 大于
-	$gte?: number; // 大于等于
-	$lt?: number; // 小于
-	$lte?: number; // 小于等于
-	$ne?: number; // 不等于
+type QueryField<Value> = mongo.AlternativeType<Value> | QuerySelector<Value>
 
+/**
+ * MongoDB 查询条件，相当于 SQL 中的 WHERE。CRUD 从传入的 Schema 推断字段类型。
+ * 例如数值字段 uid 可以写成 { uid: 42 }，根级 $expr 则可以比较两个表达式。
+ */
+export type QueryType<T> = {
+	// 未显式声明的 _id 由 Mongoose 生成，可以用 ObjectId 或其字符串形式查询。
+	[K in keyof T | '_id']?: QueryField<K extends keyof T ? T[K] : Types.ObjectId | string>;
+} & Pick<RootQuerySelector<T>, '$expr' | '$text' | '$where' | '$comment'> & {
 	$and?: QueryType<T>[]; // 与
 	$or?: QueryType<T>[]; // 或
-	$not?: QueryType<T>; // 非
-
-	$exists?: boolean; // 属性是否存在，例： { 'phone.number': { $exists: true } } 查找所有包含 phone.number 的文档
-	$type?: string; // 匹配字段的类型，例： { age: { $type: 'number' } }
-
-	$in?: unknown[]; // 字段值匹配数组中的任何一个值，例： { status: { $in: ['A', 'B'] } }
-	$nin?: unknown[]; // 字段值不匹配数组中的任何一个值
-	$all?: unknown[]; //  数组字段包含所有指定的元素，例： { tags: { $all: ['tech', 'health'] } }
-	$size?: number; // 数组大小，例： { tags: { $size: 3 } }
-
-	$elemMatch?: MongoDBConditionsType<T>; // 确保数据库中的数组至少有一个元素匹配提供的条件
-
-	$regex?: RegExp; // 正则表达式
+	$nor?: QueryType<T>[]; // 所有子条件均不匹配
+	// 支持嵌套字段，例如 { 'phone.number': { $exists: true } }。
+	[path: `${string}.${string}`]: unknown;
 }
-
-// 数据库 Query，相当于 SQL 中的 WHERE
-export type QueryType<T> = {
-	[K in keyof T]?: T[K] extends Types.DocumentArray<unknown> ? MongoDBConditionsType<T> : T[K] | MongoDBConditionsType<T>;
-} & Record< string, boolean | string | number | MongoDBConditionsType<T> >
 
 // 数据库 Update，相当于 SQL UPDATE 中的 SET
 export type UpdateType<T> = {
