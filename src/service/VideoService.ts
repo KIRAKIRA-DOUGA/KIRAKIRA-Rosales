@@ -271,7 +271,7 @@ export const getThumbVideoService = async (uid?: number, uuid?: string, userData
 		)
 
 		const getThumbVideoPipeline: PipelineStage[] = [
-			{ $match: { pendingReview: false } },
+			// { $match: { pendingReview: false } },
 			{
 				$lookup: {
 					from: 'user-infos',
