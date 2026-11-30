@@ -6,7 +6,7 @@ import { abortAndEndSession, commitAndEndSession, createAndStartSession } from '
 import { generateSecureRandomString } from '../common/RandomTool.js'
 import { CreateOrUpdateBrowsingHistoryRequestDto } from '../controller/BrowsingHistoryControllerDto.js'
 import { ApprovePendingReviewVideoRequestDto, ApprovePendingReviewVideoResponseDto, CheckVideoBlockedByKvidResponseDto, CheckVideoExistRequestDto, CheckVideoExistResponseDto, DeleteVideoRequestDto, DeleteVideoResponseDto, GetVideoByKvidRequestDto, GetVideoByKvidResponseDto, GetVideoByUidRequestDto, GetVideoByUidResponseDto, GetVideoCoverUploadSignedUrlResponseDto, GetVideoFileTusEndpointRequestDto, PendingReviewVideoResponseDto, SearchVideoByKeywordRequestDto, SearchVideoByKeywordResponseDto, SearchVideoByVideoTagIdRequestDto, SearchVideoByVideoTagIdResponseDto, ThumbVideoResponseDto, UploadVideoRequestDto, UploadVideoResponseDto, VideoPartDto } from '../controller/VideoControllerDto.js'
-import { countDataFromMongoDB, deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB, findOneAndPlusByMongodbId, insertIfNotExist, isQueryResultsEmpty } from '../dbPool/DbClusterPool.js'
+import { countDataFromMongoDB, deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB, insertIfNotExist } from '../dbPool/DbClusterPool.js'
 import { QueryType, SelectType, UpdateType } from '../dbPool/DbClusterPoolTypes.js'
 import { VideoTagSchema } from '../dbPool/schema/VideoTagSchema.js'
 import { RemovedVideoSchema, VideoSchema } from '../dbPool/schema/VideoSchema.js'
@@ -446,10 +446,10 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 				}
 
 				// 5. 记录视频播放量（一人一天看一个视频不管看多少次都只加一次播放量）
-				const watchCountIncremented = await recordVideoWatchAndIncrementCount(videoId, selectorUuid)
-				if (watchCountIncremented) {
-					// 如果成功增加播放量，更新返回的视频信息中的播放量
-					video.watchedCount = (video.watchedCount || 0) + 1
+				const watchedCount = await recordVideoWatchAndIncrementCount(videoId, selectorUuid)
+				if (watchedCount !== undefined) {
+					// 使用数据库递增后的播放量，包含其他用户已经计入的观看。
+					video.watchedCount = watchedCount
 				}
 
 				// 6. 存储浏览历史记录
@@ -970,19 +970,19 @@ export const approvePendingReviewVideoService = async (approvePendingReviewVideo
  * 记录用户今天观看该视频，并增加视频播放量
  * @param videoId 视频 ID
  * @param uuid 用户 UUID
- * @returns 返回是否成功增加播放量（如果今天已经观看过，返回 false，表示没有增加播放量）
+ * @returns 本次递增后的播放量。今天已经观看过或记录失败时返回 undefined。
  */
-const recordVideoWatchAndIncrementCount = async (videoId: number, uuid: string): Promise<boolean> => {
+const recordVideoWatchAndIncrementCount = async (videoId: number, uuid: string): Promise<number | undefined> => {
 	try {
 		if (!videoId || !uuid) {
 			logging('ERROR', '记录视频播放失败：参数异常', undefined, { videoId, uuid })
-			return false
+			return undefined
 		}
 
 		const uid = await getUserUid(uuid)
 		if (uid === undefined || uid === null || uid < 1) {
 			logging('ERROR', '记录视频播放失败：获取用户 UID 失败', undefined, { uuid })
-			return false
+			return undefined
 		}
 
 		// 获取今天的开始和结束时间戳
@@ -1017,45 +1017,31 @@ const recordVideoWatchAndIncrementCount = async (videoId: number, uuid: string):
 
 			// 若已存在当日观看记录，不再递增播放量
 			if (!upsertWatchRecordResult.success) {
-				logging('ERROR', '记录视频播放失败：本日已经存在记录，或插入观看记录失败', undefined, { videoId, uuid, now, todayBeginTimestamp, todayEndTimestamp })
-				return false
+				return undefined
 			}
 
 			// 2. 增加视频播放量
 			const { collectionName: videoCollectionName, schemaInstance: videoSchemaInstance } = VideoSchema
 			type Video = InferSchemaType<typeof videoSchemaInstance>
 
-			const selectVideoMongoDBObjectIdWhere: QueryType<Video> = { videoId }
-			const selectVideoMongoDBObjectIdSelect: SelectType<Video> = { videoId: 1, _id: 0 }
-
-			const videoMongoDBObjectIdResult = await selectDataFromMongoDB< Video, SelectType<Video> >(
-				selectVideoMongoDBObjectIdWhere,
-				selectVideoMongoDBObjectIdSelect,
-				videoSchemaInstance,
-				videoCollectionName,
+			const updateVideoResult = await findOneAndUpdateData4MongoDB<Video>(
+				{ videoId }, { $inc: { watchedCount: 1 } },
+				videoSchemaInstance, videoCollectionName,
+				undefined, false, // 视频已删除时，计数更新不能重新创建视频。
 			)
-
-			if (isQueryResultsEmpty(videoMongoDBObjectIdResult) || !('_id' in videoMongoDBObjectIdResult.result[0]) || !videoMongoDBObjectIdResult.result[0]._id || typeof videoMongoDBObjectIdResult.result[0]._id !== 'string') {
-				logging('ERROR', '记录视频播放失败：未找到对应视频', undefined, { videoId, uuid })
-				return false
+			if (!updateVideoResult.success || !updateVideoResult.result) {
+				logging('ERROR', '记录视频播放失败：增加播放量失败', undefined, { videoId })
+				return undefined
 			}
 
-			// 使用找到的 _id 来增加播放量
-			const updateVideoResult = await findOneAndPlusByMongodbId<Video, 'watchedCount'>(videoMongoDBObjectIdResult.result[0]._id, 'watchedCount', videoSchemaInstance, videoCollectionName, 1)
-
-			if (!updateVideoResult.success || updateVideoResult.result === undefined) {
-				logging('ERROR', '记录视频播放失败：增加播放量失败', undefined, { videoId, uuid })
-				return false
-			}
-
-			return true
+			return updateVideoResult.result.watchedCount
 		} catch (error) {
 			logging('ERROR', '记录视频播放失败：执行失败', error, { videoId, uuid })
-			return false
+			return undefined
 		}
 	} catch (error) {
 		logging('ERROR', '记录视频播放失败：未知错误', error, { videoId, uuid })
-		return false
+		return undefined
 	}
 }
 

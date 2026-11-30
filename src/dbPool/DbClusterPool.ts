@@ -1,5 +1,5 @@
 import { ReadPreferenceMode } from 'mongodb'
-import mongoose, { AnyKeys, ClientSession, InferSchemaType, Model, PipelineStage, Schema, UpdateQueryKnownOnly, UpdateWithAggregationPipeline } from 'mongoose'
+import mongoose, { ClientSession, InferSchemaType, Model, PipelineStage, Schema, UpdateQueryKnownOnly, UpdateWithAggregationPipeline } from 'mongoose'
 import { DbPoolResultsType, DbPoolResultType, OrderByType, QueryType, SelectType, UpdateResultType, UpdateType } from './DbClusterPoolTypes.js'
 import { FavoritesSchema } from './schema/FavoritesSchema.js'
 import { SequenceValueSchema } from './schema/SequenceSchema.js'
@@ -177,8 +177,8 @@ export const insertData2MongoDB = async <T, P = DbPoolOptionsMarkerType>(data: T
  * @param insertData - 要插入的数据
  * @param schema - MongoDB Schema 对象
  * @param collectionName - 数据即将插入的 MongoDB 集合的名字（输入单数名词会自动创建该名词的复数形式的集合名）
- * @param options - 设置项（注意：设置项将会传递给 mongoose 的 updateMany 函数，并且无法设置 upsert 无效，该参数将永远为 true）
- * @returns
+ * @param options 传给 updateOne 的数据库选项，upsert 固定为 true
+ * @returns 仅在 MongoDB 确认新插入一条记录时返回 success 为 true
  */
 export const insertIfNotExist = async <T, P = DbPoolOptionsMarkerType, TSchema extends Schema = Schema<T>>(
 	where: QueryType<InferSchemaType<TSchema>>,
@@ -196,17 +196,17 @@ export const insertIfNotExist = async <T, P = DbPoolOptionsMarkerType, TSchema e
 			mongoModel = mongoose.model<T>(collectionName, schema)
 		}
 		try {
-			const insertIfNotExistResult = await mongoModel.updateOne(where, { $setOnInsert: insertData }, { ...options, upsert: true })
-			const acknowledged = insertIfNotExistResult.acknowledged
-			const matchedCount = insertIfNotExistResult.matchedCount
-			const modifiedCount = insertIfNotExistResult.modifiedCount
-			if (acknowledged && matchedCount === 1 && modifiedCount === 1) {
-				return { success: true, message: '记录不存在则插入 - 数据插入成功', result: { acknowledged, matchedCount, modifiedCount } }
-			} else {
-				const warningMessage = '记录不存在则插入 - 尝试插入数据，但未匹配到数据，可能是因为数据已存在'
-				logging('WARN', warningMessage, undefined, { where, insertData }, { recordingLogs: false })
-				return { success: false, message: warningMessage, result: { acknowledged, matchedCount, modifiedCount } }
+			const { acknowledged, matchedCount, modifiedCount, upsertedCount } = await mongoModel.updateOne(where, { $setOnInsert: insertData }, { ...options, upsert: true })
+			const result = { acknowledged, matchedCount, modifiedCount }
+			if (acknowledged && upsertedCount === 1) {
+				return { success: true, message: '记录不存在则插入 - 数据插入成功', result }
 			}
+			if (acknowledged && matchedCount === 1) {
+				return { success: false, message: '记录已存在', result }
+			}
+			const warningMessage = '记录不存在则插入 - 数据库未确认插入记录'
+			logging('WARN', warningMessage, undefined, undefined, { recordingLogs: false })
+			return { success: false, message: warningMessage, result }
 		} catch (error) {
 			const errorMessage = '记录不存在则插入 - 数据插入失败'
 			logging('ERROR', errorMessage, error, { where, insertData }, { recordingLogs: false })
@@ -529,45 +529,6 @@ export const getNextSequenceValuePool = async (sequenceId: string, sequenceDefau
 	} catch (error) {
 		logging('ERROR', 'getNextSequenceValuePool 发生错误', error, undefined, { recordingLogs: false })
 		throw { success: false, message: '自增 ID 查询时发生错误', error }
-	}
-}
-
-/**
- * 在指定的 schema 及 collectionName 中，通过 MongoDB 唯一 ID 找到一个值并自增
- * @param mongodbId MongoDB 唯一 ID
- * @param key 查找到的 MongoDB 文档中被自增的项
- * @param schema MongoDB Schema 对象
- * @param collectionName 查询数据时使用的 MongoDB 集合的名字（输入单数名词会自动创建该名词的复数形式的集合名），需要与 schema 一致
- * @parma sequenceStep 自增的步长，默认：1，每次调用该方法时可以指定不同的步长，该值可以为负数
- * @param options 设置项
- * @returns 查询状态和结果，成功时，应为自增序列的下一个值
- */
-type KeysMatching<T, V> = {
-  [K in keyof T]: T[K] extends V ? K : never
-}[keyof T]
-export const findOneAndPlusByMongodbId = async <T extends Record<string, unknown>, U extends KeysMatching<T, number>, P = unknown>(mongodbId: string, key: U, schema: Schema<T>, collectionName: string, sequenceStep: number = 1, options?: DbPoolOptions<T, P>): Promise< DbPoolResultType<number> > => {
-	try {
-		let mongoModel: Model<T>
-		// 检查模型是否已存在
-		if (mongoose.models[collectionName]) {
-			mongoModel = mongoose.models[collectionName]
-		} else {
-			mongoModel = mongoose.model<T>(collectionName, schema)
-		}
-		try {
-			const sequenceDocument = await mongoModel.findOneAndUpdate(
-				{ _id: mongodbId },
-				{ $inc: ({ [key]: sequenceStep }) as AnyKeys<T> }, // key: 自增键；sequenceStep: 步长（可以为负数）
-				{ ...options, new: false },
-			)
-			return { success: true, message: '自增成功', result: sequenceDocument.sequenceValue as number }
-		} catch (error) {
-			logging('ERROR', '自增失败：', error, undefined, { recordingLogs: false })
-			throw { success: false, message: '自增失败', error }
-		}
-	} catch (error) {
-		logging('ERROR', 'findOneAndPlusByMongodbId 发生错误', error, undefined, { recordingLogs: false })
-		throw { success: false, message: '自增时发生错误', error }
 	}
 }
 
