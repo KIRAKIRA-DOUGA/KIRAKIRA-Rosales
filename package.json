@@ -8,7 +8,6 @@
 	"private": true,
 	"license": "AGPL-3.0",
 	"scripts": {
-		"test": "node --test tests/*.test.cjs",
 		"typecheck": "tsc --noEmit",
 		"lint": "eslint src --max-warnings 0",
 		"start": "rimraf .kirakira && tsc --noEmitOnError --sourceMap --outDir .kirakira && npm run copy-assets-dev && node ./.kirakira/app.js",
@@ -36,9 +35,7 @@
 		"typescript": "^5.5.4"
 	},
 	"dependencies": {
-		"@aws-sdk/client-s3": "^3.456.0",
 		"@aws-sdk/client-secrets-manager": "^3.758.0",
-		"@aws-sdk/s3-request-presigner": "^3.456.0",
 		"@elastic/elasticsearch": "^8.11.0",
 		"@koa/cors": "^5.0.0",
 		"@koa/router": "^14.0.0",

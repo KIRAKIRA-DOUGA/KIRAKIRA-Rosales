@@ -20,7 +20,7 @@ KIRAKIRA-Rosales 由 TypeScript 编写。因为 TypeScript 的类型检查能够
 后端的生产环境部署在 AWS 的 EKS 集群中。
 后端依赖于一个 MongoDB 数据库集群和一个 Elasticsearch 搜索引擎集群，它们同样部署在 AWS EKS 中。
 
-对于存储，MongoDB 和 Elasticsearch 产生的数据被存储在挂载在 AWS EKS 上的 AWS EBS(Elastic Block Store) 块存储中，历史图片和视频使用 Cloudflare 的 R2、Images 和 Stream。新投稿可按账号启用腾讯云 COS、SCF 和 DASH 签名播放，部署步骤见[腾讯云视频服务](tencent-video.md)。
+MongoDB 和 Elasticsearch 使用挂载在 AWS EKS 上的 AWS EBS（Elastic Block Store）块存储。新投稿统一使用腾讯云 COS 上传视频与封面、SCF 处理素材以及 DASH 签名播放。历史稿件沿用已保存的媒体链接，头像和动态分组封面使用 Cloudflare Images。
 
 [![](https://img.shields.io/badge/-JavaScript-F7DF1E?style=flat-square&logo=javascript&logoColor=black)](https://tc39.es)
 [![](https://img.shields.io/badge/-TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
@@ -92,7 +92,7 @@ npm run dev-hot
 ├ docs - 存放说明文档（本文档就存放于该目录下）
 ├ src - 存放源代码
 │  ├ assets - 存放静态资源，打包时该文件夹下的文件会原封不动复制到打包目标文件夹下
-│  ├ cloudflare - 存放了 Cloudflare 相关代码
+│  ├ cloudflare - 生成头像和动态分组封面的 Cloudflare Images 上传链接
 │  ├ common - 存放了通用函数
 │  ├ controller - controller 层，处理请求载荷/响应，鉴权。也存放了接口数据类型定义文件
 │  ├ dbPool - 存放了 MongoDB 相关的共通代码
@@ -401,6 +401,12 @@ try {
 ## 四、API 文档
 请参考路由文件 `src\route\router.ts`
 
+新投稿通过 `POST /video/asset/upload` 获取 COS 临时上传凭证，上传完成后调用 `POST /video/asset/:assetId/complete` 确认素材版本，再通过 `POST /video/upload` 提交各分 P 的 `assetId`，封面可使用上传返回的地址或 `default`。已上传到旧入口但尚未提交的素材需要重新通过 COS 上传。
+
+`POST /video/edit` 可通过 `videoPart` 指定完整分 P 的顺序和标题，支持重命名、重排、删除和新增分 P。省略该字段时保留原分 P。已有分 P 按 `assetId` 或历史 `link` 匹配，新增分 P 使用 COS 素材。已发布稿件须保留至少一个已过审分 P，新增分 P 审核通过后才对公众展示。
+
+创作者可在 `GET /video/uploaderGetVideoByKvid` 查看待审核分 P，在 `GET /video/self` 查看待审核分 P 数量。管理员通过 `GET /video/pending` 查看待审核稿件及包含待审核分 P 的已发布稿件，在新增分 P 基础档转码就绪后通过 `POST /video/pending/approved` 公开这些分 P 并更新稿件总时长。
+
 ## 五、构建与部署
 您可以在本地测试运行本项目，或者简单的将其构建并部署在一个服务器实例中。
 您可也可将其打包为容器镜像，然后在 Docker 或其他 Docker 兼容程序上运行。
@@ -453,6 +459,12 @@ docker buildx build --platform linux/amd64,linux/arm64 -t <username>/<repo-name>
 
 > [!IMPORTANT]
 > 生产环境及容器镜像环境也不要忘记配置环境变量！
+
+#### 腾讯云视频投稿
+
+1. 配置启用版本控制的私有 COS 桶、前端上传所需的 CORS、用于签发 STS 的 CAM 子账号以及为 DASH 分片启用 Type D 签名的 CDN。CDN 回源只读取播放产物和封面。
+2. 使用 [`scripts/video`](../scripts/video) 部署异步转码函数 `index.main_handler` 和同步签名清单函数 `playback.main_handler`。转码函数使用 `VIDEO_JOB_URL` 回调后端的 `/video/asset/job`，与后端共享 `VIDEO_WORKER_SECRET`。清单函数与后端共享 `VIDEO_PLAYBACK_SECRET`，与 CDN 共享 `VIDEO_CDN_KEY`。
+3. 按 [`.env.template`](../.env.template) 为后端配置 COS、STS、SCF、媒体域名、默认封面和清单域名。先准备腾讯云资源，再协调上线后端和使用 COS 投稿接口的前端。
 
 ## 六、开源与安全
 * 本项目采用 [GNU Affero General Public License v3.0 only（AGPL-3.0）](../LICENSE)。

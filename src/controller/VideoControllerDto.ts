@@ -10,6 +10,8 @@ export type VideoPartDto = {
 	videoPartTitle: string;
 	/** 视频直链 */
 	link: string;
+	/** 正在转码、尚不可播放的分辨率档位 */
+	pendingTiers?: VideoTierName[];
 }
 
 /**
@@ -17,15 +19,13 @@ export type VideoPartDto = {
  */
 export type UploadVideoRequestDto = {
 	/** 每 P 视频的数据 */
-	videoPart: (Omit<VideoPartDto, 'link'> & {
+	videoPart: (Pick<VideoPartDto, 'id' | 'videoPartTitle'> & {
 		/** 腾讯云上传返回的素材 ID */
-		assetId?: string;
-		/** 灰度期间旧上传服务生成的链接 */
-		link?: string;
+		assetId: string;
 	})[];
 	/** 视频标题 */
 	title: string;
-	/** 封面图链接 */
+	/** 上传返回的封面图链接，使用默认封面时填 default */
 	image: string;
 	/** 创作者 UID */
 	uploaderId: number;
@@ -62,11 +62,25 @@ export type UploadVideoResponseDto = {
 }
 
 /**
- * 编辑视频信息的请求载荷。// TODO: 暂时不包含视频分 P 文件、上传者和时长等文件相关字段
+ * 编辑稿件时单个分 P 的请求参数
+ */
+export type EditVideoPartDto = {
+	/** 视频分 P 标题 */
+	videoPartTitle: string;
+	/** 腾讯云 COS 素材 ID，新增分 P 时必填 */
+	assetId?: string;
+	/** 历史分 P 的直链，仅用于匹配稿件已有分 P */
+	link?: string;
+}
+
+/**
+ * 编辑视频信息及分 P 的请求载荷
  */
 export type EditVideoRequestDto = Omit<UploadVideoRequestDto, 'videoPart' | 'uploaderId' | 'duration'> & {
 	/** 视频 ID (KVID) */
 	videoId: number;
+	/** 编辑后的完整分 P 顺序，省略时保留原有分 P */
+	videoPart?: EditVideoPartDto[];
 }
 
 /**
@@ -217,7 +231,14 @@ export type UploaderGetVideoByKvidResponseDto = {
 	/** 附加的文本消息 */
 	message?: string;
 	/** 请求到的视频的数据 */
-	video?: VideoInfo & {
+	video?: Omit<VideoInfo, 'videoPart'> & {
+		/** 包含素材标识和待审核状态的创作者分 P 数据 */
+		videoPart: (VideoPartDto & {
+			/** 腾讯云 COS 素材 ID */
+			assetId?: string;
+			/** 分 P 是否待审核 */
+			pendingReview?: boolean;
+		})[];
 		/** 原作者 */
 		originalAuthor?: string;
 		/** 原视频链接 */
@@ -291,33 +312,6 @@ export type SearchVideoByKeywordRequestDto = {
 export type SearchVideoByKeywordResponseDto = ThumbVideoResponseDto & {}
 
 /**
- * 获取视频文件 TUS 上传端点请求参数
- */
-export type GetVideoFileTusEndpointRequestDto = {
-	/** 视频上传分片大小，Cloudflare 只支持 256KiB 的倍数，最小 5242880 子节，最大 209715200 子节，建议 52428800 子节 */
-	uploadLength: number;
-	/** 视频元数据 */
-	uploadMetadata: string;
-}
-
-/**
- * 获取用于上传视频封面图的预签名 URL 的响应结果
- */
-export type GetVideoCoverUploadSignedUrlResponseDto = {
-	/** 请求是否成功，成功返回 true，否则返回 false */
-	success: boolean;
-	/** 附加的文本消息 */
-	message?: string;
-	/** 请求到的视频封面图上传预签名 URL 数据 */
-	result?: {
-		/** 预签名 URL */
-		signedUrl: string;
-		/** 文件名 */
-		fileName: string;
-	};
-}
-
-/**
  * 根据视频 TAG ID 搜索视频的请求载荷
  */
 export type SearchVideoByVideoTagIdRequestDto = {
@@ -353,7 +347,15 @@ export type DeleteVideoResponseDto = {
  */
 export type PendingReviewVideoResponseDto = Omit<ThumbVideoResponseDto, 'videos'> & {
 	/** 含分 P 预览链接的待审核视频 */
-	videos: (ThumbVideoResponseDto['videos'][number] & { videoPart: VideoPartDto[] })[];
+	videos: (ThumbVideoResponseDto['videos'][number] & {
+		/** 包含待审核标记的分 P 预览数据 */
+		videoPart: (VideoPartDto & {
+			/** 分 P 是否待审核 */
+			pendingReview?: boolean;
+		})[];
+		/** 稿件是否待审核，false 表示仅新增分 P 待审核 */
+		pendingReview: boolean;
+	})[];
 }
 
 /**
@@ -385,6 +387,8 @@ export type SelfVideoPartStatusDto = {
 	readyTiers: VideoTierName[];
 	/** 各分辨率档位当前处理状态 */
 	tiers?: Partial<Record<VideoTierName, VideoTierState>>;
+	/** 分 P 是否待审核 */
+	pendingReview?: boolean;
 }
 
 /**
@@ -421,6 +425,8 @@ export type SelfVideoItemDto = {
 	readyTiers: VideoTierName[];
 	/** 各分 P 状态摘要 */
 	partStatuses: SelfVideoPartStatusDto[];
+	/** 已发布稿件中仍待审核的新增分 P 数量 */
+	pendingPartCount: number;
 }
 
 /**
@@ -443,8 +449,8 @@ export type GetSelfVideosResponseDto = {
 export type VideoAssetUploadResponseDto = {
 	/** 是否成功获取上传方式 */
 	success: boolean;
-	/** 当前账号使用的上传服务 */
-	provider?: 'cos' | 'cloudflare';
+	/** 视频和封面使用的 COS 上传服务 */
+	provider?: 'cos';
 	/** 失败原因 */
 	message?: string;
 	/** 投稿或续期时使用的素材标识 */
@@ -494,7 +500,7 @@ export type CompleteVideoAssetResponseDto = {
 }
 
 /**
- * 通过一个待审核视频的请求载荷
+ * 审核稿件或稿件新增分 P 的请求载荷
  */
 export type ApprovePendingReviewVideoRequestDto = {
 	/** 视频 ID (KVID) */
@@ -502,7 +508,7 @@ export type ApprovePendingReviewVideoRequestDto = {
 }
 
 /**
- * 通过一个待审核视频的请求响应
+ * 审核稿件或稿件新增分 P 的请求响应
  */
 export type ApprovePendingReviewVideoResponseDto = {
 	/** 请求是否成功，成功返回 true，否则返回 false */

@@ -9,22 +9,20 @@ import { countDataFromMongoDB, findOneAndUpdateWithOperators4MongoDB, insertData
 import { VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
 import { VideoSchema } from '../dbPool/schema/VideoSchema.js'
 import { logging } from './loggingService.js'
-import { checkUserTokenByUuidService, getUserUid } from './UserService.js'
+import { checkUserTokenByUuidService } from './UserService.js'
 
 const { schemaInstance, collectionName } = VideoAssetSchema
 type Asset = InferSchemaType<typeof schemaInstance>
-type Part = UploadVideoRequestDto['videoPart'][number]
+type StoredVideoPart = Pick<
+	InferSchemaType<typeof VideoSchema.schemaInstance>['videoPart'][number],
+	'id' | 'videoPartTitle' | 'assetId' | 'link' | 'pendingReview'
+>
 
 const ID_PATTERN = /^[a-f0-9]{32}$/
 const VIDEO_TIERS: readonly VideoTierName[] = ['480p', '720p', '1080p']
 const MANIFEST_TIER_ORDER: readonly VideoTierName[] = ['1080p', '720p', '480p']
 const STALE_PROCESSING_MS = 24 * 3600_000
 const MAX_MANIFEST_SYNC_ROUNDS = 5
-
-const usesCos = (uid: number): boolean => {
-	const allowed = (process.env.VIDEO_COS_UPLOAD_UIDS || '').split(',').map(value => value.trim())
-	return allowed.includes('*') || allowed.includes(String(uid))
-}
 
 const mediaOrigin = (origin = process.env.VIDEO_MEDIA_ORIGIN || ''): string => {
 	const url = new URL(origin)
@@ -259,10 +257,10 @@ const syncProgressiveManifest = async (assetId: string, sourceVersion: string, a
 }
 
 /**
- * 给已登录的投稿人分配视频或封面对象，或为同一对象续签上传凭证。
+ * 为已登录的投稿人分配 COS 视频或封面对象，或为同一对象续签上传凭证。
  * @param uuid 当前会话 UUID
  * @param token 当前会话凭证
- * @param kind 上传的视频、封面或环境探测类型
+ * @param kind 视频、封面或供现有客户端探测上传服务的请求类型
  * @param previousId 断点续传时使用的原素材标识
  * @returns 上传服务提供商和单对象临时上传凭证
  */
@@ -273,15 +271,8 @@ export const issueVideoAssetUploadService = async (uuid: string, token: string, 
 	if (!(await checkUserTokenByUuidService(uuid, token)).success) {
 		return { success: false, message: '请先登录' }
 	}
-	const uid = await getUserUid(uuid)
-	if (!uid) {
-		return { success: false, message: '找不到投稿账号' }
-	}
 	if (kind === 'provider') {
-		return { success: true, provider: usesCos(uid) ? 'cos' : 'cloudflare' }
-	}
-	if (!previousId && !usesCos(uid)) {
-		return { success: true, provider: 'cloudflare' }
+		return { success: true, provider: 'cos' }
 	}
 	const assetId = typeof previousId === 'string' ? previousId : randomBytes(16).toString('hex')
 	const key = `source/${kind}/${assetId}`
@@ -510,19 +501,15 @@ export const completeVideoAssetService = async (assetId: string, versionId: unkn
 }
 
 /**
- * 在投稿或编辑事务中验证所有 COS 素材的归属，同时执行新旧上传入口的灰度策略。
+ * 在投稿事务中验证所有视频分 P 和自定义封面的 COS 素材归属。
  * @param submission 本次投稿
  * @param uuid 已验证的投稿人 UUID
- * @param uid 已验证的投稿人 UID
  * @param session 投稿事务
  * @returns 素材能否用于本次投稿
  */
-export const validateVideoAssetsService = async (submission: UploadVideoRequestDto, uuid: string, uid: number, session: ClientSession): Promise<boolean> => {
+export const validateVideoAssetsService = async (submission: UploadVideoRequestDto, uuid: string, session: ClientSession): Promise<boolean> => {
 	const ids = submission.videoPart.map(part => part.assetId)
-	if (!ids.some(Boolean)) {
-		return !usesCos(uid)
-	}
-	if (ids.some(id => !id || !ID_PATTERN.test(id))) {
+	if (!ids.length || ids.some(id => typeof id !== 'string' || !ID_PATTERN.test(id))) {
 		return false
 	}
 	const assets = await selectDataFromMongoDB<Asset>({ assetId: { $in: ids }, kind: 'video', ownerUUID: uuid }, { assetId: 1 }, schemaInstance, collectionName, { session })
@@ -545,17 +532,17 @@ export const validateVideoAssetsService = async (submission: UploadVideoRequestD
 }
 
 /**
- * 在投稿事务中将视频素材原子绑定到新稿件，防止同一素材重复生成稿件
- * @param submission 本次投稿
+ * 在投稿或编辑事务中将视频素材原子绑定到稿件，防止同一素材被多个稿件使用
+ * @param assetIds 本次需要绑定的 COS 视频素材 ID
  * @param uuid 已验证的投稿人 UUID
- * @param videoId 新稿件的 KVID
- * @param session 投稿事务
+ * @param videoId 目标稿件的 KVID
+ * @param session 投稿或编辑事务
  * @returns 绑定结果；素材已全部绑定到同一个仍存在的稿件时返回该稿件 KVID
  */
-export const bindVideoAssetsService = async (submission: UploadVideoRequestDto, uuid: string, videoId: number, session: ClientSession): Promise<{ bound: true } | { bound: false; existingVideoId?: number }> => {
-	const ids = [...new Set(submission.videoPart.map(part => part.assetId).filter((id): id is string => Boolean(id)))]
+export const bindVideoAssetsService = async (assetIds: readonly string[], uuid: string, videoId: number, session: ClientSession): Promise<{ bound: true } | { bound: false; existingVideoId?: number }> => {
+	const ids = [...new Set(assetIds)]
 	if (!ids.length) {
-		return { bound: true }
+		return { bound: false }
 	}
 
 	const assetsResult = await selectDataFromMongoDB<Asset>(
@@ -621,15 +608,21 @@ export const bindVideoAssetsService = async (submission: UploadVideoRequestDto, 
 }
 
 /**
- * 将已验证可见的分 P 转换为播放地址，未完成的素材在审核或预览时显示空链接。
+ * 将可见分 P 转换为播放地址，包含已可播放素材仍在处理的分辨率档位，并沿用历史稿件已保存的链接。
  * @param parts 稿件分 P 列表
  * @returns 保留顺序的播放器数据
  */
-export const getVideoPartLinksService = async (parts: Part[]): Promise<VideoPartDto[]> => {
+export const getVideoPartLinksService = async (parts: StoredVideoPart[]): Promise<VideoPartDto[]> => {
 	const ids = parts.map(part => part.assetId).filter((id): id is string => Boolean(id))
-	const ready = new Map<string, string>()
+	const readyAssets = new Map<string, { link: string; pendingTiers: VideoTierName[] }>()
 	if (ids.length) {
-		const assets = await selectDataFromMongoDB<Asset>({ assetId: { $in: ids }, state: 'ready', kind: 'video' }, { assetId: 1, manifestKey: 1 }, schemaInstance, collectionName, { readPreference: 'primary' })
+		const assets = await selectDataFromMongoDB<Asset>(
+			{ assetId: { $in: ids }, state: 'ready', kind: 'video' },
+			{ assetId: 1, manifestKey: 1, tiers: 1 },
+			schemaInstance,
+			collectionName,
+			{ readPreference: 'primary' },
+		)
 		if (!assets.success) {
 			throw new Error('读取播放素材失败')
 		}
@@ -644,10 +637,24 @@ export const getVideoPartLinksService = async (parts: Part[]): Promise<VideoPart
 				throw new Error('素材清单路径无效')
 			}
 			const signature = createHmac('sha256', secret).update(`${expires}/${scope}`).digest('hex')
-			ready.set(asset.assetId, `${mediaOrigin(process.env.VIDEO_MANIFEST_ORIGIN || '')}/p/${expires}.${signature}/${scope}/manifest.mpd`)
+			const link = `${mediaOrigin(process.env.VIDEO_MANIFEST_ORIGIN || '')}/p/${expires}.${signature}/${scope}/manifest.mpd`
+			const pendingTiers = VIDEO_TIERS.filter(tier => {
+				const state = asset.tiers?.[tier]?.state
+				return state === 'queued' || state === 'processing'
+			})
+			readyAssets.set(asset.assetId, { link, pendingTiers })
 		}
 	}
-	return parts.map(({ id, videoPartTitle, link, assetId }) => ({ id, videoPartTitle, link: assetId ? ready.get(assetId) || '' : link || '' }))
+	return parts.map(({ id, videoPartTitle, link, assetId }) => {
+		const asset = assetId ? readyAssets.get(assetId) : undefined
+		const pendingTiers = asset?.pendingTiers
+		return {
+			id,
+			videoPartTitle,
+			link: assetId ? asset?.link || '' : link || '',
+			...(pendingTiers?.length ? { pendingTiers } : {}),
+		}
+	})
 }
 
 /**
@@ -657,7 +664,7 @@ export const getVideoPartLinksService = async (parts: Part[]): Promise<VideoPart
  * @returns 按原顺序对齐的稿件状态摘要列表
  */
 export const summarizeCreatorVideoStatusService = async (
-	videos: { videoPart: Part[]; coverAssetId?: string | null; pendingReview: boolean }[],
+	videos: { videoPart: StoredVideoPart[]; coverAssetId?: string | null; pendingReview: boolean }[],
 	ownerUuid: string,
 ): Promise<{
 	publishStatus: SelfVideoPublishStatus
@@ -666,6 +673,7 @@ export const summarizeCreatorVideoStatusService = async (
 	totalPartCount: number
 	readyTiers: VideoTierName[]
 	partStatuses: SelfVideoPartStatusDto[]
+	pendingPartCount: number
 }[]> => {
 	const assetIds = new Set<string>()
 	for (const video of videos) {
@@ -710,6 +718,7 @@ export const summarizeCreatorVideoStatusService = async (
 					videoPartTitle: part.videoPartTitle,
 					state: 'ready',
 					readyTiers: [],
+					...(part.pendingReview === true ? { pendingReview: true } : {}),
 				}
 			}
 			const asset = assetMap.get(part.assetId)
@@ -748,6 +757,7 @@ export const summarizeCreatorVideoStatusService = async (
 				state: partState,
 				readyTiers,
 				...(Object.keys(tiersObj).length > 0 ? { tiers: tiersObj } : {}),
+				...(part.pendingReview === true ? { pendingReview: true } : {}),
 			}
 		})
 
@@ -782,6 +792,7 @@ export const summarizeCreatorVideoStatusService = async (
 			totalPartCount: video.videoPart.length,
 			readyTiers,
 			partStatuses,
+			pendingPartCount: video.pendingReview ? 0 : partStatuses.filter(part => part.pendingReview === true).length,
 		}
 	})
 }
