@@ -1,13 +1,17 @@
 /**
- * PR #119　赞踩、旧用户名、邮箱验证码和视频标签数据迁移
+ * PR #119　动态分组封面、赞踩、旧用户名、邮箱验证码和视频标签数据迁移
  *
  * develop 和 production 分别执行一次。
  * 1. 准备本版本的镜像。从源码运行时，在项目根目录依次执行 npm ci 和 npm run build。
  * 2. 暂停资料编辑与审核、评论发布与删除、评论和视频赞踩，以及普通和 2FA 邮箱验证码的发送与校验。
  *    暂停标签创建及视频读写（含首页、详情、搜索、投稿、审核和删除），避免旧实例按已移除的字段读取或屏蔽标签。
- *    等旧请求完成，备份业务库和 Elasticsearch 视频索引。
+ *    暂停动态分组的读写和封面上传，等旧请求完成，备份业务库、Elasticsearch 视频索引及受影响的封面原图。
  * 3. 通过部署密钥设置 COMMENT_VOTE_MIGRATION_URI（含认证和 TLS 选项）和 MONGODB_NAME（业务库名），
- *    在项目根目录运行 node migrations/pr-119.mjs。再使用同一环境的 ELASTICSEARCH_CLUSTER_HOST、
+ *    先运行 node migrations/pr-119.mjs --list-feed-group-covers。命令只列出 feed-groups 记录 _id 和目标图片 ID。
+ *    有旧封面时，在管理端按 _id 查看该记录的 customCover 定位原图。在同一 Cloudflare Images 账号重传，
+ *    上传时把 id 指定为清单中的目标图片 ID，本地文件名也应去掉用户 UUID。
+ *    提供本环境已有的 CF_IMAGES_ENDPOINT_URL 和可读取图片详情的 CF_IMAGES_TOKEN，再运行 node migrations/pr-119.mjs。
+ *    没有旧封面时直接运行同一迁移命令即可，无需图片凭据。再使用同一环境的 ELASTICSEARCH_CLUSTER_HOST、
  *    ELASTICSEARCH_ADMIN_USERNAME 和 ELASTICSEARCH_ADMIN_PASSWORD 运行 node migrations/pr-119.mjs --search。
  *    集群使用私有 CA 时，通过 NODE_EXTRA_CA_CERTS 提供 CA 证书路径。
  * 4. 核对输出的数据库名及各项迁移的完成状态。新版后端启动时会建立赞踩表、评论和视频原表及
@@ -21,7 +25,12 @@
  * 用原评论的 _id 找到 commentRoute，跳过已删除的评论和旧双表中视频错配的记录。新版使用
  * video-comment-reactions，以 (commentRoute, UUID) 唯一标识赞踩。已迁移到 video-comment-route-votes 的环境直接读取该表。原集合保留用于回退。首次合并后按路由算出每条评论的初始赞数和踩数，包括零。
  * 已执行过旧版脚本的环境也需重跑本命令。脚本会从评论和已删除评论中移除两个版本号和待核对标记，保留已有赞数和踩数。
- * 旧版本将私人 UUID 用作用户名时，替换成不含身份信息的随机用户名。旧版分组封面地址仍存档，新页面显示默认封面，重新上传后可恢复自定义封面。
+ * 旧版本将私人 UUID 用作用户名时，替换成不含身份信息的随机用户名。
+ * 分组封面沿用原文件名的随机串和时间戳。每次执行都会检查旧引用，所有新图片就绪后才替换，保留原地址的域名、路径和显示规格。
+ * 缺图时按清单补传。手工数据的图片名无法转换或有冲突时，按记录 _id 核对原图，上传新封面并修正该记录的 customCover 后重跑。
+ * 核对新地址能显示原图、清单为零后，备份已迁移的分组引用。在 Cloudflare 清理带用户 UUID 的旧图
+ * （含已无分组引用的旧图）及 CDN 缓存，并确认旧地址已无法访问。
+ * 若回退旧后端并恢复整库备份，先恢复已迁移的 customCover 和新图，再开放分组读取。旧后端的封面上传和写入应继续暂停。
  * 两类邮箱验证码缺少 lastVerifierAttemptDate 或值为 null 时，用该记录的 verificationCreatedDate 回填，保留已有校验次数。
  * 若无法取得数值型时间戳，按报错中的集合和记录 ID 核对并修复数据，再重跑迁移。
  * 视频及归档视频仅保留有序的 videoTagIds。脚本先核对标签主表，再逐条核对副本后原子替换。
@@ -245,6 +254,58 @@ export async function migratePrivateUsernames(db) {
 	return changed
 }
 
+/** 将分组封面的旧图片 ID 替换为已上传的新 ID，预览时只显示记录和目标图片 ID。 */
+async function migrateFeedGroupCovers(db, listOnly = false) {
+	const groups = db.collection('feed-groups')
+	const legacyPrefix = /feed-group-cover-(?<owner>[a-z0-9]{24}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})-/i
+	const legacyImage = new RegExp(`(?:^|/)(?<oldId>${legacyPrefix.source}(?<suffix>[a-z0-9]{32}-\\d+))(?=$|[/?#])`, 'i')
+	const originalByNewId = new Map()
+	const changes = []
+	for await (const { _id, customCover } of groups.find({ customCover: legacyPrefix }, { projection: { customCover: 1 } })) {
+		const path = typeof customCover === 'string' && customCover.split(/[?#]/, 1)[0].replace(/^(?:https?:)?\/\/[^/]+/i, '')
+		const image = path && legacyImage.exec(path)?.groups
+		if (!image) throw new Error(`feed-groups 记录 ${_id} 的旧封面名无法转换，请核对原图并手工更新 customCover 后重跑`)
+		const newId = `feed-group-cover-${image.suffix}`
+		const newCover = customCover.replace(image.oldId, newId)
+		if (legacyPrefix.test(newCover) || newCover.toLowerCase().includes(image.owner.toLowerCase())) {
+			throw new Error(`feed-groups 记录 ${_id} 的地址在图片名以外还含有旧身份信息，请手工更新 customCover 后重跑`)
+		}
+		const original = originalByNewId.get(newId)
+		if (original && original.oldId !== image.oldId) {
+			throw new Error(`feed-groups 记录 ${_id} 的目标图片 ID 与另一张旧图冲突，请单独重传并更新该记录后重跑`)
+		}
+		originalByNewId.set(newId, image)
+		changes.push({ _id, customCover, newCover })
+		if (listOnly) console.info('feed-groups', _id.toString(), '目标图片 ID', newId)
+	}
+	if (listOnly || !changes.length) return changes.length
+
+	// 只向部署配置中的 Cloudflare 账号查询新 ID。分组保存的 URL 不用于网络请求。
+	const imagesApi = process.env.CF_IMAGES_ENDPOINT_URL?.match(/^(https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/[a-z0-9]+\/images)\/v2\/direct_upload\/?$/i)?.[1]
+	const token = process.env.CF_IMAGES_TOKEN
+	if (!imagesApi || !token) throw new Error('有旧分组封面需要核对，请设置本环境的 CF_IMAGES_ENDPOINT_URL 和 CF_IMAGES_TOKEN')
+	for (const [imageId, { owner }] of originalByNewId) {
+		const response = await fetch(`${imagesApi}/v1/${imageId}`, { headers: { Authorization: `Bearer ${token}` }, redirect: 'error' })
+		if (!response.ok) throw new Error(`查询 Cloudflare Images 目标图片 ${imageId} 失败（HTTP ${response.status}），请核对账号、权限和上传结果后重跑`)
+		const { success, result } = await response.json()
+		if (!success || result?.id !== imageId || result.draft || !result.uploaded || result.requireSignedURLs) {
+			throw new Error(`Cloudflare Images 目标图片 ${imageId} 尚不能公开使用，请核对上传结果后重跑`)
+		}
+		const filename = result.filename?.toLowerCase() ?? ''
+		if (legacyPrefix.test(filename) || filename.includes(owner.toLowerCase())) {
+			throw new Error(`Cloudflare Images 目标图片 ${imageId} 的原始文件名仍含用户标识，请修改原图文件名后重新上传`)
+		}
+	}
+	for (const { _id, customCover, newCover } of changes) {
+		const result = await groups.updateOne({ _id, customCover }, { $set: { customCover: newCover } })
+		if (!result.matchedCount) throw new Error(`feed-groups 记录 ${_id} 在迁移期间发生变化，请暂停分组写入后重跑`)
+	}
+	if (await groups.findOne({ customCover: legacyPrefix }, { projection: { _id: 1 } })) {
+		throw new Error('feed-groups 仍有旧封面，请暂停分组写入后重跑')
+	}
+	return changes.length
+}
+
 /** 用验证码创建时间补齐旧记录的校验计数日期。 */
 async function migrateEmailVerifierAttemptDates(db) {
 	const migrations = db.collection('schema-migrations')
@@ -371,7 +432,7 @@ async function removeIndexedVideoTags() {
 	}
 }
 
-async function migrateMongoDB() {
+async function migrateMongoDB(listFeedGroupCovers = false) {
 	const uri = process.env.COMMENT_VOTE_MIGRATION_URI
 	const database = process.env.MONGODB_NAME
 	if (!uri || !database || ['admin', 'local', 'config'].includes(database)) {
@@ -381,6 +442,11 @@ async function migrateMongoDB() {
 	try {
 		await client.connect()
 		const db = client.db(database)
+		if (listFeedGroupCovers) {
+			console.info(database, '待迁移的动态分组封面引用数', await migrateFeedGroupCovers(db, true))
+			return
+		}
+		console.info(database, '本次迁移的动态分组封面引用数', await migrateFeedGroupCovers(db))
 		const commentsChanged = await migrateCommentVotes(db)
 		console.info(database, commentsChanged ? '评论赞踩记录迁移完成' : '评论赞踩记录已迁移')
 		console.info(database, '本次移除旧计数字段的评论及已删除评论数', await removeCommentVoteRecountFields(db))
@@ -397,9 +463,11 @@ async function migrateMongoDB() {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
 	if (process.argv.length === 2) {
 		await migrateMongoDB()
+	} else if (process.argv.length === 3 && process.argv[2] === '--list-feed-group-covers') {
+		await migrateMongoDB(true)
 	} else if (process.argv.length === 3 && process.argv[2] === '--search') {
 		await removeIndexedVideoTags()
 	} else {
-		throw new Error('用法：node migrations/pr-119.mjs [--search]')
+		throw new Error('用法：node migrations/pr-119.mjs [--list-feed-group-covers | --search]')
 	}
 }

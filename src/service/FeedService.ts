@@ -13,9 +13,6 @@ import { createCloudflareImageUploadSignedUrl } from '../cloudflare/index.js'
 import { VideoSchema } from '../dbPool/schema/VideoSchema.js'
 import { logging } from './loggingService.js'
 
-// 旧版封面文件名含有创建者的用户 UUID，改用默认封面，用户可重新上传。
-const legacyGroupCover = /feed-group-cover-(?:[a-z0-9]{24}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})-/i
-
 // 分组在库内使用 UUID 关联账号，返回给客户端时一次查询创建者和成员的公开 UID。
 async function publicFeedGroups(groups: InferSchemaType<typeof FeedGroupSchema.schemaInstance>[], session?: ClientSession): Promise<GetFeedGroupListResponseDto['result']> {
 	const accountUuids = [...new Set(groups.flatMap(group => [group.feedGroupCreatorUuid, ...(group.uuidList ?? [])]))]
@@ -41,7 +38,7 @@ async function publicFeedGroups(groups: InferSchemaType<typeof FeedGroupSchema.s
 			feedGroupName: group.feedGroupName,
 			feedGroupCreatorUid,
 			uidList: (group.uuidList ?? []).map(uuid => uidByUuid.get(uuid)).filter(uid => uid !== undefined),
-			customCover: legacyGroupCover.test(group.customCover ?? '') ? undefined : group.customCover,
+			customCover: group.customCover,
 			editDateTime: group.editDateTime,
 			createDateTime: group.createDateTime,
 		}
@@ -1263,6 +1260,15 @@ const checkUnfollowingUploaderRequest = (unfollowingUploaderRequest: Unfollowing
 	return (unfollowingUploaderRequest.unfollowingUid !== undefined && unfollowingUploaderRequest.unfollowingUid !== null && unfollowingUploaderRequest.unfollowingUid > 0)
 }
 
+// 本站签发的封面名只能包含随机串和时间戳，其他自定义封面地址仍可使用。
+function isValidFeedGroupCover(cover: unknown): boolean {
+	if (typeof cover !== 'string') {
+		return cover === undefined
+	}
+	const imageNames = cover.match(/feed-group-cover-[\w-]*/gi) ?? []
+	return imageNames.every(name => /^feed-group-cover-[a-z0-9]{32}-\d+$/i.test(name))
+}
+
 /**
  * 校验创建动态分组的请求载荷
  * @param createFeedGroupRequest 创建动态分组的请求载荷
@@ -1271,6 +1277,7 @@ const checkUnfollowingUploaderRequest = (unfollowingUploaderRequest: Unfollowing
 const checkCreateFeedGroupRequest = (createFeedGroupRequest: CreateFeedGroupRequestDto): boolean => {
 	return (
 		typeof createFeedGroupRequest.feedGroupName === 'string' && !!createFeedGroupRequest.feedGroupName
+		&& isValidFeedGroupCover(createFeedGroupRequest.withCustomCoverUrl)
 		&& (createFeedGroupRequest.withUidList === undefined || (Array.isArray(createFeedGroupRequest.withUidList)
 			&& createFeedGroupRequest.withUidList.every(uid => Number.isSafeInteger(uid) && uid > 0)))
 	)
@@ -1315,7 +1322,7 @@ const checkDeleteFeedGroupRequest = (deleteFeedGroupRequest: DeleteFeedGroupRequ
  * @returns 合法返回 true, 不合法返回 false
  */
 const checkCreateOrEditFeedGroupInfoRequest = (createOrEditFeedGroupInfoRequest: CreateOrEditFeedGroupInfoRequestDto): boolean => {
-	return (!!createOrEditFeedGroupInfoRequest.feedGroupUuid)
+	return !!createOrEditFeedGroupInfoRequest.feedGroupUuid && isValidFeedGroupCover(createOrEditFeedGroupInfoRequest.feedGroupCustomCoverUrl)
 }
 
 /**
