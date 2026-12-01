@@ -62,8 +62,12 @@ class FeedGroupSchemaFactory {
 		feedGroupName: { type: String, required: true },
 		/** 动态分组创建者 UUID - 非空 */
 		feedGroupCreatorUuid: { type: String, required: true },
-		/** 动态分组中的用户 - 非空 */
+		/** 动态分组创建者的公开 UID - 非空 */
+		feedGroupCreatorUid: { type: Number, required: true },
+		/** 动态分组中成员的 UUID，用于查询动态 - 非空 */
 		uuidList: { type: [String], required: true },
+		/** 动态分组中成员的公开 UID，与 uuidList 中的成员顺序一致 - 非空 */
+		uidList: { type: [Number], required: true },
 		/** 动态分组的自定义封面 */
 		customCover: { type: String },
 		/** 是否在上一次审核通过后修改了动态分组的信息 - 非空 - 当第一次创建用户信息以及发生了更新后需要设为 true，当管理员通过审核时时将其改为 false */

@@ -55,7 +55,7 @@ export type UnfollowingUploaderResponseDto = {
 /**
  * 动态分组
  */
-type FeedGroup = {
+export type FeedGroup = {
 	/** 动态分组的 UUID - 非空 */
 	feedGroupUuid: string,
 	/** 动态分组的名称 - 非空 */
@@ -182,19 +182,19 @@ export type GetFeedGroupCoverUploadSignedUrlResponseDto = {
 }
 
 /**
- * 删除动态分组的请求载荷
+ * 更新已有动态分组信息的请求载荷
  */
 export type CreateOrEditFeedGroupInfoRequestDto = {
-	/** 要删除动态分组的 UUID */
+	/** 要更新的动态分组的 UUID */
 	feedGroupUuid: string;
 	/** 动态分组的名字 */
 	feedGroupName?: string;
-	/** 创建动态分组时包含自定义动态分组封面 */
+	/** 动态分组的自定义封面 */
 	feedGroupCustomCoverUrl?: string;
 }
 
 /***
- * 创建或更新动态分组信息的请求响应
+ * 更新已有动态分组信息的请求响应
  */
 export type CreateOrEditFeedGroupInfoResponseDto = {
 	/** 执行结果 */

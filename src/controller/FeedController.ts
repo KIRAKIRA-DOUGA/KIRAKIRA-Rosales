@@ -163,11 +163,11 @@ export const getFeedGroupCoverUploadSignedUrlController = async (ctx: koaCtx, ne
 }
 
 /**
- * 创建或更新动态分组信息
+ * 更新已有动态分组的信息
  * 更新动态分组的名称或者头像 URL 都是这个接口
  * @param ctx context
  * @param next context
- * @return 创建或更新动态分组信息的请求响应
+ * @return 更新动态分组信息的请求响应
  */
 export const createOrEditFeedGroupInfoController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')

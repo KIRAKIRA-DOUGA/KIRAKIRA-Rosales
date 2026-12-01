@@ -1,48 +1,49 @@
 import { ClientSession, InferSchemaType, PipelineStage } from 'mongoose'
-import { AddNewUid2FeedGroupRequestDto, AddNewUid2FeedGroupResponseDto, AdministratorApproveFeedGroupInfoChangeRequestDto, AdministratorApproveFeedGroupInfoChangeResponseDto, AdministratorDeleteFeedGroupRequestDto, AdministratorDeleteFeedGroupResponseDto, CreateFeedGroupRequestDto, CreateFeedGroupResponseDto, CreateOrEditFeedGroupInfoRequestDto, CreateOrEditFeedGroupInfoResponseDto, DeleteFeedGroupRequestDto, DeleteFeedGroupResponseDto, FOLLOWING_TYPE, FollowingUploaderRequestDto, FollowingUploaderResponseDto, GetFeedContentRequestDto, GetFeedContentResponseDto, GetFeedGroupCoverUploadSignedUrlResponseDto, GetFeedGroupListResponseDto, GetFollowListRequestDto, GetFollowListResponseDto, GetFollowStatsRequestDto, GetFollowStatsResponseDto, RemoveUidFromFeedGroupRequestDto, RemoveUidFromFeedGroupResponseDto, UnfollowingUploaderRequestDto, UnfollowingUploaderResponseDto } from '../controller/FeedControllerDto.js'
+import { AddNewUid2FeedGroupRequestDto, AddNewUid2FeedGroupResponseDto, AdministratorApproveFeedGroupInfoChangeRequestDto, AdministratorApproveFeedGroupInfoChangeResponseDto, AdministratorDeleteFeedGroupRequestDto, AdministratorDeleteFeedGroupResponseDto, CreateFeedGroupRequestDto, CreateFeedGroupResponseDto, CreateOrEditFeedGroupInfoRequestDto, CreateOrEditFeedGroupInfoResponseDto, DeleteFeedGroupRequestDto, DeleteFeedGroupResponseDto, FOLLOWING_TYPE, type FeedGroup as PublicFeedGroup, FollowingUploaderRequestDto, FollowingUploaderResponseDto, GetFeedContentRequestDto, GetFeedContentResponseDto, GetFeedGroupCoverUploadSignedUrlResponseDto, GetFeedGroupListResponseDto, GetFollowListRequestDto, GetFollowListResponseDto, GetFollowStatsRequestDto, GetFollowStatsResponseDto, RemoveUidFromFeedGroupRequestDto, RemoveUidFromFeedGroupResponseDto, UnfollowingUploaderRequestDto, UnfollowingUploaderResponseDto } from '../controller/FeedControllerDto.js'
 import { FeedGroupSchema, FollowingSchema, UnfollowingSchema } from '../dbPool/schema/FeedSchema.js'
 import { UserAuthSchema, UserSettingsSchema } from '../dbPool/schema/UserSchema.js'
-import { checkUserExistsByUuidService, checkUserTokenByUuidService, getUserUuid } from './UserService.js'
+import { checkUserExistsByUuidService, checkUserTokenByUuidService, getUserUid, getUserUuid } from './UserService.js'
 import { QueryType, SelectType, UpdateType } from '../dbPool/DbClusterPoolTypes.js'
 import { deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { abortAndEndSession, commitAndEndSession, createAndStartSession } from '../common/MongoDBSessionTool.js'
-import { CheckUserExistsByUuidRequestDto } from '../controller/UserControllerDto.js'
 import { v4 as uuidV4 } from 'uuid'
 import { generateSecureRandomString } from '../common/RandomTool.js'
 import { createCloudflareImageUploadSignedUrl } from '../cloudflare/index.js'
 import { VideoSchema } from '../dbPool/schema/VideoSchema.js'
 import { logging } from './loggingService.js'
 
-// 分组在库内使用 UUID 关联账号，返回给客户端时一次查询创建者和成员的公开 UID。
-async function publicFeedGroups(groups: InferSchemaType<typeof FeedGroupSchema.schemaInstance>[], session?: ClientSession): Promise<GetFeedGroupListResponseDto['result']> {
-	const accountUuids = [...new Set(groups.flatMap(group => [group.feedGroupCreatorUuid, ...(group.uuidList ?? [])]))]
-	const uidByUuid = new Map<string, number>()
-	if (accountUuids.length) {
-		const { collectionName, schemaInstance } = UserAuthSchema
-		const accounts = await selectDataFromMongoDB({ UUID: { $in: accountUuids } }, { UUID: 1, uid: 1 }, schemaInstance, collectionName, { session })
-		if (!accounts.success || !accounts.result) {
-			throw new Error('获取分组创建者和成员的公开 UID 失败')
-		}
-		for (const account of accounts.result) {
-			uidByUuid.set(account.UUID, account.uid)
-		}
-	}
-	return groups.map(group => {
-		const feedGroupCreatorUid = uidByUuid.get(group.feedGroupCreatorUuid)
-		if (!Number.isSafeInteger(feedGroupCreatorUid)) {
-			throw new Error('找不到分组创建者的公开 UID')
-		}
+const publicFeedGroupFields: SelectType<PublicFeedGroup> = {
+	_id: 0,
+	feedGroupUuid: 1, // 动态分组的 UUID
+	feedGroupName: 1, // 动态分组的名称
+	feedGroupCreatorUid: 1, // 动态分组创建者的公开 UID
+	uidList: 1, // 动态分组中成员的公开 UID
+	customCover: 1, // 动态分组的自定义封面
+	editDateTime: 1, // 系统专用字段-最后编辑时间
+	createDateTime: 1, // 系统专用字段-创建时间
+}
 
-		return {
-			feedGroupUuid: group.feedGroupUuid,
-			feedGroupName: group.feedGroupName,
-			feedGroupCreatorUid,
-			uidList: (group.uuidList ?? []).map(uuid => uidByUuid.get(uuid)).filter(uid => uid !== undefined),
-			customCover: group.customCover,
-			editDateTime: group.editDateTime,
-			createDateTime: group.createDateTime,
+// 按请求顺序配对，重复 UID 只保留一次。任一账号不存在时整批操作失败。
+async function findFeedGroupMembers(uids: number[]): Promise<Map<number, string> | undefined> {
+	const members = new Map<number, string>()
+	if (uids.length === 0) {
+		return members
+	}
+
+	const { collectionName, schemaInstance } = UserAuthSchema
+	const accounts = await selectDataFromMongoDB({ uid: { $in: uids } }, { uid: 1, UUID: 1 }, schemaInstance, collectionName, { readPreference: 'primary' })
+	if (!accounts.success || !accounts.result) {
+		return
+	}
+	const uuidByUid = new Map(accounts.result.map(account => [account.uid, account.UUID]))
+	for (const uid of uids) {
+		const uuid = uuidByUid.get(uid)
+		if (!uuid) {
+			return
 		}
-	})
+		members.set(uid, uuid)
+	}
+	return members
 }
 
 /**
@@ -251,32 +252,20 @@ export const createFeedGroupService = async (createFeedGroupRequest: CreateFeedG
 			return { success: false, tooManyUidInOnce: false, message: '创建动态分组失败，非法用户' }
 		}
 
-		const { feedGroupName, withUidList: uidList, withCustomCoverUrl } = createFeedGroupRequest
-		const uuidList = []
-		if (uidList && Array.isArray(uidList) && uidList.length > 0) {
-			if (uidList.length > 50) {
-				logging('ERROR', '创建动态分组失败，一次性添加的 UID 太多了')
-				return { success: false, tooManyUidInOnce: true, message: '创建动态分组失败，一次性添加的 UID 太多了' }
-			}
+		const { feedGroupName, withUidList = [], withCustomCoverUrl } = createFeedGroupRequest
+		if (withUidList.length > 50) {
+			logging('ERROR', '创建动态分组失败，一次性添加的 UID 太多了')
+			return { success: false, tooManyUidInOnce: true, message: '创建动态分组失败，一次性添加的 UID 太多了' }
+		}
 
-			let isCorrectUuidList = true
-			for (const uid of uidList) {
-				const uuid = await getUserUuid(uid) as string
-				const checkUserExistsByUuidRequest: CheckUserExistsByUuidRequestDto = {
-					uuid,
-				}
-				const uuidExistsResult = await checkUserExistsByUuidService(checkUserExistsByUuidRequest)
-				if (!uuidExistsResult.success || !uuidExistsResult.exists) {
-					isCorrectUuidList = false
-				}
-
-				uuidList.push(uuid)
-			}
-
-			if (!isCorrectUuidList) {
-				logging('ERROR', '创建动态分组失败，UUID 列表不合法。')
-				return { success: false, tooManyUidInOnce: false, message: '创建动态分组失败，UUID 列表不合法' }
-			}
+		const feedGroupCreatorUid = await getUserUid(uuid)
+		if (!Number.isSafeInteger(feedGroupCreatorUid) || feedGroupCreatorUid <= 0) {
+			return { success: false, tooManyUidInOnce: false, message: '创建动态分组失败，无法取得创建者的 UID' }
+		}
+		const members = await findFeedGroupMembers(withUidList)
+		if (!members) {
+			logging('ERROR', '创建动态分组失败，成员 UID 列表不合法。')
+			return { success: false, tooManyUidInOnce: false, message: '创建动态分组失败，成员 UID 列表不合法' }
 		}
 
 		const now = new Date().getTime()
@@ -289,7 +278,9 @@ export const createFeedGroupService = async (createFeedGroupRequest: CreateFeedG
 			feedGroupUuid,
 			feedGroupName,
 			feedGroupCreatorUuid: uuid,
-			uuidList: [...new Set<string>(uuidList)],
+			feedGroupCreatorUid,
+			uuidList: [...members.values()],
+			uidList: [...members.keys()],
 			customCover: withCustomCoverUrl,
 			isUpdatedAfterReview: true,
 			createDateTime: now,
@@ -315,7 +306,7 @@ export const createFeedGroupService = async (createFeedGroupRequest: CreateFeedG
  * @param addNewUser2FeedGroupRequest 向一个动态分组中添加新的 UID 的请求载荷
  * @param uuid 用户的 UUID
  * @param token 用户的 token
- * @returns 成功时返回分组资料，包含创建者和成员的公开 UID。读取账号失败时回滚并返回失败。
+ * @returns 更新后的分组资料，包含创建者和成员的公开 UID。
  */
 export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: AddNewUid2FeedGroupRequestDto, uuid: string, token: string): Promise<AddNewUid2FeedGroupResponseDto> => {
 	let session: ClientSession | false = false
@@ -332,31 +323,14 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
 
 		const { feedGroupUuid, uidList } = addNewUser2FeedGroupRequest
 
-		const uuidList = []
-		if (uidList && Array.isArray(uidList) && uidList.length > 0) {
-			if (uidList.length > 50) {
-				logging('ERROR', '向一个动态分组中添加新的 UID 失败，一次性添加的 UID 太多了')
-				return { success: false, tooManyUidInOnce: true, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，一次性添加的 UID 太多了' }
-			}
-
-			let isCorrectUuidList = true
-			for (const uid of uidList) {
-				const uuid = await getUserUuid(uid) as string
-				const checkUserExistsByUuidRequest: CheckUserExistsByUuidRequestDto = {
-					uuid,
-				}
-				const uuidExistsResult = await checkUserExistsByUuidService(checkUserExistsByUuidRequest)
-				if (!uuidExistsResult.success || !uuidExistsResult.exists) {
-					isCorrectUuidList = false
-				}
-
-				uuidList.push(uuid)
-			}
-
-			if (!isCorrectUuidList) {
-				logging('ERROR', '向一个动态分组中添加新的 UID 失败，UUID 列表不合法。')
-				return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，UUID 列表不合法' }
-			}
+		if (uidList.length > 50) {
+			logging('ERROR', '向一个动态分组中添加新的 UID 失败，一次性添加的 UID 太多了')
+			return { success: false, tooManyUidInOnce: true, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，一次性添加的 UID 太多了' }
+		}
+		const members = await findFeedGroupMembers(uidList)
+		if (!members) {
+			logging('ERROR', '向一个动态分组中添加新的 UID 失败，成员 UID 列表不合法。')
+			return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，成员 UID 列表不合法' }
 		}
 
 		const { collectionName: feedGroupCollectionName, schemaInstance: feedGroupSchemaInstance } = FeedGroupSchema
@@ -364,6 +338,7 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
 
 		const getFeedGroupSelect: SelectType<FeedGroup> = {
 			feedGroupUuid: 1,
+			uidList: 1,
 			uuidList: 1,
 		}
 		const feedGroupWhere: QueryType<FeedGroup> = {
@@ -384,28 +359,32 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
 			return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，更新的动态列表不存在或者不是由当前用户创建' }
 		}
 
-		const newUuidList = [...new Set<string>(uuidList.concat(getFeedGroupData.uuidList ?? []))]
-
-		if (newUuidList.length > 10000) {
+		// 本次请求的成员排在前面，其余成员保留原顺序。
+		for (const [index, uid] of getFeedGroupData.uidList.entries()) {
+			if (!members.has(uid)) {
+				members.set(uid, getFeedGroupData.uuidList[index])
+			}
+		}
+		if (members.size > 10000) {
 			logging('ERROR', '向一个动态分组中添加新的 UID 失败，动态分组中用户太多了')
 			return { success: false, tooManyUidInOnce: false, isOverload: true, message: '向一个动态分组中添加新的 UID 失败，动态分组中用户太多了' }
 		}
 
 		const now = new Date().getTime()
 		const updateFeedGroupData: UpdateType<FeedGroup> = {
-			uuidList: newUuidList,
+			uidList: [...members.keys()],
+			uuidList: [...members.values()],
 			editDateTime: now,
 		}
 
-		const findOneAndUpdateFeedGroupDataResult = await findOneAndUpdateData4MongoDB<FeedGroup>(feedGroupWhere, updateFeedGroupData, feedGroupSchemaInstance, feedGroupCollectionName, { session })
-		const findOneAndUpdateFeedGroupData = findOneAndUpdateFeedGroupDataResult.result
+		const findOneAndUpdateFeedGroupDataResult = await findOneAndUpdateData4MongoDB<FeedGroup>(feedGroupWhere, updateFeedGroupData, feedGroupSchemaInstance, feedGroupCollectionName, { session, projection: publicFeedGroupFields }, false)
+		const feedGroupResult = findOneAndUpdateFeedGroupDataResult.result
 
-		if (!findOneAndUpdateFeedGroupDataResult.success || !findOneAndUpdateFeedGroupData) {
+		if (!findOneAndUpdateFeedGroupDataResult.success || !feedGroupResult) {
 			logging('ERROR', '向一个动态分组中添加新的 UID 失败，更新失败')
 			return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，更新失败' }
 		}
 
-		const [feedGroupResult] = await publicFeedGroups([findOneAndUpdateFeedGroupData], session)
 		const sessionToCommit = session
 		session = false // 提交函数负责在成功或失败后关闭会话。
 		await commitAndEndSession(sessionToCommit)
@@ -425,10 +404,9 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
  * @param removeUidFromFeedGroupRequest 从一个动态分组中移除 UID 的请求载荷
  * @param uuid 用户的 UUID
  * @param token 用户的 token
- * @returns 成功时返回分组资料，包含创建者和成员的公开 UID。读取账号失败时回滚并返回失败。
+ * @returns 更新后的分组资料，包含创建者和剩余成员的公开 UID。
  */
 export const removeUidFromFeedGroupService = async (removeUidFromFeedGroupRequest: RemoveUidFromFeedGroupRequestDto, uuid: string, token: string): Promise<RemoveUidFromFeedGroupResponseDto> => {
-	let session: ClientSession | false = false
 	try {
 		if (!checkRemoveUidFromFeedGroupRequest(removeUidFromFeedGroupRequest)) {
 			logging('ERROR', '从一个动态分组中移除 UID 失败，参数不合法。')
@@ -442,87 +420,36 @@ export const removeUidFromFeedGroupService = async (removeUidFromFeedGroupReques
 
 		const { feedGroupUuid, uidList } = removeUidFromFeedGroupRequest
 
-		const uuidList = []
-		if (uidList && Array.isArray(uidList) && uidList.length > 0) {
-			if (uidList.length > 50) {
-				logging('ERROR', '从一个动态分组中移除 UID 失败，一次性移除的 UID 太多了')
-				return { success: false, tooManyUidInOnce: true, message: '从一个动态分组中移除 UID 失败，一次性移除的 UID 太多了' }
-			}
-
-			let isCorrectUuidList = true
-			for (const uid of uidList) {
-				const uuid = await getUserUuid(uid) as string
-				const checkUserExistsByUuidRequest: CheckUserExistsByUuidRequestDto = {
-					uuid,
-				}
-				const uuidExistsResult = await checkUserExistsByUuidService(checkUserExistsByUuidRequest)
-				if (!uuidExistsResult.success || !uuidExistsResult.exists) {
-					isCorrectUuidList = false
-				}
-
-				uuidList.push(uuid)
-			}
-
-			if (!isCorrectUuidList) {
-				logging('ERROR', '从一个动态分组中移除 UID 失败，UUID 列表不合法。')
-				return { success: false, tooManyUidInOnce: false, message: '从一个动态分组中移除 UID 失败，UUID 列表不合法' }
-			}
+		if (uidList.length > 50) {
+			logging('ERROR', '从一个动态分组中移除 UID 失败，一次性移除的 UID 太多了')
+			return { success: false, tooManyUidInOnce: true, message: '从一个动态分组中移除 UID 失败，一次性移除的 UID 太多了' }
+		}
+		const members = await findFeedGroupMembers(uidList)
+		if (!members) {
+			logging('ERROR', '从一个动态分组中移除 UID 失败，成员 UID 列表不合法。')
+			return { success: false, tooManyUidInOnce: false, message: '从一个动态分组中移除 UID 失败，成员 UID 列表不合法' }
 		}
 
-		const { collectionName: feedGroupCollectionName, schemaInstance: feedGroupSchemaInstance } = FeedGroupSchema
-		type FeedGroup = InferSchemaType<typeof feedGroupSchemaInstance>
-
-		const getFeedGroupSelect: SelectType<FeedGroup> = {
-			feedGroupUuid: 1,
-			uuidList: 1,
-		}
+		const { collectionName, schemaInstance } = FeedGroupSchema
+		type FeedGroup = InferSchemaType<typeof schemaInstance>
 		const feedGroupWhere: QueryType<FeedGroup> = {
 			feedGroupUuid,
 			feedGroupCreatorUuid: uuid, // 确保修改的是自己创建的动态分组
 		}
-
-		session = await createAndStartSession()
-		if (!session) {
-			return { success: false, message: '移除动态分组成员失败，请稍后再试', tooManyUidInOnce: false }
+		const update = {
+			$pull: { uidList: { $in: [...members.keys()] }, uuidList: { $in: [...members.values()] } },
+			$set: { editDateTime: Date.now() },
 		}
-
-		const getFeedGroupDataResult = await selectDataFromMongoDB<FeedGroup>(feedGroupWhere, getFeedGroupSelect, feedGroupSchemaInstance, feedGroupCollectionName, { session })
-		const getFeedGroupData = getFeedGroupDataResult.result?.[0]
-
-		if (!getFeedGroupDataResult.success || !getFeedGroupData?.feedGroupUuid) {
+		const updatedGroup = await findOneAndUpdateData4MongoDB<FeedGroup>(feedGroupWhere, update, schemaInstance, collectionName, { projection: publicFeedGroupFields }, false)
+		if (!updatedGroup.success || !updatedGroup.result) {
 			logging('ERROR', '从一个动态分组中移除 UID 失败，更新的动态列表不存在或者不是由当前用户创建')
 			return { success: false, tooManyUidInOnce: false, message: '从一个动态分组中移除 UID 失败，更新的动态列表不存在或者不是由当前用户创建' }
 		}
 
-		const oldUuidList = [...new Set<string>(getFeedGroupData.uuidList ?? [])]
-		const shouldRemoveUuidList = [...new Set<string>(uuidList)]
-		const differenceUuidList = oldUuidList.filter(uuid => !shouldRemoveUuidList.includes(uuid))
-		const now = new Date().getTime()
-		const updateFeedGroupData: UpdateType<FeedGroup> = {
-			uuidList: differenceUuidList,
-			editDateTime: now,
-		}
-
-		const findOneAndUpdateFeedGroupDataResult = await findOneAndUpdateData4MongoDB<FeedGroup>(feedGroupWhere, updateFeedGroupData, feedGroupSchemaInstance, feedGroupCollectionName, { session })
-		const findOneAndUpdateFeedGroupData = findOneAndUpdateFeedGroupDataResult.result
-
-		if (!findOneAndUpdateFeedGroupDataResult.success || !findOneAndUpdateFeedGroupData) {
-			logging('ERROR', '从一个动态分组中移除 UID 失败，更新失败')
-			return { success: false, tooManyUidInOnce: false, message: '从一个动态分组中移除 UID 失败，更新失败' }
-		}
-
-		const [feedGroupResult] = await publicFeedGroups([findOneAndUpdateFeedGroupData], session)
-		const sessionToCommit = session
-		session = false // 提交函数负责在成功或失败后关闭会话。
-		await commitAndEndSession(sessionToCommit)
-		return { success: true, tooManyUidInOnce: false, message: '从一个动态分组中移除 UID 成功', feedGroupResult }
+		return { success: true, tooManyUidInOnce: false, message: '从一个动态分组中移除 UID 成功', feedGroupResult: updatedGroup.result }
 	} catch (error) {
 		logging('ERROR', '从一个动态分组中移除 UID 时出错：未知原因。', error)
 		return { success: false, tooManyUidInOnce: false, message: '从一个动态分组中移除 UID 时出错：未知原因。' }
-	} finally {
-		if (session) {
-			await abortAndEndSession(session).catch(error => logging('ERROR', '移除动态分组成员后回滚事务失败', error))
-		}
 	}
 }
 
@@ -598,16 +525,15 @@ export const getFeedGroupCoverUploadSignedUrlService = async (uuid: string, toke
 }
 
 /**
- * 创建或更新动态分组信息
+ * 更新已有动态分组的信息
  * 更新动态分组的名称或者头像 URL 都是这个接口
  *
- * @param createOrEditFeedGroupInfoRequest 创建或更新动态分组信息的请求载荷
+ * @param createOrEditFeedGroupInfoRequest 更新动态分组信息的请求载荷
  * @param uuid 用户的 UUID
  * @param token 用户的 token
- * @returns 成功时返回分组资料，包含创建者和成员的公开 UID。读取账号失败时回滚并返回失败。
+ * @returns 更新后的分组资料，包含创建者和成员的公开 UID。分组不存在或不属于当前用户时返回失败。
  */
 export const createOrEditFeedGroupInfoService = async (createOrEditFeedGroupInfoRequest: CreateOrEditFeedGroupInfoRequestDto, uuid: string, token: string): Promise<CreateOrEditFeedGroupInfoResponseDto> => {
-	let session: ClientSession | false = false
 	try {
 		if (!checkCreateOrEditFeedGroupInfoRequest(createOrEditFeedGroupInfoRequest)) {
 			logging('ERROR', '创建或更新动态分组信息失败，参数不合法')
@@ -636,29 +562,17 @@ export const createOrEditFeedGroupInfoService = async (createOrEditFeedGroupInfo
 			editDateTime: now,
 		}
 
-		session = await createAndStartSession()
-		if (!session) {
-			return { success: false, message: '创建或更新动态分组信息失败，请稍后再试' }
-		}
-		const findOneAndUpdateFeedGroupDataResult = await findOneAndUpdateData4MongoDB<FeedGroup>(updateFeedGroupWhere, updateFeedGroupData, feedGroupSchemaInstance, feedGroupCollectionName, { session })
+		const findOneAndUpdateFeedGroupDataResult = await findOneAndUpdateData4MongoDB<FeedGroup>(updateFeedGroupWhere, updateFeedGroupData, feedGroupSchemaInstance, feedGroupCollectionName, { projection: publicFeedGroupFields }, false)
 
 		if (!findOneAndUpdateFeedGroupDataResult.success || !findOneAndUpdateFeedGroupDataResult.result) {
 			logging('ERROR', '创建或更新动态分组信息失败，更新失败')
 			return { success: false, message: '创建或更新动态分组信息失败，更新失败' }
 		}
 
-		const [feedGroupResult] = await publicFeedGroups([findOneAndUpdateFeedGroupDataResult.result], session)
-		const sessionToCommit = session
-		session = false
-		await commitAndEndSession(sessionToCommit)
-		return { success: true, message: '创建或更新动态分组信息成功', feedGroupResult }
+		return { success: true, message: '创建或更新动态分组信息成功', feedGroupResult: findOneAndUpdateFeedGroupDataResult.result }
 	} catch (error) {
 		logging('ERROR', '创建或更新动态分组信息时出错：未知原因', error)
 		return { success: false, message: '创建或更新动态分组信息时出错：未知原因' }
-	} finally {
-		if (session) {
-			await abortAndEndSession(session).catch(error => logging('ERROR', '创建或更新动态分组后回滚事务失败', error))
-		}
 	}
 }
 
@@ -696,7 +610,7 @@ export const administratorApproveFeedGroupInfoChangeService = async (administrat
 			editDateTime: now,
 		}
 
-		const findOneAndUpdateFeedGroupDataResult = await findOneAndUpdateData4MongoDB<FeedGroup>(updateFeedGroupWhere, updateFeedGroupData, feedGroupSchemaInstance, feedGroupCollectionName)
+		const findOneAndUpdateFeedGroupDataResult = await findOneAndUpdateData4MongoDB<FeedGroup>(updateFeedGroupWhere, updateFeedGroupData, feedGroupSchemaInstance, feedGroupCollectionName, undefined, false)
 
 		if (!findOneAndUpdateFeedGroupDataResult.success || !findOneAndUpdateFeedGroupDataResult.result) {
 			logging('ERROR', '管理员通过动态分组信息更新审核失败，更新失败')
@@ -772,24 +686,14 @@ export const getFeedGroupListService = async (uuid: string, token: string): Prom
 			feedGroupCreatorUuid: uuid,
 		}
 
-		const getFeedGroupSelect: SelectType<FeedGroup> = {
-			feedGroupUuid: 1, // 动态分组的 UUID
-			feedGroupName: 1, // 动态分组的名称
-			feedGroupCreatorUuid: 1, // 动态分组创建者 UUID
-			uuidList: 1, // 动态分组中的用户
-			customCover: 1, // 动态分组的自定义封面
-			editDateTime: 1, // 系统专用字段-最后编辑时间
-			createDateTime: 1, // 系统专用字段-创建时间
-		}
-
-		const getFeedGroupResult = await selectDataFromMongoDB<FeedGroup>(getFeedGroupWhere, getFeedGroupSelect, feedGroupSchemaInstance, feedGroupCollectionName)
+		const getFeedGroupResult = await selectDataFromMongoDB<FeedGroup>(getFeedGroupWhere, publicFeedGroupFields, feedGroupSchemaInstance, feedGroupCollectionName)
 
 		if (!getFeedGroupResult.success || !getFeedGroupResult.result) {
 			logging('ERROR', '获取动态分组失败，查询失败')
 			return { success: false, message: '获取动态分组失败，查询失败' }
 		}
 
-		return { success: true, message: '获取动态分组成功', result: await publicFeedGroups(getFeedGroupResult.result) }
+		return { success: true, message: '获取动态分组成功', result: getFeedGroupResult.result }
 	} catch (error) {
 		logging('ERROR', '获取动态分组时出错：', error)
 		return { success: false, message: '获取动态分组时出错，未知原因' }
@@ -1322,7 +1226,9 @@ const checkDeleteFeedGroupRequest = (deleteFeedGroupRequest: DeleteFeedGroupRequ
  * @returns 合法返回 true, 不合法返回 false
  */
 const checkCreateOrEditFeedGroupInfoRequest = (createOrEditFeedGroupInfoRequest: CreateOrEditFeedGroupInfoRequestDto): boolean => {
-	return !!createOrEditFeedGroupInfoRequest.feedGroupUuid && isValidFeedGroupCover(createOrEditFeedGroupInfoRequest.feedGroupCustomCoverUrl)
+	const { feedGroupUuid, feedGroupName, feedGroupCustomCoverUrl } = createOrEditFeedGroupInfoRequest
+	return typeof feedGroupUuid === 'string' && !!feedGroupUuid
+		&& (feedGroupName === undefined || typeof feedGroupName === 'string') && isValidFeedGroupCover(feedGroupCustomCoverUrl)
 }
 
 /**
@@ -1331,7 +1237,7 @@ const checkCreateOrEditFeedGroupInfoRequest = (createOrEditFeedGroupInfoRequest:
  * @returns 合法返回 true, 不合法返回 false
  */
 const checkAdministratorApproveFeedGroupInfoChangeRequest = (administratorApproveFeedGroupInfoChangeRequest: AdministratorApproveFeedGroupInfoChangeRequestDto): boolean => {
-	return (!!administratorApproveFeedGroupInfoChangeRequest.feedGroupUuid)
+	return typeof administratorApproveFeedGroupInfoChangeRequest.feedGroupUuid === 'string' && !!administratorApproveFeedGroupInfoChangeRequest.feedGroupUuid
 }
 
 /**

@@ -1,5 +1,5 @@
 /**
- * PR #119　动态分组封面、赞踩、旧用户名、邮箱验证码和视频标签数据迁移
+ * PR #119　动态分组账号与封面、赞踩、旧用户名、邮箱验证码和视频标签数据迁移
  *
  * develop 和 production 分别执行一次。
  * 1. 准备本版本的镜像。从源码运行时，在项目根目录依次执行 npm ci 和 npm run build。
@@ -26,6 +26,9 @@
  * video-comment-reactions，以 (commentRoute, UUID) 唯一标识赞踩。已迁移到 video-comment-route-votes 的环境直接读取该表。原集合保留用于回退。首次合并后按路由算出每条评论的初始赞数和踩数，包括零。
  * 已执行过旧版脚本的环境也需重跑本命令。脚本会从评论和已删除评论中移除两个版本号和待核对标记，保留已有赞数和踩数。
  * 旧版本将私人 UUID 用作用户名时，替换成不含身份信息的随机用户名。
+ * 动态分组按 user-auths 中的账号回填 feedGroupCreatorUid 和 uidList，保留现有 UUID 和成员顺序。
+ * 已运行过旧版脚本的环境也要执行本命令。如果账号缺失或标识无效，按报错中的分组记录 _id 核对账号和成员关联后重跑。
+ * 每次执行都会重新核对两种标识，只写入有差异的分组。回退到只写 UUID 的后端后，再次升级时须暂停分组读写并重跑本命令。
  * 分组封面沿用原文件名的随机串和时间戳。每次执行都会检查旧引用，所有新图片就绪后才替换，保留原地址的域名、路径和显示规格。
  * 缺图时按清单补传。手工数据的图片名无法转换或有冲突时，按记录 _id 核对原图，上传新封面并修正该记录的 customCover 后重跑。
  * 核对新地址能显示原图、清单为零后，备份已迁移的分组引用。在 Cloudflare 清理带用户 UUID 的旧图
@@ -254,6 +257,54 @@ export async function migratePrivateUsernames(db) {
 	return changed
 }
 
+/** 按分组中已有的 UUID 补齐创建者和成员的公开 UID。 */
+async function migrateFeedGroupUids(db) {
+	const groups = db.collection('feed-groups')
+	const accounts = db.collection('user-auths')
+	const projection = { feedGroupCreatorUuid: 1, feedGroupCreatorUid: 1, uuidList: 1, uidList: 1 }
+	let changed = 0
+	for await (const group of groups.find({}, { projection })) {
+		const label = `feed-groups 记录 ${group._id}`
+		if (typeof group.feedGroupCreatorUuid !== 'string' || !group.feedGroupCreatorUuid || !Array.isArray(group.uuidList)
+			|| group.uuidList.some(uuid => typeof uuid !== 'string' || !uuid)) {
+			throw new Error(`${label} 的创建者 UUID 或成员 UUID 列表无效`)
+		}
+		const uuids = [...new Set([group.feedGroupCreatorUuid, ...group.uuidList])]
+		const uidByUuid = new Map()
+		const seenUids = new Set()
+		for await (const account of accounts.find({ UUID: { $in: uuids } }, { projection: { _id: 0, UUID: 1, uid: 1 } })) {
+			if (!Number.isSafeInteger(account.uid) || account.uid <= 0 || seenUids.has(account.uid) || uidByUuid.has(account.UUID)) {
+				throw new Error(`${label} 关联的账号标识无效或重复，请核对 user-auths`)
+			}
+			uidByUuid.set(account.UUID, account.uid)
+			seenUids.add(account.uid)
+		}
+		const feedGroupCreatorUid = uidByUuid.get(group.feedGroupCreatorUuid)
+		if (feedGroupCreatorUid === undefined) {
+			throw new Error(`${label} 找不到创建者账号`)
+		}
+		const uidList = group.uuidList.map((uuid, index) => {
+			const uid = uidByUuid.get(uuid)
+			if (uid === undefined) {
+				throw new Error(`${label} 的第 ${index + 1} 个成员找不到账号`)
+			}
+			return uid
+		})
+		if (group.feedGroupCreatorUid === feedGroupCreatorUid && isDeepStrictEqual(group.uidList, uidList)) {
+			continue
+		}
+		const result = await groups.updateOne(
+			{ _id: group._id, feedGroupCreatorUuid: group.feedGroupCreatorUuid, uuidList: group.uuidList },
+			{ $set: { feedGroupCreatorUid, uidList } },
+		)
+		if (!result.matchedCount) {
+			throw new Error(`${label} 在迁移期间发生变更，请暂停分组写入后重跑`)
+		}
+		changed += result.modifiedCount
+	}
+	return changed
+}
+
 /** 将分组封面的旧图片 ID 替换为已上传的新 ID，预览时只显示记录和目标图片 ID。 */
 async function migrateFeedGroupCovers(db, listOnly = false) {
 	const groups = db.collection('feed-groups')
@@ -447,6 +498,7 @@ async function migrateMongoDB(listFeedGroupCovers = false) {
 			return
 		}
 		console.info(database, '本次迁移的动态分组封面引用数', await migrateFeedGroupCovers(db))
+		console.info(database, '本次回填创建者和成员 UID 的动态分组数', await migrateFeedGroupUids(db))
 		const commentsChanged = await migrateCommentVotes(db)
 		console.info(database, commentsChanged ? '评论赞踩记录迁移完成' : '评论赞踩记录已迁移')
 		console.info(database, '本次移除旧计数字段的评论及已删除评论数', await removeCommentVoteRecountFields(db))

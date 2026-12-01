@@ -732,7 +732,7 @@ router.get('/feed/getFeedGroupCoverUploadSignedUrl', getFeedGroupCoverUploadSign
 // https://localhost:30000/feed/getFeedGroupCoverUploadSignedUrl
 // cookie: uuid, token
 
-router.post('/feed/createOrEditFeedGroupInfo', createOrEditFeedGroupInfoController) // 创建或更新动态分组信息
+router.post('/feed/createOrEditFeedGroupInfo', createOrEditFeedGroupInfoController) // 更新已有动态分组的信息
 // https://localhost:30000/feed/createOrEditFeedGroupInfo
 // cookie: uuid, token
 // {
