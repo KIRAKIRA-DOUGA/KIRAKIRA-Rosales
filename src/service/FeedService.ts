@@ -12,6 +12,9 @@ import { createCloudflareImageUploadSignedUrl } from '../cloudflare/index.js'
 import { VideoSchema } from '../dbPool/schema/VideoSchema.js'
 import { logging } from './loggingService.js'
 
+type MemberAccount = Pick<InferSchemaType<typeof UserAuthSchema.schemaInstance>, 'uid' | 'UUID'>
+const memberAccountFields: SelectType<MemberAccount> = { _id: 0, uid: 1, UUID: 1 }
+
 const publicFeedGroupFields: SelectType<PublicFeedGroup> = {
 	_id: 0,
 	feedGroupUuid: 1, // 动态分组的 UUID
@@ -21,29 +24,6 @@ const publicFeedGroupFields: SelectType<PublicFeedGroup> = {
 	customCover: 1, // 动态分组的自定义封面
 	editDateTime: 1, // 系统专用字段-最后编辑时间
 	createDateTime: 1, // 系统专用字段-创建时间
-}
-
-// 按请求顺序配对，重复 UID 只保留一次。任一账号不存在时整批操作失败。
-async function findFeedGroupMembers(uids: number[]): Promise<Map<number, string> | undefined> {
-	const members = new Map<number, string>()
-	if (uids.length === 0) {
-		return members
-	}
-
-	const { collectionName, schemaInstance } = UserAuthSchema
-	const accounts = await selectDataFromMongoDB({ uid: { $in: uids } }, { uid: 1, UUID: 1 }, schemaInstance, collectionName, { readPreference: 'primary' })
-	if (!accounts.success || !accounts.result) {
-		return
-	}
-	const uuidByUid = new Map(accounts.result.map(account => [account.uid, account.UUID]))
-	for (const uid of uids) {
-		const uuid = uuidByUid.get(uid)
-		if (!uuid) {
-			return
-		}
-		members.set(uid, uuid)
-	}
-	return members
 }
 
 /**
@@ -262,8 +242,17 @@ export const createFeedGroupService = async (createFeedGroupRequest: CreateFeedG
 		if (!Number.isSafeInteger(feedGroupCreatorUid) || feedGroupCreatorUid <= 0) {
 			return { success: false, tooManyUidInOnce: false, message: '创建动态分组失败，无法取得创建者的 UID' }
 		}
-		const members = await findFeedGroupMembers(withUidList)
-		if (!members) {
+		const requestedUids = [...new Set(withUidList)]
+		const accounts = requestedUids.length > 0
+			? (await selectDataFromMongoDB<MemberAccount>(
+				{ uid: { $in: requestedUids } }, memberAccountFields,
+				UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, { readPreference: 'primary' },
+			)).result
+			: []
+		const uuidByUid = new Map(accounts?.map(account => [account.uid, account.UUID]))
+		// $in 查询不保证返回顺序，按请求中的 UID 取对应的 UUID。
+		const memberUuids = requestedUids.map(uid => uuidByUid.get(uid))
+		if (!memberUuids.every(uuid => typeof uuid === 'string' && uuid.length > 0)) {
 			logging('ERROR', '创建动态分组失败，成员 UID 列表不合法。')
 			return { success: false, tooManyUidInOnce: false, message: '创建动态分组失败，成员 UID 列表不合法' }
 		}
@@ -279,8 +268,8 @@ export const createFeedGroupService = async (createFeedGroupRequest: CreateFeedG
 			feedGroupName,
 			feedGroupCreatorUuid: uuid,
 			feedGroupCreatorUid,
-			uuidList: [...members.values()],
-			uidList: [...members.keys()],
+			uuidList: memberUuids,
+			uidList: requestedUids,
 			customCover: withCustomCoverUrl,
 			isUpdatedAfterReview: true,
 			createDateTime: now,
@@ -327,8 +316,16 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
 			logging('ERROR', '向一个动态分组中添加新的 UID 失败，一次性添加的 UID 太多了')
 			return { success: false, tooManyUidInOnce: true, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，一次性添加的 UID 太多了' }
 		}
-		const members = await findFeedGroupMembers(uidList)
-		if (!members) {
+		const requestedUids = [...new Set(uidList)]
+		const accounts = requestedUids.length > 0
+			? (await selectDataFromMongoDB<MemberAccount>(
+				{ uid: { $in: requestedUids } }, memberAccountFields,
+				UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, { readPreference: 'primary' },
+			)).result
+			: []
+		const uuidByUid = new Map(accounts?.map(account => [account.uid, account.UUID]))
+		const members = new Map(requestedUids.map(uid => [uid, uuidByUid.get(uid)]))
+		if ([...members.values()].some(uuid => !uuid)) {
 			logging('ERROR', '向一个动态分组中添加新的 UID 失败，成员 UID 列表不合法。')
 			return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，成员 UID 列表不合法' }
 		}
@@ -424,8 +421,14 @@ export const removeUidFromFeedGroupService = async (removeUidFromFeedGroupReques
 			logging('ERROR', '从一个动态分组中移除 UID 失败，一次性移除的 UID 太多了')
 			return { success: false, tooManyUidInOnce: true, message: '从一个动态分组中移除 UID 失败，一次性移除的 UID 太多了' }
 		}
-		const members = await findFeedGroupMembers(uidList)
-		if (!members) {
+		const requestedUids = [...new Set(uidList)]
+		const accounts = requestedUids.length > 0
+			? (await selectDataFromMongoDB<MemberAccount>(
+				{ uid: { $in: requestedUids } }, memberAccountFields,
+				UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, { readPreference: 'primary' },
+			)).result
+			: []
+		if (accounts?.length !== requestedUids.length || accounts.some(account => !account.UUID)) {
 			logging('ERROR', '从一个动态分组中移除 UID 失败，成员 UID 列表不合法。')
 			return { success: false, tooManyUidInOnce: false, message: '从一个动态分组中移除 UID 失败，成员 UID 列表不合法' }
 		}
@@ -437,7 +440,7 @@ export const removeUidFromFeedGroupService = async (removeUidFromFeedGroupReques
 			feedGroupCreatorUuid: uuid, // 确保修改的是自己创建的动态分组
 		}
 		const update = {
-			$pull: { uidList: { $in: [...members.keys()] }, uuidList: { $in: [...members.values()] } },
+			$pull: { uidList: { $in: requestedUids }, uuidList: { $in: accounts.map(account => account.UUID) } },
 			$set: { editDateTime: Date.now() },
 		}
 		const updatedGroup = await findOneAndUpdateData4MongoDB<FeedGroup>(feedGroupWhere, update, schemaInstance, collectionName, { projection: publicFeedGroupFields }, false)
