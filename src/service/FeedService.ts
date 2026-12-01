@@ -4,7 +4,7 @@ import { FeedGroupSchema, FollowingSchema, UnfollowingSchema } from '../dbPool/s
 import { UserAuthSchema, UserSettingsSchema } from '../dbPool/schema/UserSchema.js'
 import { checkUserExistsByUuidService, checkUserTokenByUuidService, getUserUid, getUserUuid } from './UserService.js'
 import { QueryType, SelectType, UpdateType } from '../dbPool/DbClusterPoolTypes.js'
-import { deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
+import { type DbPoolOptions, deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { abortAndEndSession, commitAndEndSession, createAndStartSession } from '../common/MongoDBSessionTool.js'
 import { v4 as uuidV4 } from 'uuid'
 import { generateSecureRandomString } from '../common/RandomTool.js'
@@ -14,6 +14,7 @@ import { logging } from './loggingService.js'
 
 type MemberAccount = Pick<InferSchemaType<typeof UserAuthSchema.schemaInstance>, 'uid' | 'UUID'>
 const memberAccountFields: SelectType<MemberAccount> = { _id: 0, uid: 1, UUID: 1 }
+const primaryReadOptions: DbPoolOptions = { readPreference: 'primary' }
 
 const publicFeedGroupFields: SelectType<PublicFeedGroup> = {
 	_id: 0,
@@ -80,7 +81,8 @@ export const followingUploaderService = async (followingUploaderRequest: Followi
 			return { success: false, message: '关注用户失败，请稍后再试' }
 		}
 
-		const getFollowingData = await selectDataFromMongoDB<Following>(getFollowingDataWhere, getFollowingDataSelect, followingSchemaInstance, followingCollectionName, { session })
+		const sessionOptions: DbPoolOptions = { session }
+		const getFollowingData = await selectDataFromMongoDB<Following>(getFollowingDataWhere, getFollowingDataSelect, followingSchemaInstance, followingCollectionName, sessionOptions)
 		const getFollowingDataResult = getFollowingData.result
 		if (getFollowingDataResult.length > 0) {
 			await abortAndEndSession(session)
@@ -172,7 +174,8 @@ export const unfollowingUploaderService = async (unfollowingUploaderRequest: Unf
 			return { success: false, message: '取消关注用户失败，请稍后再试' }
 		}
 
-		const selectUnfollowingDataResult = await selectDataFromMongoDB<Following>(followingWhere, followingSelect, followingSchemaInstance, followingCollectionName, { session })
+		const sessionOptions: DbPoolOptions = { session }
+		const selectUnfollowingDataResult = await selectDataFromMongoDB<Following>(followingWhere, followingSelect, followingSchemaInstance, followingCollectionName, sessionOptions)
 		const selectUnfollowingData = selectUnfollowingDataResult.result?.[0]
 
 		if (!selectUnfollowingDataResult.success || selectUnfollowingDataResult.result.length !== 1 || !selectUnfollowingData) {
@@ -243,13 +246,16 @@ export const createFeedGroupService = async (createFeedGroupRequest: CreateFeedG
 			return { success: false, tooManyUidInOnce: false, message: '创建动态分组失败，无法取得创建者的 UID' }
 		}
 		const requestedUids = [...new Set(withUidList)]
-		const accounts = requestedUids.length > 0
-			? (await selectDataFromMongoDB<MemberAccount>(
-				{ uid: { $in: requestedUids } }, memberAccountFields,
-				UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, { readPreference: 'primary' },
-			)).result
-			: []
-		const uuidByUid = new Map(accounts?.map(account => [account.uid, account.UUID]))
+		let accounts: MemberAccount[] = []
+		if (requestedUids.length > 0) {
+			const memberAccountWhere: QueryType<MemberAccount> = { uid: { $in: requestedUids } }
+			const memberAccountResult = await selectDataFromMongoDB<MemberAccount>(
+				memberAccountWhere, memberAccountFields,
+				UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, primaryReadOptions,
+			)
+			accounts = memberAccountResult.result ?? []
+		}
+		const uuidByUid = new Map(accounts.map(account => [account.uid, account.UUID]))
 		// $in 查询不保证返回顺序，按请求中的 UID 取对应的 UUID。
 		const memberUuids = requestedUids.map(uid => uuidByUid.get(uid))
 		if (!memberUuids.every(uuid => typeof uuid === 'string' && uuid.length > 0)) {
@@ -317,13 +323,16 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
 			return { success: false, tooManyUidInOnce: true, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，一次性添加的 UID 太多了' }
 		}
 		const requestedUids = [...new Set(uidList)]
-		const accounts = requestedUids.length > 0
-			? (await selectDataFromMongoDB<MemberAccount>(
-				{ uid: { $in: requestedUids } }, memberAccountFields,
-				UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, { readPreference: 'primary' },
-			)).result
-			: []
-		const uuidByUid = new Map(accounts?.map(account => [account.uid, account.UUID]))
+		let accounts: MemberAccount[] = []
+		if (requestedUids.length > 0) {
+			const memberAccountWhere: QueryType<MemberAccount> = { uid: { $in: requestedUids } }
+			const memberAccountResult = await selectDataFromMongoDB<MemberAccount>(
+				memberAccountWhere, memberAccountFields,
+				UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, primaryReadOptions,
+			)
+			accounts = memberAccountResult.result ?? []
+		}
+		const uuidByUid = new Map(accounts.map(account => [account.uid, account.UUID]))
 		const members = new Map(requestedUids.map(uid => [uid, uuidByUid.get(uid)]))
 		if ([...members.values()].some(uuid => !uuid)) {
 			logging('ERROR', '向一个动态分组中添加新的 UID 失败，成员 UID 列表不合法。')
@@ -348,7 +357,8 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
 			return { success: false, message: '添加动态分组成员失败，请稍后再试', tooManyUidInOnce: false, isOverload: false }
 		}
 
-		const getFeedGroupDataResult = await selectDataFromMongoDB<FeedGroup>(feedGroupWhere, getFeedGroupSelect, feedGroupSchemaInstance, feedGroupCollectionName, { session })
+		const sessionOptions: DbPoolOptions = { session }
+		const getFeedGroupDataResult = await selectDataFromMongoDB<FeedGroup>(feedGroupWhere, getFeedGroupSelect, feedGroupSchemaInstance, feedGroupCollectionName, sessionOptions)
 		const getFeedGroupData = getFeedGroupDataResult.result?.[0]
 
 		if (!getFeedGroupDataResult.success || !getFeedGroupData?.feedGroupUuid) {
@@ -422,13 +432,16 @@ export const removeUidFromFeedGroupService = async (removeUidFromFeedGroupReques
 			return { success: false, tooManyUidInOnce: true, message: '从一个动态分组中移除 UID 失败，一次性移除的 UID 太多了' }
 		}
 		const requestedUids = [...new Set(uidList)]
-		const accounts = requestedUids.length > 0
-			? (await selectDataFromMongoDB<MemberAccount>(
-				{ uid: { $in: requestedUids } }, memberAccountFields,
-				UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, { readPreference: 'primary' },
-			)).result
-			: []
-		if (accounts?.length !== requestedUids.length || accounts.some(account => !account.UUID)) {
+		let accounts: MemberAccount[] = []
+		if (requestedUids.length > 0) {
+			const memberAccountWhere: QueryType<MemberAccount> = { uid: { $in: requestedUids } }
+			const memberAccountResult = await selectDataFromMongoDB<MemberAccount>(
+				memberAccountWhere, memberAccountFields,
+				UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, primaryReadOptions,
+			)
+			accounts = memberAccountResult.result ?? []
+		}
+		if (accounts.length !== requestedUids.length || accounts.some(account => !account.UUID)) {
 			logging('ERROR', '从一个动态分组中移除 UID 失败，成员 UID 列表不合法。')
 			return { success: false, tooManyUidInOnce: false, message: '从一个动态分组中移除 UID 失败，成员 UID 列表不合法' }
 		}
@@ -1320,7 +1333,7 @@ const checkFeedPrivacyPermission = async (targetUuid: string, uuid: string | und
 			userPrivaryVisibilitiesSetting: 1,
 		}
 		// 权限读取主节点，避免在修改隐私设置或取消关注后继续按旧权限放行。
-		const result = await selectDataFromMongoDB<UserSettings>(where, select, schemaInstance, collectionName, { readPreference: 'primary' })
+		const result = await selectDataFromMongoDB<UserSettings>(where, select, schemaInstance, collectionName, primaryReadOptions)
 
 		if (!result.success || !result.result) {
 			return false
@@ -1345,7 +1358,8 @@ const checkFeedPrivacyPermission = async (targetUuid: string, uuid: string | und
 		const { collectionName: followingCollectionName, schemaInstance: followingSchemaInstance } = FollowingSchema
 		type Following = InferSchemaType<typeof followingSchemaInstance>
 		const followingWhere: QueryType<Following> = { followerUuid: viewerUuid, followingUuid: targetUuid }
-		const followingResult = await selectDataFromMongoDB<Following>(followingWhere, { _id: 1 }, followingSchemaInstance, followingCollectionName, { readPreference: 'primary' })
+		const followingSelect: SelectType<Following> = { _id: 1 }
+		const followingResult = await selectDataFromMongoDB<Following>(followingWhere, followingSelect, followingSchemaInstance, followingCollectionName, primaryReadOptions)
 		return followingResult.success && followingResult.result?.length > 0
 	} catch (error) {
 		logging('ERROR', '检查隐私权限失败：', error)

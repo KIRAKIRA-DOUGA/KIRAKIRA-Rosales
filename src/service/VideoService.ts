@@ -486,6 +486,9 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 				try {
 					const votes = VideoVoteSchema
 					type Totals = { upvotes: number; downvotes: number }
+					type VideoVote = InferSchemaType<typeof votes.schemaInstance>
+					const personalVoteWhere: QueryType<VideoVote> = { videoId, UUID: selectorUuid }
+					const voteDirectionSelect: SelectType<VideoVote> = { direction: 1 }
 					const [totals, personal] = await Promise.all([
 						selectDataByAggregateFromMongoDB<Totals>(votes.schemaInstance, votes.collectionName, [
 							{ $match: { videoId } },
@@ -495,7 +498,7 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 								downvotes: { $sum: { $cond: [{ $eq: ['$direction', 'downvote'] }, 1, 0] } },
 							} },
 						]),
-						selectDataFromMongoDB({ videoId, UUID: selectorUuid }, { direction: 1 }, votes.schemaInstance, votes.collectionName),
+						selectDataFromMongoDB<VideoVote>(personalVoteWhere, voteDirectionSelect, votes.schemaInstance, votes.collectionName),
 					])
 					const direction = personal.result?.[0]?.direction
 					video.userHasUpvoted = direction === 'upvote'
@@ -633,9 +636,11 @@ export const searchVideoByKeywordService = async (searchVideoByKeywordRequest: S
 		const ids = [...new Set((hits.result ?? []).map(hit => hit.kvid))]
 		const keyword = searchVideoByKeywordRequest.keyword.trim()
 		const namePattern = new RegExp(keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')
-		const tags = await selectDataFromMongoDB(
-			{ 'tagNameList.tagName.name': { $regex: namePattern } }, { tagId: 1 },
-			VideoTagSchema.schemaInstance, VideoTagSchema.collectionName,
+		type VideoTag = InferSchemaType<typeof VideoTagSchema.schemaInstance>
+		const tagNameWhere: QueryType<VideoTag> = { 'tagNameList.tagName.name': { $regex: namePattern } }
+		const tagIdSelect: SelectType<VideoTag> = { tagId: 1 }
+		const tags = await selectDataFromMongoDB<VideoTag>(
+			tagNameWhere, tagIdSelect, VideoTagSchema.schemaInstance, VideoTagSchema.collectionName,
 		)
 		if (!tags.success || !tags.result) {
 			return { success: false, message: '读取标签搜索结果失败', ...empty }
@@ -826,7 +831,8 @@ export const deleteVideoByKvidService = async (deleteVideoRequest: DeleteVideoRe
 		const where = { videoId, pendingReview: false }
 		const options = { session }
 		type Video = InferSchemaType<typeof VideoSchema.schemaInstance>
-		const selected = await selectDataFromMongoDB<Video>(where, { _id: 0 }, VideoSchema.schemaInstance, VideoSchema.collectionName, options)
+		const archiveVideoSelect: SelectType<Video> = { _id: 0 }
+		const selected = await selectDataFromMongoDB<Video>(where, archiveVideoSelect, VideoSchema.schemaInstance, VideoSchema.collectionName, options)
 		const original = selected.result?.[0]
 		if (!selected.success || !original) {
 			return { success: false, message: '删除视频失败，未找到视频' }
@@ -931,7 +937,8 @@ export const approvePendingReviewVideoService = async (approvePendingReviewVideo
 			}
 
 			if (!esClient) { return { success: false, message: '通过待审核视频失败，搜索服务不可用，请重试' } }
-			const selected = await selectDataFromMongoDB<Video>(updatePendingReviewVideoWhere, {}, videoSchemaInstance, videoCollectionName)
+			const allVideoFields: SelectType<Video> = {}
+			const selected = await selectDataFromMongoDB<Video>(updatePendingReviewVideoWhere, allVideoFields, videoSchemaInstance, videoCollectionName)
 			const video = selected.result?.[0]
 			if (!selected.success || !video) { return { success: false, message: '通过待审核视频失败，视频不存在' } }
 

@@ -1,7 +1,7 @@
 import { InferSchemaType, PipelineStage } from 'mongoose'
 import { AdminGetUserRolesByUidRequestDto, AdminGetUserRolesByUidResponseDto, AdminUpdateUserRoleRequestDto, AdminUpdateUserRoleResponseDto, CheckUserRbacParams, CheckUserRbacResult, CreateRbacApiPathRequestDto, CreateRbacApiPathResponseDto, CreateRbacRoleRequestDto, CreateRbacRoleResponseDto, DeleteRbacApiPathRequestDto, DeleteRbacApiPathResponseDto, DeleteRbacRoleRequestDto, DeleteRbacRoleResponseDto, GetRbacApiPathRequestDto, GetRbacApiPathResponseDto, GetRbacRoleRequestDto, GetRbacRoleResponseDto, UpdateApiPathPermissionsForRoleRequestDto, UpdateApiPathPermissionsForRoleResponseDto } from '../controller/RbacControllerDto.js'
 import { checkUserTokenByUuidService } from './UserService.js'
-import { deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
+import { type DbPoolOptions, deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { UserAuthSchema } from '../dbPool/schema/UserSchema.js'
 import { RbacApiSchema, RbacRoleSchema } from '../dbPool/schema/RbacSchema.js'
 import { v4 as uuidV4 } from 'uuid'
@@ -25,16 +25,24 @@ function publicRole(role: InferSchemaType<typeof RbacRoleSchema.schemaInstance>)
 }
 
 async function accountHasPermission(account: { UUID: string; token: string } | { uid: number }, apiPath: string): Promise<boolean> {
+	type UserAuth = InferSchemaType<typeof UserAuthSchema.schemaInstance>
+	const accountRolesSelect: SelectType<UserAuth> = { roles: 1 }
 	// 账号和角色都读主节点，以便登出、撤销角色和修改权限立即生效。
-	const accountResult = await selectDataFromMongoDB(account, { roles: 1 }, UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, { readPreference: 'primary' })
+	const primaryReadOptions: DbPoolOptions = { readPreference: 'primary' }
+	const accountResult = await selectDataFromMongoDB<UserAuth>(account, accountRolesSelect, UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, primaryReadOptions)
 	const roles = accountResult.result?.[0]?.roles
 	if (!accountResult.success || !roles?.length) {
 		return false
 	}
 
-	const permissions = await selectDataFromMongoDB(
-		{ roleName: { $in: roles }, apiPathPermissions: { $in: [apiPath] } }, { roleName: 1 },
-		RbacRoleSchema.schemaInstance, RbacRoleSchema.collectionName, { readPreference: 'primary' },
+	type RbacRole = InferSchemaType<typeof RbacRoleSchema.schemaInstance>
+	const permittedRoleWhere: QueryType<RbacRole> = {
+		roleName: { $in: roles },
+		apiPathPermissions: { $in: [apiPath] },
+	}
+	const roleNameSelect: SelectType<RbacRole> = { roleName: 1 }
+	const permissions = await selectDataFromMongoDB<RbacRole>(
+		permittedRoleWhere, roleNameSelect, RbacRoleSchema.schemaInstance, RbacRoleSchema.collectionName, primaryReadOptions,
 	)
 	return permissions.success && permissions.result?.length > 0
 }
@@ -200,7 +208,8 @@ export const deleteRbacApiPathService = async (deleteRbacApiPathRequest: DeleteR
 			return { success: false, message: '删除 RBAC API 路径失败，请稍后再试', isAssigned: false }
 		}
 
-		const chackApiPathUnassignedResult = await selectDataFromMongoDB<RbacRole>(chackApiPathUnassignedWhere, chackApiPathUnassignedSelect, _rbacRoleSchemaInstance, rbacRoleCollectionName, { session })
+		const sessionOptions: DbPoolOptions = { session }
+		const chackApiPathUnassignedResult = await selectDataFromMongoDB<RbacRole>(chackApiPathUnassignedWhere, chackApiPathUnassignedSelect, _rbacRoleSchemaInstance, rbacRoleCollectionName, sessionOptions)
 
 		if (chackApiPathUnassignedResult.result?.length > 0) {
 			await abortAndEndSession(session)
@@ -579,7 +588,8 @@ export const updateApiPathPermissionsForRoleService = async (updateApiPathPermis
 			return { success: false, message: '更新角色权限失败，请稍后再试' }
 		}
 
-		const checkApiPathPermissionsCountResult = await selectDataFromMongoDB<RbacApiList>(checkApiPathPermissionsCountWhere, checkApiPathPermissionsCountSelect, rbacApiSchemaInstance, rbacApiCollectionName, { session })
+		const sessionOptions: DbPoolOptions = { session }
+		const checkApiPathPermissionsCountResult = await selectDataFromMongoDB<RbacApiList>(checkApiPathPermissionsCountWhere, checkApiPathPermissionsCountSelect, rbacApiSchemaInstance, rbacApiCollectionName, sessionOptions)
 
 		if (!checkApiPathPermissionsCountResult.success) {
 			logging('ERROR', '为角色更新 API 路径权限失败，检查 API 路径失败')
@@ -665,7 +675,8 @@ export const adminUpdateUserRoleService = async (adminUpdateUserRoleRequest: Adm
 			return { success: false, message: '更新用户角色失败，请稍后再试' }
 		}
 
-		const checkNewRoelsCountResult = await selectDataFromMongoDB<RbacRole>(checkNewRoelsCountWhere, checkNewRoelsCountSelect, _rbacRoleSchemaInstance, rbacRoleCollectionName, { session })
+		const sessionOptions: DbPoolOptions = { session }
+		const checkNewRoelsCountResult = await selectDataFromMongoDB<RbacRole>(checkNewRoelsCountWhere, checkNewRoelsCountSelect, _rbacRoleSchemaInstance, rbacRoleCollectionName, sessionOptions)
 
 		if (!checkNewRoelsCountResult.success) {
 			logging('ERROR', '管理员更新用户角色失败，检查 API 路径失败')

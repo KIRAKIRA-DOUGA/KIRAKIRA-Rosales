@@ -2,7 +2,7 @@ import { InferSchemaType, PipelineStage } from 'mongoose'
 import { createAndStartSession } from '../common/MongoDBSessionTool.js'
 import { GetUserInfoByUidRequestDto } from '../controller/UserControllerDto.js'
 import { AdminDeleteVideoCommentRequestDto, AdminDeleteVideoCommentResponseDto, CancelVideoCommentDownvoteRequestDto, CancelVideoCommentDownvoteResponseDto, CancelVideoCommentUpvoteRequestDto, CancelVideoCommentUpvoteResponseDto, DeleteSelfVideoCommentRequestDto, DeleteSelfVideoCommentResponseDto, EmitVideoCommentDownvoteRequestDto, EmitVideoCommentDownvoteResponseDto, EmitVideoCommentRequestDto, EmitVideoCommentResponseDto, EmitVideoCommentUpvoteRequestDto, EmitVideoCommentUpvoteResponseDto, GetVideoCommentByKvidRequestDto, GetVideoCommentByKvidResponseDto, VideoCommentResult } from '../controller/VideoCommentControllerDto.js'
-import { insertData2MongoDB, selectDataFromMongoDB, deleteOneDataFromMongoDB, selectDataByAggregateFromMongoDB, findOneAndUpdateData4MongoDB } from '../dbPool/DbClusterPool.js'
+import { type DbPoolOptions, insertData2MongoDB, selectDataFromMongoDB, deleteOneDataFromMongoDB, selectDataByAggregateFromMongoDB, findOneAndUpdateData4MongoDB } from '../dbPool/DbClusterPool.js'
 import { QueryType, SelectType } from '../dbPool/DbClusterPoolTypes.js'
 import { RemovedVideoCommentSchema, VideoCommentSchema, VideoCommentVoteSchema } from '../dbPool/schema/VideoCommentSchema.js'
 import { getNextSequenceValueService } from './SequenceValueService.js'
@@ -391,9 +391,12 @@ function queueCountUpdate(commentRoute: string, upvoteDelta: number, downvoteDel
  * @returns 用户的状态是否发生了变化
  */
 const mutateCommentVote = async (videoId: number, commentRoute: string, uuid: string, direction: CommentVoteDirection, active: boolean): Promise<boolean> => {
-	const selected = await selectDataFromMongoDB(
-		{ commentRoute, videoId }, { commentRoute: 1 },
-		comments.schemaInstance, comments.collectionName, { readPreference: 'primary' },
+	type VideoComment = InferSchemaType<typeof comments.schemaInstance>
+	const commentWhere: QueryType<VideoComment> = { commentRoute, videoId }
+	const commentRouteSelect: SelectType<VideoComment> = { commentRoute: 1 }
+	const primaryReadOptions: DbPoolOptions = { readPreference: 'primary' }
+	const selected = await selectDataFromMongoDB<VideoComment>(
+		commentWhere, commentRouteSelect, comments.schemaInstance, comments.collectionName, primaryReadOptions,
 	)
 	if (!selected.result?.length) {
 		throw new Error('视频评论不存在')

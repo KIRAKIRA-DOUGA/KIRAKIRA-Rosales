@@ -71,7 +71,7 @@ import {
 	GetUserBootstrapDataByHintResponseDto,
 	GetUserBootstrapDataByHintRequestDto,
 } from '../controller/UserControllerDto.js'
-import { findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataFromMongoDB, selectDataByAggregateFromMongoDB, deleteOneDataFromMongoDB } from '../dbPool/DbClusterPool.js'
+import { type DbPoolOptions, findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataFromMongoDB, selectDataByAggregateFromMongoDB, deleteOneDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { DbPoolResultsType, QueryType, SelectType, UpdateType } from '../dbPool/DbClusterPoolTypes.js'
 import {
 	UserAuthSchema,
@@ -90,6 +90,8 @@ import { FollowingSchema } from '../dbPool/schema/FeedSchema.js'
 import { checkBlockUserService, checkIsBlockedByOtherUserService } from './BlockService.js'
 import { isToday } from '../common/DateTool.js'
 import { logging } from './loggingService.js'
+
+const primaryReadOptions: DbPoolOptions = { readPreference: 'primary' }
 
 authenticator.options = { window: parseInteger(process.env.TOTP_ADDITIONAL_WINDOWS, 1) || 1 } // 设置 TOTP 宽裕窗口，默认为 1
 
@@ -131,7 +133,8 @@ export const userRegistrationService = async (userRegistrationRequest: UserRegis
 			emailLowerCase: 1,
 		}
 		try {
-			const useAuthResult = await selectDataFromMongoDB<UserAuth>(userAuthWhere, userAuthSelect, userAuthSchemaInstance, userAuthCollectionName, { session })
+			const sessionOptions: DbPoolOptions = { session }
+			const useAuthResult = await selectDataFromMongoDB<UserAuth>(userAuthWhere, userAuthSelect, userAuthSchemaInstance, userAuthCollectionName, sessionOptions)
 			if (useAuthResult.result && useAuthResult.result.length >= 1) {
 				const errorMessage = '用户注册失败：用户邮箱重复'
 				logging('ERROR', errorMessage, undefined, { email, emailLowerCase })
@@ -300,7 +303,7 @@ export const userLoginService = async (userLoginRequest: UserLoginRequestDto): P
 		}
 
 		// 2. 获取用户安全信息
-		const userAuthResult = await selectDataFromMongoDB<UserAuth>(userLoginWhere, userLoginSelect, schemaInstance, collectionName, { readPreference: 'primary' })
+		const userAuthResult = await selectDataFromMongoDB<UserAuth>(userLoginWhere, userLoginSelect, schemaInstance, collectionName, primaryReadOptions)
 		if (!userAuthResult?.result || userAuthResult.result?.length !== 1) {
 			const warningMessage = '用户登录失败：用户未注册或信息异常'
 			logging('warn', warningMessage, undefined, { email })
@@ -458,7 +461,8 @@ export const updateUserEmailService = async (updateUserEmailRequest: UpdateUserE
 		type UserAuth = InferSchemaType<typeof schemaInstance>
 		const userAuthWhere: QueryType<UserAuth> = { UUID: cookieUuid, emailLowerCase: oldEmailLowerCase, token: cookieToken } // 使用 uuid, emailLowerCase 和 token 确保用户更新的是自己的邮箱，而不是其他用户的
 		const userAuthSelect: SelectType<UserAuth> = { passwordHashHash: 1, emailLowerCase: 1, authenticatorType: 1 }
-		const userAuthResult = await selectDataFromMongoDB<UserAuth>(userAuthWhere, userAuthSelect, schemaInstance, collectionName, { session })
+		const sessionOptions: DbPoolOptions = { session }
+		const userAuthResult = await selectDataFromMongoDB<UserAuth>(userAuthWhere, userAuthSelect, schemaInstance, collectionName, sessionOptions)
 		const userAuthData = userAuthResult.result
 
 		if (!userAuthData) {
@@ -964,7 +968,8 @@ export const getUserInfoByUidService = async (getUserInfoByUidRequest: GetUserIn
 					followingType: 1,
 				}
 
-				const selectFollowingDataResult = await selectDataFromMongoDB<Following>(followingWhere, followingSelect, followingSchemaInstance, followingSchemaCollectionName, { session })
+				const sessionOptions: DbPoolOptions = { session }
+				const selectFollowingDataResult = await selectDataFromMongoDB<Following>(followingWhere, followingSelect, followingSchemaInstance, followingSchemaCollectionName, sessionOptions)
 				const followingResult = selectFollowingDataResult?.result
 				if (selectFollowingDataResult.success && followingResult.length === 1) {
 					isFollowing = true
@@ -1077,7 +1082,8 @@ export const getUserSettingsService = async (uuid: string, token: string): Promi
 		const getUserSettingsWhere: QueryType<UserSettings> = {
 			UUID: uuid,
 		}
-		const userSettingsResult = await selectDataFromMongoDB<UserSettings>(getUserSettingsWhere, {}, schemaInstance, collectionName)
+		const allUserSettingsFields: SelectType<UserSettings> = {}
+		const userSettingsResult = await selectDataFromMongoDB<UserSettings>(getUserSettingsWhere, allUserSettingsFields, schemaInstance, collectionName)
 
 		if (!userSettingsResult.success || !userSettingsResult.result || userSettingsResult.result.length !== 1) {
 			const errorMessage = '获取用户个性设置失败，查询未成功'
@@ -1212,7 +1218,8 @@ export const sendGeneral2FAEmailVerificationCodeService = async (sendGeneral2FAE
 			email: 1,
 			authenticatorType: 1,
 		}
-		const userAuthResult = await selectDataFromMongoDB<UserAuth>(getUserAuthWhere, getUserAuthSelect, userAuthSchemaInstance, userAuthCollectionName, { session })
+		const sessionOptions: DbPoolOptions = { session }
+		const userAuthResult = await selectDataFromMongoDB<UserAuth>(getUserAuthWhere, getUserAuthSelect, userAuthSchemaInstance, userAuthCollectionName, sessionOptions)
 
 		if (!userAuthResult.success || !userAuthResult.result || userAuthResult.result.length !== 1) {
 			const errorMessage = '发送通用 2FA 邮箱验证码失败，获取用户信息失败'
@@ -1249,7 +1256,7 @@ export const sendGeneral2FAEmailVerificationCodeService = async (sendGeneral2FAE
 			totalVerifierTimesToday: 1,
 			lastVerifierAttemptDate: 1,
 		}
-		const getGeneral2FAEmailVerificationCodeResult = await selectDataFromMongoDB<General2FAEmailVerificationCode>(getGeneral2FAEmailVerificationCodeHistoryWhere, getGeneral2FAEmailVerificationCodeHistorySelect, general2FAEmailVerificationCodeSchemaInstance, general2FAEmailVerificationCodeCollectionName, { session })
+		const getGeneral2FAEmailVerificationCodeResult = await selectDataFromMongoDB<General2FAEmailVerificationCode>(getGeneral2FAEmailVerificationCodeHistoryWhere, getGeneral2FAEmailVerificationCodeHistorySelect, general2FAEmailVerificationCodeSchemaInstance, general2FAEmailVerificationCodeCollectionName, sessionOptions)
 
 		const now = new Date().getTime()
 		let isVerificationCodeCreatedDateToday = false
@@ -1678,7 +1685,8 @@ export const sendGeneralEmailVerificationCodeService = async (sendGeneralEmailVe
 			totalVerifierTimesToday: 1,
 			lastVerifierAttemptDate: 1,
 		}
-		const getGeneralEmailVerificationCodeResult = await selectDataFromMongoDB<GeneralEmailVerificationCode>(getGeneralEmailVerificationCodeHistoryWhere, getGeneralEmailVerificationCodeHistorySelect, generalEmailVerificationCodeSchemaInstance, generalEmailVerificationCodeCollectionName, { session })
+		const sessionOptions: DbPoolOptions = { session }
+		const getGeneralEmailVerificationCodeResult = await selectDataFromMongoDB<GeneralEmailVerificationCode>(getGeneralEmailVerificationCodeHistoryWhere, getGeneralEmailVerificationCodeHistorySelect, generalEmailVerificationCodeSchemaInstance, generalEmailVerificationCodeCollectionName, sessionOptions)
 
 		const now = new Date().getTime()
 		let isVerificationCodeCreatedDateToday = false
@@ -2346,7 +2354,8 @@ export class General2FAVerifier {
 			type UserAuth = InferSchemaType<typeof schemaInstance>
 			const userAuthWhere: QueryType<UserAuth> = { UUID: this.#uuid, token: this.#token }
 			const userAuthSelect: SelectType<UserAuth> = { authenticatorType: 1 }
-			const userAuthResult = await selectDataFromMongoDB<UserAuth>(userAuthWhere, userAuthSelect, schemaInstance, collectionName, { session })
+			const sessionOptions: DbPoolOptions = { session }
+			const userAuthResult = await selectDataFromMongoDB<UserAuth>(userAuthWhere, userAuthSelect, schemaInstance, collectionName, sessionOptions)
 			const userAuthData = userAuthResult.result
 
 			if (!userAuthData || userAuthData.length !== 1) {
@@ -2779,7 +2788,8 @@ export const changePasswordService = async (updateUserPasswordRequest: UpdateUse
 			passwordHashHash: 1,
 		}
 
-		const userAuthResult = await selectDataFromMongoDB<UserAuth>(changePasswordWhere, changePasswordSelect, schemaInstance, collectionName, { session })
+		const sessionOptions: DbPoolOptions = { session }
+		const userAuthResult = await selectDataFromMongoDB<UserAuth>(changePasswordWhere, changePasswordSelect, schemaInstance, collectionName, sessionOptions)
 		if (!userAuthResult.success || !userAuthResult.result || !userAuthResult.result.length || userAuthResult.result.length !== 1) {
 			const errorMessage = '修改密码失败，未能获取用户认证信息'
 			logging('ERROR', errorMessage, undefined, { uuid: cookieUuid })
@@ -3503,7 +3513,7 @@ const checkUserTokenByUUID = async (UUID: string, token: string): Promise<boolea
 				uid: 1,
 			}
 			try {
-				const userInfo = await selectDataFromMongoDB<UserAuth>(userTokenWhere, userTokenSelect, schemaInstance, collectionName, { readPreference: 'primary' })
+				const userInfo = await selectDataFromMongoDB<UserAuth>(userTokenWhere, userTokenSelect, schemaInstance, collectionName, primaryReadOptions)
 				if (userInfo && userInfo.success) {
 					if (userInfo.result?.length === 1) {
 						return true
@@ -3540,7 +3550,10 @@ export const getUserUuidByBootstrapHint = async (userDataBootstrapHint: string):
 	}
 	try {
 		const { collectionName, schemaInstance } = UserAuthSchema
-		const account = await selectDataFromMongoDB({ userDataBootstrapHint }, { UUID: 1 }, schemaInstance, collectionName, { readPreference: 'primary' })
+		type UserAuth = InferSchemaType<typeof schemaInstance>
+		const accountWhere: QueryType<UserAuth> = { userDataBootstrapHint }
+		const accountUuidSelect: SelectType<UserAuth> = { UUID: 1 }
+		const account = await selectDataFromMongoDB<UserAuth>(accountWhere, accountUuidSelect, schemaInstance, collectionName, primaryReadOptions)
 		return account.success && account.result?.length === 1 ? account.result[0].UUID : undefined
 	} catch (error) {
 		logging('ERROR', '读取页面初始化标识对应的账号失败', error)
@@ -3742,7 +3755,8 @@ export const createUserTotpAuthenticatorService = async (uuid: string, token: st
 			email: 1,
 		}
 
-		const userAuthResult = await selectDataFromMongoDB<UserAuth>(createUserTotpAuthenticatorUserAuthWhere, createUserTotpAuthenticatorUserAuthSelect, userAuthSchemaInstance, userAuthCollectionName, { session })
+		const sessionOptions: DbPoolOptions = { session }
+		const userAuthResult = await selectDataFromMongoDB<UserAuth>(createUserTotpAuthenticatorUserAuthWhere, createUserTotpAuthenticatorUserAuthSelect, userAuthSchemaInstance, userAuthCollectionName, sessionOptions)
 
 		if (!userAuthResult.success || !userAuthResult?.result || userAuthResult.result?.length !== 1) {
 			if (session.inTransaction()) {
@@ -3775,7 +3789,7 @@ export const createUserTotpAuthenticatorService = async (uuid: string, token: st
 		type UserAuthenticator = InferSchemaType<typeof userTotpAuthenticatorSchemaInstance>
 		const checkUserAuthenticatorWhere: QueryType<UserAuthenticator> = { UUID: uuid, enabled: true }
 		const checkUserAuthenticatorSelect: SelectType<UserAuthenticator> = { enabled: 1, createDateTime: 1 } satisfies SelectType<UserAuthenticator>
-		const checkUserAuthenticatorResult = await selectDataFromMongoDB<UserAuthenticator>(checkUserAuthenticatorWhere, checkUserAuthenticatorSelect, userTotpAuthenticatorSchemaInstance, userTotpAuthenticatorCollectionName, { session })
+		const checkUserAuthenticatorResult = await selectDataFromMongoDB<UserAuthenticator>(checkUserAuthenticatorWhere, checkUserAuthenticatorSelect, userTotpAuthenticatorSchemaInstance, userTotpAuthenticatorCollectionName, sessionOptions)
 
 		if (!checkUserAuthenticatorResult.success || !checkUserAuthenticatorResult.result) {
 			if (session.inTransaction()) {
@@ -3943,7 +3957,8 @@ export const createUserEmailAuthenticatorService = async (uuid: string, token: s
 			emailLowerCase: 1,
 			email: 1,
 		}
-		const userAuthResult = await selectDataFromMongoDB<UserAuth>(createUserEmailAuthenticatorUserAuthWhere, createUserEmailAuthenticatorUserAuthSelect, userAuthSchemaInstance, userAuthCollectionName, { session })
+		const sessionOptions: DbPoolOptions = { session }
+		const userAuthResult = await selectDataFromMongoDB<UserAuth>(createUserEmailAuthenticatorUserAuthWhere, createUserEmailAuthenticatorUserAuthSelect, userAuthSchemaInstance, userAuthCollectionName, sessionOptions)
 		if (!userAuthResult.success || !userAuthResult?.result || userAuthResult.result?.length !== 1) {
 			const errorMessage = '创建 Email 2FA 身份验证器失败，用户不存在'
 			logging('ERROR', errorMessage, undefined, { uuid })
@@ -4036,7 +4051,8 @@ export const deleteUserEmailAuthenticatorService = async (deleteUserEmailAuthent
 			email: 1,
 			passwordHashHash: 1,
 		}
-		const userAuthResult = await selectDataFromMongoDB<UserAuth>(deleteUserEmailAuthenticatorUserAuthWhere, deleteUserEmailAuthenticatorUserAuthSelect, userAuthSchemaInstance, userAuthCollectionName, { session })
+		const sessionOptions: DbPoolOptions = { session }
+		const userAuthResult = await selectDataFromMongoDB<UserAuth>(deleteUserEmailAuthenticatorUserAuthWhere, deleteUserEmailAuthenticatorUserAuthSelect, userAuthSchemaInstance, userAuthCollectionName, sessionOptions)
 		const userAuthData = userAuthResult.result?.[0]
 
 		if (!userAuthResult.success || userAuthResult.result?.length !== 1) {
