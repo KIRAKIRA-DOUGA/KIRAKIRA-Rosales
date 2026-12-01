@@ -4,7 +4,7 @@ import { FeedGroupSchema, FollowingSchema, UnfollowingSchema } from '../dbPool/s
 import { UserAuthSchema, UserSettingsSchema } from '../dbPool/schema/UserSchema.js'
 import { checkUserExistsByUuidService, checkUserTokenByUuidService, getUserUid, getUserUuid } from './UserService.js'
 import { QueryType, SelectType, UpdateType } from '../dbPool/DbClusterPoolTypes.js'
-import { type DbPoolOptions, deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
+import { deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { abortAndEndSession, commitAndEndSession, createAndStartSession } from '../common/MongoDBSessionTool.js'
 import { v4 as uuidV4 } from 'uuid'
 import { generateSecureRandomString } from '../common/RandomTool.js'
@@ -14,7 +14,6 @@ import { logging } from './loggingService.js'
 
 type MemberAccount = Pick<InferSchemaType<typeof UserAuthSchema.schemaInstance>, 'uid' | 'UUID'>
 const memberAccountFields: SelectType<MemberAccount> = { _id: 0, uid: 1, UUID: 1 }
-const primaryReadOptions: DbPoolOptions = { readPreference: 'primary' }
 
 const publicFeedGroupFields: SelectType<PublicFeedGroup> = {
 	_id: 0,
@@ -249,7 +248,7 @@ export const createFeedGroupService = async (createFeedGroupRequest: CreateFeedG
 			const memberAccountWhere: QueryType<MemberAccount> = { uid: { $in: requestedUids } }
 			const memberAccountResult = await selectDataFromMongoDB<MemberAccount>(
 				memberAccountWhere, memberAccountFields,
-				UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, primaryReadOptions,
+				UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, { readPreference: 'primary' },
 			)
 			accounts = memberAccountResult.result ?? []
 		}
@@ -326,7 +325,7 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
 			const memberAccountWhere: QueryType<MemberAccount> = { uid: { $in: requestedUids } }
 			const memberAccountResult = await selectDataFromMongoDB<MemberAccount>(
 				memberAccountWhere, memberAccountFields,
-				UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, primaryReadOptions,
+				UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, { readPreference: 'primary' },
 			)
 			accounts = memberAccountResult.result ?? []
 		}
@@ -434,7 +433,7 @@ export const removeUidFromFeedGroupService = async (removeUidFromFeedGroupReques
 			const memberAccountWhere: QueryType<MemberAccount> = { uid: { $in: requestedUids } }
 			const memberAccountResult = await selectDataFromMongoDB<MemberAccount>(
 				memberAccountWhere, memberAccountFields,
-				UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, primaryReadOptions,
+				UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, { readPreference: 'primary' },
 			)
 			accounts = memberAccountResult.result ?? []
 		}
@@ -1330,7 +1329,7 @@ const checkFeedPrivacyPermission = async (targetUuid: string, uuid: string | und
 			userPrivaryVisibilitiesSetting: 1,
 		}
 		// 权限读取主节点，避免在修改隐私设置或取消关注后继续按旧权限放行。
-		const result = await selectDataFromMongoDB<UserSettings>(where, select, schemaInstance, collectionName, primaryReadOptions)
+		const result = await selectDataFromMongoDB<UserSettings>(where, select, schemaInstance, collectionName, { readPreference: 'primary' })
 
 		if (!result.success || !result.result) {
 			return false
@@ -1356,7 +1355,7 @@ const checkFeedPrivacyPermission = async (targetUuid: string, uuid: string | und
 		type Following = InferSchemaType<typeof followingSchemaInstance>
 		const followingWhere: QueryType<Following> = { followerUuid: viewerUuid, followingUuid: targetUuid }
 		const followingSelect: SelectType<Following> = { _id: 1 }
-		const followingResult = await selectDataFromMongoDB<Following>(followingWhere, followingSelect, followingSchemaInstance, followingCollectionName, primaryReadOptions)
+		const followingResult = await selectDataFromMongoDB<Following>(followingWhere, followingSelect, followingSchemaInstance, followingCollectionName, { readPreference: 'primary' })
 		return followingResult.success && followingResult.result?.length > 0
 	} catch (error) {
 		logging('ERROR', '检查隐私权限失败：', error)

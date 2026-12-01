@@ -2,7 +2,7 @@ import { InferSchemaType, PipelineStage } from 'mongoose'
 import { createAndStartSession } from '../common/MongoDBSessionTool.js'
 import { GetUserInfoByUidRequestDto } from '../controller/UserControllerDto.js'
 import { AdminDeleteVideoCommentRequestDto, AdminDeleteVideoCommentResponseDto, CancelVideoCommentDownvoteRequestDto, CancelVideoCommentDownvoteResponseDto, CancelVideoCommentUpvoteRequestDto, CancelVideoCommentUpvoteResponseDto, DeleteSelfVideoCommentRequestDto, DeleteSelfVideoCommentResponseDto, EmitVideoCommentDownvoteRequestDto, EmitVideoCommentDownvoteResponseDto, EmitVideoCommentRequestDto, EmitVideoCommentResponseDto, EmitVideoCommentUpvoteRequestDto, EmitVideoCommentUpvoteResponseDto, GetVideoCommentByKvidRequestDto, GetVideoCommentByKvidResponseDto, VideoCommentResult } from '../controller/VideoCommentControllerDto.js'
-import { type DbPoolOptions, insertData2MongoDB, selectDataFromMongoDB, deleteOneDataFromMongoDB, selectDataByAggregateFromMongoDB, findOneAndUpdateData4MongoDB } from '../dbPool/DbClusterPool.js'
+import { insertData2MongoDB, selectDataFromMongoDB, deleteOneDataFromMongoDB, selectDataByAggregateFromMongoDB, findOneAndUpdateData4MongoDB } from '../dbPool/DbClusterPool.js'
 import { QueryType, SelectType } from '../dbPool/DbClusterPoolTypes.js'
 import { RemovedVideoCommentSchema, VideoCommentSchema, VideoCommentVoteSchema } from '../dbPool/schema/VideoCommentSchema.js'
 import { getNextSequenceValueService } from './SequenceValueService.js'
@@ -394,9 +394,8 @@ const mutateCommentVote = async (videoId: number, commentRoute: string, uuid: st
 	type VideoComment = InferSchemaType<typeof comments.schemaInstance>
 	const commentWhere: QueryType<VideoComment> = { commentRoute, videoId }
 	const commentRouteSelect: SelectType<VideoComment> = { commentRoute: 1 }
-	const primaryReadOptions: DbPoolOptions = { readPreference: 'primary' }
 	const selected = await selectDataFromMongoDB<VideoComment>(
-		commentWhere, commentRouteSelect, comments.schemaInstance, comments.collectionName, primaryReadOptions,
+		commentWhere, commentRouteSelect, comments.schemaInstance, comments.collectionName, { readPreference: 'primary' },
 	)
 	if (!selected.result?.length) {
 		throw new Error('视频评论不存在')

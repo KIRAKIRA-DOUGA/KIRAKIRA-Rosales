@@ -71,7 +71,7 @@ import {
 	GetUserBootstrapDataByHintResponseDto,
 	GetUserBootstrapDataByHintRequestDto,
 } from '../controller/UserControllerDto.js'
-import { type DbPoolOptions, findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataFromMongoDB, selectDataByAggregateFromMongoDB, deleteOneDataFromMongoDB } from '../dbPool/DbClusterPool.js'
+import { findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataFromMongoDB, selectDataByAggregateFromMongoDB, deleteOneDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { DbPoolResultsType, QueryType, SelectType, UpdateType } from '../dbPool/DbClusterPoolTypes.js'
 import {
 	UserAuthSchema,
@@ -90,8 +90,6 @@ import { FollowingSchema } from '../dbPool/schema/FeedSchema.js'
 import { checkBlockUserService, checkIsBlockedByOtherUserService } from './BlockService.js'
 import { isToday } from '../common/DateTool.js'
 import { logging } from './loggingService.js'
-
-const primaryReadOptions: DbPoolOptions = { readPreference: 'primary' }
 
 authenticator.options = { window: parseInteger(process.env.TOTP_ADDITIONAL_WINDOWS, 1) || 1 } // 设置 TOTP 宽裕窗口，默认为 1
 
@@ -302,7 +300,7 @@ export const userLoginService = async (userLoginRequest: UserLoginRequestDto): P
 		}
 
 		// 2. 获取用户安全信息
-		const userAuthResult = await selectDataFromMongoDB<UserAuth>(userLoginWhere, userLoginSelect, schemaInstance, collectionName, primaryReadOptions)
+		const userAuthResult = await selectDataFromMongoDB<UserAuth>(userLoginWhere, userLoginSelect, schemaInstance, collectionName, { readPreference: 'primary' })
 		if (!userAuthResult?.result || userAuthResult.result?.length !== 1) {
 			const warningMessage = '用户登录失败：用户未注册或信息异常'
 			logging('warn', warningMessage, undefined, { email })
@@ -3506,7 +3504,7 @@ const checkUserTokenByUUID = async (UUID: string, token: string): Promise<boolea
 				uid: 1,
 			}
 			try {
-				const userInfo = await selectDataFromMongoDB<UserAuth>(userTokenWhere, userTokenSelect, schemaInstance, collectionName, primaryReadOptions)
+				const userInfo = await selectDataFromMongoDB<UserAuth>(userTokenWhere, userTokenSelect, schemaInstance, collectionName, { readPreference: 'primary' })
 				if (userInfo && userInfo.success) {
 					if (userInfo.result?.length === 1) {
 						return true
@@ -3546,7 +3544,7 @@ export const getUserUuidByBootstrapHint = async (userDataBootstrapHint: string):
 		type UserAuth = InferSchemaType<typeof schemaInstance>
 		const accountWhere: QueryType<UserAuth> = { userDataBootstrapHint }
 		const accountUuidSelect: SelectType<UserAuth> = { UUID: 1 }
-		const account = await selectDataFromMongoDB<UserAuth>(accountWhere, accountUuidSelect, schemaInstance, collectionName, primaryReadOptions)
+		const account = await selectDataFromMongoDB<UserAuth>(accountWhere, accountUuidSelect, schemaInstance, collectionName, { readPreference: 'primary' })
 		return account.success && account.result?.length === 1 ? account.result[0].UUID : undefined
 	} catch (error) {
 		logging('ERROR', '读取页面初始化标识对应的账号失败', error)

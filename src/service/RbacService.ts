@@ -1,7 +1,7 @@
 import { InferSchemaType, PipelineStage } from 'mongoose'
 import { AdminGetUserRolesByUidRequestDto, AdminGetUserRolesByUidResponseDto, AdminUpdateUserRoleRequestDto, AdminUpdateUserRoleResponseDto, CheckUserRbacParams, CheckUserRbacResult, CreateRbacApiPathRequestDto, CreateRbacApiPathResponseDto, CreateRbacRoleRequestDto, CreateRbacRoleResponseDto, DeleteRbacApiPathRequestDto, DeleteRbacApiPathResponseDto, DeleteRbacRoleRequestDto, DeleteRbacRoleResponseDto, GetRbacApiPathRequestDto, GetRbacApiPathResponseDto, GetRbacRoleRequestDto, GetRbacRoleResponseDto, UpdateApiPathPermissionsForRoleRequestDto, UpdateApiPathPermissionsForRoleResponseDto } from '../controller/RbacControllerDto.js'
 import { checkUserTokenByUuidService } from './UserService.js'
-import { type DbPoolOptions, deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
+import { deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { UserAuthSchema } from '../dbPool/schema/UserSchema.js'
 import { RbacApiSchema, RbacRoleSchema } from '../dbPool/schema/RbacSchema.js'
 import { v4 as uuidV4 } from 'uuid'
@@ -28,8 +28,7 @@ async function accountHasPermission(account: { UUID: string; token: string } | {
 	type UserAuth = InferSchemaType<typeof UserAuthSchema.schemaInstance>
 	const accountRolesSelect: SelectType<UserAuth> = { roles: 1 }
 	// 账号和角色都读主节点，以便登出、撤销角色和修改权限立即生效。
-	const primaryReadOptions: DbPoolOptions = { readPreference: 'primary' }
-	const accountResult = await selectDataFromMongoDB<UserAuth>(account, accountRolesSelect, UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, primaryReadOptions)
+	const accountResult = await selectDataFromMongoDB<UserAuth>(account, accountRolesSelect, UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, { readPreference: 'primary' })
 	const roles = accountResult.result?.[0]?.roles
 	if (!accountResult.success || !roles?.length) {
 		return false
@@ -42,7 +41,7 @@ async function accountHasPermission(account: { UUID: string; token: string } | {
 	}
 	const roleNameSelect: SelectType<RbacRole> = { roleName: 1 }
 	const permissions = await selectDataFromMongoDB<RbacRole>(
-		permittedRoleWhere, roleNameSelect, RbacRoleSchema.schemaInstance, RbacRoleSchema.collectionName, primaryReadOptions,
+		permittedRoleWhere, roleNameSelect, RbacRoleSchema.schemaInstance, RbacRoleSchema.collectionName, { readPreference: 'primary' },
 	)
 	return permissions.success && permissions.result?.length > 0
 }
