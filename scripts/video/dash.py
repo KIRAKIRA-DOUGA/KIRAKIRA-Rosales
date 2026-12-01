@@ -12,15 +12,22 @@ from pathlib import Path
 # 用户上传的是单个媒体对象；禁用播放列表、外部协议和外部轨道引用。
 INPUT = ["-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm,avi,flv,mpegts,mpeg,ogg"]
 
-# (短边, CRF, <=32fps 最大码率 kbps, 高帧率最大码率 kbps)。
+SEG_DURATION = 6
+# (短边, CRF, <=32fps 最大码率 kbps, 高帧率最大码率 kbps, preset, 最大帧率, 最大 QP)。
 TIER_CONFIG = {
-    "1080p": (1080, 26, 5000, 7500),
-    "720p": (720, 28, 2500, 3800),
-    "480p": (480, 30, 1200, 1800),
+    "1080p": (1080, 30, 4000, 6000, 6, 60, 48),
+    "720p": (720, 32, 2000, 3000, 6, 60, 48),
+    "480p": (480, 34, 1000, 1000, 6, 30, 50),
 }
-FALLBACK_CRF = 30
-FALLBACK_MAXRATE = (800, 1200)
+FALLBACK_CRF = 34
+FALLBACK_MAXRATE = (800, 800)
 HIGH_FPS_THRESHOLD = 32
+AUDIO_LOSSLESS_CODECS = {"flac", "alac", "wavpack", "truehd", "mlp", "ape", "tta"}
+# 声道数 -> (最低码率 kbps, 最高码率 kbps)。
+AUDIO_BITRATE_RANGE = {
+    1: (32, 80),
+    2: (48, 160),
+}
 
 # SCF Layer 挂载在 /opt。优先使用 Layer 中的 Linux 二进制。
 FFPROBE = "/opt/bin/ffprobe" if Path("/opt/bin/ffprobe").exists() else "ffprobe"
@@ -40,11 +47,63 @@ def inspect_source(source):
     return video, audio, float(info["format"]["duration"])
 
 
+def is_supported_audio_codec(codec: str) -> bool:
+    """判断 MPD 中的音频编码是否为当前支持的格式（保留 mp4a 以兼容历史清单）。"""
+    return codec.startswith("mp4a") or codec.lower() == "opus"
+
+
+def parse_audio_bitrate_bps(audio: dict) -> int | None:
+    """从流字段或容器标签中提取正整数音频源码率（bps）。"""
+    bit_rate = audio.get("bit_rate")
+    if bit_rate is not None:
+        try:
+            parsed = int(float(bit_rate))
+            if parsed > 0:
+                return parsed
+        except (TypeError, ValueError):
+            pass
+
+    tags = audio.get("tags")
+    if isinstance(tags, dict):
+        for key, value in tags.items():
+            lower_key = str(key).lower()
+            if lower_key == "bps" or lower_key.startswith("bps-"):
+                try:
+                    parsed = int(float(value))
+                    if parsed > 0:
+                        return parsed
+                except (TypeError, ValueError):
+                    continue
+    return None
+
+
+def select_audio_encoding(audio: dict) -> tuple[int, int]:
+    """根据源音频声道数、编码与码率动态选择 Opus 声道数和目标码率（kbps）。"""
+    try:
+        raw_channels = int(audio.get("channels") or 0)
+    except (TypeError, ValueError):
+        raw_channels = 0
+    channels = 1 if raw_channels == 1 else 2
+    min_kbps, max_kbps = AUDIO_BITRATE_RANGE[channels]
+    codec_name = str(audio.get("codec_name") or "").lower()
+    if codec_name in AUDIO_LOSSLESS_CODECS or codec_name.startswith("pcm_"):
+        return channels, max_kbps
+
+    source_bps = parse_audio_bitrate_bps(audio)
+    if source_bps is None:
+        return channels, max_kbps
+
+    source_kbps = round(source_bps / 1000)
+    target_kbps = min(max_kbps, max(min_kbps, source_kbps))
+    return channels, target_kbps
+
+
 def normalize_tier_manifest(xml_bytes: bytes, tier: str) -> bytes:
     """将单档 MPD 中的 $RepresentationID$ 展开并重写唯一的 Representation ID，便于多档合并。"""
     root = ET.fromstring(xml_bytes)
     for group in root.iter(NS + "AdaptationSet"):
         content_type = group.get("contentType", "")
+        group_frame_rate = group.get("frameRate")
         group_template = group.find(NS + "SegmentTemplate")
         for rep in group.findall(NS + "Representation"):
             orig_id = rep.attrib["id"]
@@ -59,8 +118,13 @@ def normalize_tier_manifest(xml_bytes: bytes, tier: str) -> bytes:
                         template.attrib[attr] = template.attrib[attr].replace("$RepresentationID$", orig_id)
             if content_type == "video" or codec.startswith("av01"):
                 rep.attrib["id"] = tier
-            elif content_type == "audio" or codec.startswith("mp4a"):
+                # 各清晰度帧率上限不同（如 480p 锁 30fps，高档可达 60fps），将 frameRate 下沉到 Representation 避免合并后被基础档覆盖。
+                if group_frame_rate and "frameRate" not in rep.attrib:
+                    rep.attrib["frameRate"] = group_frame_rate
+            elif content_type == "audio" or is_supported_audio_codec(codec):
                 rep.attrib["id"] = "audio"
+        if content_type == "video" and group_frame_rate is not None:
+            del group.attrib["frameRate"]
         if group_template is not None:
             group.remove(group_template)
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
@@ -73,11 +137,12 @@ def encode_tier(source: Path, output: Path, tier: str):
 
     video, audio, duration = inspect_source(source)
     short = min(video["width"], video["height"])
-    fps = min(Fraction(video["avg_frame_rate"]), 60) if video["avg_frame_rate"] != "0/0" else 30
-    if fps <= 0 or duration <= 0:
+    target_short, base_crf, lo_rate, hi_rate, preset, max_fps, max_qp = TIER_CONFIG[tier]
+    source_fps = Fraction(video["avg_frame_rate"]) if video["avg_frame_rate"] != "0/0" else Fraction(30)
+    if source_fps <= 0 or duration <= 0:
         raise ValueError("无效的视频帧率或时长")
+    fps = min(source_fps, max_fps)
 
-    target_short, base_crf, lo_rate, hi_rate = TIER_CONFIG[tier]
     if tier in ("720p", "1080p") and short < target_short:
         return "skipped", None, set()
 
@@ -99,23 +164,28 @@ def encode_tier(source: Path, output: Path, tier: str):
     args = [
         FFMPEG, "-nostdin", "-v", "error", *INPUT, "-i", str(source.resolve()),
         "-map", f"0:{video['index']}", "-filter:v:0", scale,
-        "-crf:v:0", str(crf), "-maxrate:v:0", f"{maxrate}k", "-bufsize:v:0", f"{maxrate * 2}k",
-        "-force_key_frames:v:0", "expr:gte(t,n_forced*4)",
-        "-c:v", "libsvtav1", "-preset", "7",
-        "-svtav1-params", "rc=0:mbr-overshoot-pct=15:tune=0:enable-qm=1:qm-min=0",
-        "-g", str(max(1, round(float(fps) * 4))),
+        "-crf:v:0", str(crf), "-maxrate:v:0", f"{maxrate}k",
+        "-force_key_frames:v:0", f"expr:gte(t,n_forced*{SEG_DURATION})",
+        "-c:v", "libsvtav1", "-preset", str(preset),
+        "-svtav1-params", f"rc=0:mbr-overshoot-pct=50:tune=0:enable-qm=1:qm-min=8:max-qp={max_qp}",
+        "-g", str(max(1, round(float(fps) * SEG_DURATION))),
     ]
 
     sets = "id=0,streams=v"
     if tier == "480p" and audio:
-        args += ["-map", f"0:{audio['index']}", "-c:a", "aac", "-b:a", "192k", "-ac", "2"]
+        audio_channels, audio_kbps = select_audio_encoding(audio)
+        args += [
+            "-map", f"0:{audio['index']}",
+            "-c:a", "libopus", "-b:a", f"{audio_kbps}k", "-vbr", "on",
+            "-ac", str(audio_channels), "-ar", "48000",
+        ]
         sets += " id=1,streams=a"
     else:
         args += ["-an"]
 
     manifest_name = f"manifest-{tier}.mpd"
     args += [
-        "-f", "dash", "-adaptation_sets", sets, "-seg_duration", "4",
+        "-f", "dash", "-adaptation_sets", sets, "-seg_duration", str(SEG_DURATION),
         "-use_template", "1", "-use_timeline", "1", "-dash_segment_type", "mp4",
         "-init_seg_name", f"init-{tier}-$RepresentationID$.m4s",
         "-media_seg_name", f"chunk-{tier}-$RepresentationID$-$Number$.m4s",
@@ -147,7 +217,7 @@ def representation_segments(root):
             codec = rep.get("codecs", group.get("codecs", ""))
             if codec.startswith("av01"):
                 video_count += 1
-            elif not codec.startswith("mp4a"):
+            elif not is_supported_audio_codec(codec):
                 raise ValueError(f"不支持的编码 {codec}")
             template = rep.find(ns + "SegmentTemplate")
             if template is None:
