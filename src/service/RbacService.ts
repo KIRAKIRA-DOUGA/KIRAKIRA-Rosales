@@ -208,8 +208,7 @@ export const deleteRbacApiPathService = async (deleteRbacApiPathRequest: DeleteR
 			return { success: false, message: '删除 RBAC API 路径失败，请稍后再试', isAssigned: false }
 		}
 
-		const sessionOptions: DbPoolOptions = { session }
-		const chackApiPathUnassignedResult = await selectDataFromMongoDB<RbacRole>(chackApiPathUnassignedWhere, chackApiPathUnassignedSelect, _rbacRoleSchemaInstance, rbacRoleCollectionName, sessionOptions)
+		const chackApiPathUnassignedResult = await selectDataFromMongoDB<RbacRole>(chackApiPathUnassignedWhere, chackApiPathUnassignedSelect, _rbacRoleSchemaInstance, rbacRoleCollectionName, { session })
 
 		if (chackApiPathUnassignedResult.result?.length > 0) {
 			await abortAndEndSession(session)
@@ -588,8 +587,7 @@ export const updateApiPathPermissionsForRoleService = async (updateApiPathPermis
 			return { success: false, message: '更新角色权限失败，请稍后再试' }
 		}
 
-		const sessionOptions: DbPoolOptions = { session }
-		const checkApiPathPermissionsCountResult = await selectDataFromMongoDB<RbacApiList>(checkApiPathPermissionsCountWhere, checkApiPathPermissionsCountSelect, rbacApiSchemaInstance, rbacApiCollectionName, sessionOptions)
+		const checkApiPathPermissionsCountResult = await selectDataFromMongoDB<RbacApiList>(checkApiPathPermissionsCountWhere, checkApiPathPermissionsCountSelect, rbacApiSchemaInstance, rbacApiCollectionName, { session })
 
 		if (!checkApiPathPermissionsCountResult.success) {
 			logging('ERROR', '为角色更新 API 路径权限失败，检查 API 路径失败')
@@ -675,8 +673,7 @@ export const adminUpdateUserRoleService = async (adminUpdateUserRoleRequest: Adm
 			return { success: false, message: '更新用户角色失败，请稍后再试' }
 		}
 
-		const sessionOptions: DbPoolOptions = { session }
-		const checkNewRoelsCountResult = await selectDataFromMongoDB<RbacRole>(checkNewRoelsCountWhere, checkNewRoelsCountSelect, _rbacRoleSchemaInstance, rbacRoleCollectionName, sessionOptions)
+		const checkNewRoelsCountResult = await selectDataFromMongoDB<RbacRole>(checkNewRoelsCountWhere, checkNewRoelsCountSelect, _rbacRoleSchemaInstance, rbacRoleCollectionName, { session })
 
 		if (!checkNewRoelsCountResult.success) {
 			logging('ERROR', '管理员更新用户角色失败，检查 API 路径失败')

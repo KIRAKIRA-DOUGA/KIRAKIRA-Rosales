@@ -4,7 +4,7 @@ import { AddRegexRequestDto, AddRegexResponseDto, BlockKeywordRequestDto, BlockK
 import { getUserUuidByBootstrapHint, checkUserExistsByUIDService, checkUserTokenByUuidService, getUserUid, getUserUuid } from './UserService.js'
 import { QueryType, SelectType } from '../dbPool/DbClusterPoolTypes.js'
 import { abortAndEndSession, commitAndEndSession, createAndStartSession } from '../common/MongoDBSessionTool.js'
-import { type DbPoolOptions, selectDataFromMongoDB, insertData2MongoDB, deleteOneDataFromMongoDB, selectDataByAggregateFromMongoDB } from '../dbPool/DbClusterPool.js'
+import { selectDataFromMongoDB, insertData2MongoDB, deleteOneDataFromMongoDB, selectDataByAggregateFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { BlockListSchema, UnblockListSchema } from '../dbPool/schema/BlockSchema.js'
 import { parseInteger } from '../common/ValidTool.js'
 import { logging } from './loggingService.js'
@@ -435,8 +435,7 @@ export const unBlockUserService = async (unblockUserByUidRequest: UnblockUserByU
 			return { success: false, message: '取消屏蔽用户失败，请稍后再试' }
 		}
 
-		const sessionOptions: DbPoolOptions = { session }
-		const selectResult = await selectDataFromMongoDB<BlockListSchemaType>(blockListWhere, blockListSelect, blockListSchemaInstance, blockListCollectionName, sessionOptions)
+		const selectResult = await selectDataFromMongoDB<BlockListSchemaType>(blockListWhere, blockListSelect, blockListSchemaInstance, blockListCollectionName, { session })
 		if (!selectResult.success) {
 			await abortAndEndSession(session)
 			logging('ERROR', '取消屏蔽用户失败，查询数据失败')
@@ -533,8 +532,7 @@ export const showUserService = async (showUserByUidRequest: ShowUserByUidRequest
 			return { success: false, message: '显示用户失败，请稍后再试' }
 		}
 
-		const sessionOptions: DbPoolOptions = { session }
-		const selectResult = await selectDataFromMongoDB<BlockListSchemaType>(blockListWhere, blockListSelect, blockListSchemaInstance, blockListCollectionName, sessionOptions)
+		const selectResult = await selectDataFromMongoDB<BlockListSchemaType>(blockListWhere, blockListSelect, blockListSchemaInstance, blockListCollectionName, { session })
 		if (!selectResult.success) {
 			await abortAndEndSession(session)
 			logging('ERROR', '显示用户失败，查询数据失败')
@@ -622,8 +620,7 @@ export const unBlockTagService = async (unblockTagRequest: UnblockTagRequestDto,
 			return { success: false, message: '取消屏蔽标签失败，请稍后再试' }
 		}
 
-		const sessionOptions: DbPoolOptions = { session }
-		const selectResult = await selectDataFromMongoDB<BlockListSchemaType>(blockListWhere, blockListSelect, blockListSchemaInstance, blockListCollectionName, sessionOptions)
+		const selectResult = await selectDataFromMongoDB<BlockListSchemaType>(blockListWhere, blockListSelect, blockListSchemaInstance, blockListCollectionName, { session })
 		if (!selectResult.success) {
 			await abortAndEndSession(session)
 			logging('ERROR', '取消屏蔽标签失败，查询数据失败')
@@ -711,8 +708,7 @@ export const unBlockKeywordService = async (unblockKeywordRequest: UnblockKeywor
 			return { success: false, message: '取消屏蔽关键词失败，请稍后再试' }
 		}
 
-		const sessionOptions: DbPoolOptions = { session }
-		const selectResult = await selectDataFromMongoDB<BlockListSchemaType>(blockListWhere, blockListSelect, blockListSchemaInstance, blockListCollectionName, sessionOptions)
+		const selectResult = await selectDataFromMongoDB<BlockListSchemaType>(blockListWhere, blockListSelect, blockListSchemaInstance, blockListCollectionName, { session })
 		if (!selectResult.success) {
 			await abortAndEndSession(session)
 			logging('ERROR', '取消屏蔽关键词失败，查询数据失败')
@@ -800,8 +796,7 @@ export const removeRegexService = async (removeRegexRequest: RemoveRegexRequestD
 			return { success: false, message: '删除正则表达式失败，请稍后再试' }
 		}
 
-		const sessionOptions: DbPoolOptions = { session }
-		const selectResult = await selectDataFromMongoDB<BlockListSchemaType>(blockListWhere, blockListSelect, blockListSchemaInstance, blockListCollectionName, sessionOptions)
+		const selectResult = await selectDataFromMongoDB<BlockListSchemaType>(blockListWhere, blockListSelect, blockListSchemaInstance, blockListCollectionName, { session })
 		if (!selectResult.success) {
 			await abortAndEndSession(session)
 			logging('ERROR', '删除正则表达式失败，查询数据失败')

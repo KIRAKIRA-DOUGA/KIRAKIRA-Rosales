@@ -81,8 +81,7 @@ export const followingUploaderService = async (followingUploaderRequest: Followi
 			return { success: false, message: '关注用户失败，请稍后再试' }
 		}
 
-		const sessionOptions: DbPoolOptions = { session }
-		const getFollowingData = await selectDataFromMongoDB<Following>(getFollowingDataWhere, getFollowingDataSelect, followingSchemaInstance, followingCollectionName, sessionOptions)
+		const getFollowingData = await selectDataFromMongoDB<Following>(getFollowingDataWhere, getFollowingDataSelect, followingSchemaInstance, followingCollectionName, { session })
 		const getFollowingDataResult = getFollowingData.result
 		if (getFollowingDataResult.length > 0) {
 			await abortAndEndSession(session)
@@ -174,8 +173,7 @@ export const unfollowingUploaderService = async (unfollowingUploaderRequest: Unf
 			return { success: false, message: '取消关注用户失败，请稍后再试' }
 		}
 
-		const sessionOptions: DbPoolOptions = { session }
-		const selectUnfollowingDataResult = await selectDataFromMongoDB<Following>(followingWhere, followingSelect, followingSchemaInstance, followingCollectionName, sessionOptions)
+		const selectUnfollowingDataResult = await selectDataFromMongoDB<Following>(followingWhere, followingSelect, followingSchemaInstance, followingCollectionName, { session })
 		const selectUnfollowingData = selectUnfollowingDataResult.result?.[0]
 
 		if (!selectUnfollowingDataResult.success || selectUnfollowingDataResult.result.length !== 1 || !selectUnfollowingData) {
@@ -357,8 +355,7 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
 			return { success: false, message: '添加动态分组成员失败，请稍后再试', tooManyUidInOnce: false, isOverload: false }
 		}
 
-		const sessionOptions: DbPoolOptions = { session }
-		const getFeedGroupDataResult = await selectDataFromMongoDB<FeedGroup>(feedGroupWhere, getFeedGroupSelect, feedGroupSchemaInstance, feedGroupCollectionName, sessionOptions)
+		const getFeedGroupDataResult = await selectDataFromMongoDB<FeedGroup>(feedGroupWhere, getFeedGroupSelect, feedGroupSchemaInstance, feedGroupCollectionName, { session })
 		const getFeedGroupData = getFeedGroupDataResult.result?.[0]
 
 		if (!getFeedGroupDataResult.success || !getFeedGroupData?.feedGroupUuid) {
