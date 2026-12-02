@@ -1,5 +1,5 @@
 import { InferSchemaType, PipelineStage } from 'mongoose'
-import { AdminGetUserRolesByUidRequestDto, AdminGetUserRolesByUidResponseDto, AdminUpdateUserRoleRequestDto, AdminUpdateUserRoleResponseDto, CheckUserRbacParams, CheckUserRbacResult, CreateRbacApiPathRequestDto, CreateRbacApiPathResponseDto, CreateRbacRoleRequestDto, CreateRbacRoleResponseDto, DeleteRbacApiPathRequestDto, DeleteRbacApiPathResponseDto, DeleteRbacRoleRequestDto, DeleteRbacRoleResponseDto, GetRbacApiPathRequestDto, GetRbacApiPathResponseDto, GetRbacRoleRequestDto, GetRbacRoleResponseDto, UpdateApiPathPermissionsForRoleRequestDto, UpdateApiPathPermissionsForRoleResponseDto } from '../controller/RbacControllerDto.js'
+import { AdminGetUserRolesByUidRequestDto, AdminGetUserRolesByUidResponseDto, AdminUpdateUserRoleRequestDto, AdminUpdateUserRoleResponseDto, CheckUserRbacParams, CheckUserRbacResult, CreateRbacApiPathRequestDto, CreateRbacApiPathResponseDto, CreateRbacRoleRequestDto, CreateRbacRoleResponseDto, DeleteRbacApiPathRequestDto, DeleteRbacApiPathResponseDto, DeleteRbacRoleRequestDto, DeleteRbacRoleResponseDto, GetRbacApiPathRequestDto, GetRbacApiPathResponseDto, GetRbacRoleRequestDto, GetRbacRoleResponseDto, RbacRoleWithEditors, UpdateApiPathPermissionsForRoleRequestDto, UpdateApiPathPermissionsForRoleResponseDto } from '../controller/RbacControllerDto.js'
 import { checkUserTokenByUuidService } from './UserService.js'
 import { deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { UserAuthSchema } from '../dbPool/schema/UserSchema.js'
@@ -10,19 +10,6 @@ import { abortAndEndSession, commitAndEndSession, createAndStartSession } from '
 import { koaCtx } from '../type/koaTypes.js'
 import { clearUndefinedItemInObject, isEmptyObject } from '../common/ObjectTool.js'
 import { logging } from './loggingService.js'
-
-function publicRole(role: InferSchemaType<typeof RbacRoleSchema.schemaInstance>): NonNullable<CreateRbacRoleResponseDto['result']> {
-	return {
-		roleUuid: role.roleUuid,
-		roleName: role.roleName,
-		roleType: role.roleType,
-		roleColor: role.roleColor,
-		roleDescription: role.roleDescription,
-		apiPathPermissions: role.apiPathPermissions,
-		createDateTime: role.createDateTime,
-		editDateTime: role.editDateTime,
-	}
-}
 
 async function accountHasPermission(account: { UUID: string; token: string } | { uid: number }, apiPath: string): Promise<boolean> {
 	type UserAuth = InferSchemaType<typeof UserAuthSchema.schemaInstance>
@@ -393,7 +380,22 @@ export const createRbacRoleService = async (createRbacRoleRequest: CreateRbacRol
 			return { success: false, message: '创建 RBAC 角色失败，数据插入失败' }
 		}
 
-		return { success: true, message: '创建 RBAC 角色成功', result: publicRole(insertResultData) }
+		return {
+			success: true,
+			message: '创建 RBAC 角色成功',
+			result: {
+				roleUuid: insertResultData.roleUuid,
+				roleName: insertResultData.roleName,
+				roleType: insertResultData.roleType,
+				roleColor: insertResultData.roleColor,
+				roleDescription: insertResultData.roleDescription,
+				apiPathPermissions: insertResultData.apiPathPermissions,
+				creatorUuid: insertResultData.creatorUuid,
+				lastEditorUuid: insertResultData.lastEditorUuid,
+				createDateTime: insertResultData.createDateTime,
+				editDateTime: insertResultData.editDateTime,
+			},
+		}
 	} catch (error) {
 		logging('ERROR', '创建 RBAC 角色时出错，未知错误：', error)
 		return { success: false, message: '创建 RBAC 角色时出错，未知错误' }
@@ -612,9 +614,22 @@ export const updateApiPathPermissionsForRoleService = async (updateApiPathPermis
 			editDateTime: now,
 		}
 
-		const updateApiPathPermissions4Role = await findOneAndUpdateData4MongoDB<RbacRole>(updateApiPathPermissions4RoleWhere, updateApiPathPermissions4RoleData, _rbacRoleSchemaInstance, rbacRoleCollectionName, { session }, false)
+		const roleFields: SelectType<RbacRoleWithEditors> = {
+			_id: 0,
+			roleUuid: 1,
+			roleName: 1,
+			roleType: 1,
+			roleColor: 1,
+			roleDescription: 1,
+			apiPathPermissions: 1,
+			creatorUuid: 1,
+			lastEditorUuid: 1,
+			createDateTime: 1,
+			editDateTime: 1,
+		}
+		const updateApiPathPermissions4Role = await findOneAndUpdateData4MongoDB<RbacRole>(updateApiPathPermissions4RoleWhere, updateApiPathPermissions4RoleData, _rbacRoleSchemaInstance, rbacRoleCollectionName, { session, projection: roleFields }, false)
 
-		if (!updateApiPathPermissions4Role.success) {
+		if (!updateApiPathPermissions4Role.success || !updateApiPathPermissions4Role.result) {
 			logging('ERROR', '为角色更新 API 路径权限失败，更新失败')
 			return { success: false, message: '为角色更新 API 路径权限失败，更新失败' }
 		}
@@ -622,7 +637,7 @@ export const updateApiPathPermissionsForRoleService = async (updateApiPathPermis
 		const completedSession = session
 		session = false
 		await commitAndEndSession(completedSession)
-		return { success: true, message: '为角色更新 API 路径权限成功', result: publicRole(updateApiPathPermissions4Role.result) }
+		return { success: true, message: '为角色更新 API 路径权限成功', result: updateApiPathPermissions4Role.result }
 	} catch (error) {
 		logging('ERROR', '为角色更新 API 路径权限时出错，未知错误：', error)
 		return { success: false, message: '为角色更新 API 路径权限时出错，未知错误' }

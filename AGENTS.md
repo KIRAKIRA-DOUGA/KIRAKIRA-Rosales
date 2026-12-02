@@ -10,7 +10,9 @@ Correctness is a prerequisite. When writing new code, modifying existing code, o
 
 - Authenticate actions on the caller's own account with the private user UUID and a verified session or token. Read the caller's identity from that session. A public UID or a user identifier in the request body cannot establish who is calling.
 - Use the public UID to look up, display, or interact with another user. Ordinary users may receive only their own user UUID, including in nested response data. Keep user UUIDs out of error messages, public URLs, and filenames. Keep UUIDs used for database joins on the server. UUIDs belonging to resources such as roles and groups are separate identifiers.
-- Only two administrative endpoints may return another user's UUID. Both require an authenticated administrator with permission for that endpoint. `/user/adminGetUserInfo` returns each listed account's `result[].UUID`. `/rbac/adminGetUserRolesByUid` returns the selected account's `result.uuid`.
+- Only the following administrative endpoints may return another user's UUID. Each requires an authenticated administrator with permission for that endpoint.
+  - `/user/adminGetUserInfo` returns each listed account's `result[].UUID`. `/rbac/adminGetUserRolesByUid` returns the selected account's `result.uuid`.
+  - `/rbac/createRbacRole` and `/rbac/updateApiPathPermissionsForRole` return the role creator's `result.creatorUuid` and its last editor's `result.lastEditorUuid` after a successful write.
 - High-risk writes targeting a user account must independently authorize the administrator and require the target's public `uid` and private `uuid` in the request body. Match both in the database write. This applies to approving, editing, or clearing a user's profile and to changing roles, including blocking and unblocking. If the operation can create a profile, verify the pair against the account first.
 
 ## Project Documentation

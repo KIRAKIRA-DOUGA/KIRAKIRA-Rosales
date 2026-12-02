@@ -149,6 +149,14 @@ type RbacRole = {
 	editDateTime: number;
 }
 
+/** 创建角色或更新角色权限后返回的角色资料 */
+export type RbacRoleWithEditors = RbacRole & {
+	/** 创建该角色的用户 UUID */
+	creatorUuid: string;
+	/** 最后修改该角色的用户 UUID */
+	lastEditorUuid: string;
+}
+
 /**
  * 创建 RBAC 角色的请求载荷
  */
@@ -172,7 +180,7 @@ export type CreateRbacRoleResponseDto = {
 	/** 附加的文本消息 */
 	message?: string;
 	/** 如果成功，返回创建的数据 */
-	result?: RbacRole;
+	result?: RbacRoleWithEditors;
 }
 
 /**
@@ -253,7 +261,7 @@ export type UpdateApiPathPermissionsForRoleResponseDto = {
 	/** 附加的文本消息 */
 	message?: string;
 	/** 如果成功，返回数据 */
-	result?: RbacRole;
+	result?: RbacRoleWithEditors;
 }
 
 /**
