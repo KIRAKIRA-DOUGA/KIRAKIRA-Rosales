@@ -32,6 +32,8 @@
  * 动态分组按 user-auths 中的账号回填 feedGroupCreatorUid 和 uidList，保留现有 UUID 和成员顺序。
  * 已运行过旧版脚本的环境也要执行本命令。如果账号缺失或标识无效，按报错中的分组记录 _id 核对账号和成员关联后重跑。
  * 每次执行都会重新核对两种标识，只写入有差异的分组。回退到只写 UUID 的后端后，再次升级时须暂停分组读写并重跑本命令。
+ * 动态分组取消审核。每次执行都会清除 feed-groups 的 isUpdatedAfterReview 字段，并从角色和接口目录移除
+ * /feed/administratorApproveFeedGroupInfoChange。若需回退并恢复旧审核功能，先从备份恢复分组审核状态及该路径的登记和授权。
  * 分组封面改用 POST /feed/updateFeedGroupCover。首次迁移继承 /feed/createOrEditFeedGroupInfo 的接口分类及管理者，
  * 给持有原编辑权限的角色追加新权限，原路径继续用于改名。已有新路径的登记和授权保留，完成后重跑不会恢复撤销的授权。
  * 旧角色已有授权但缺少路径登记时，先在控制台补登记原路径或新路径，再运行同一命令。
@@ -427,6 +429,19 @@ async function migrateFeedGroupCoverPermissions(db) {
 	return result.modifiedCount
 }
 
+/** 清除私有动态分组已废弃的审核标记、角色授权和接口登记。 */
+async function removeFeedGroupReview(db) {
+	const reviewPath = '/feed/administratorApproveFeedGroupInfoChange'
+	const groups = await db.collection('feed-groups').updateMany(
+		{ isUpdatedAfterReview: { $exists: true } }, { $unset: { isUpdatedAfterReview: '' } },
+	)
+	const roles = await db.collection('rbac-roles').updateMany(
+		{ apiPathPermissions: reviewPath }, { $pull: { apiPathPermissions: reviewPath } },
+	)
+	const paths = await db.collection('rbac-api-lists').deleteMany({ apiPath: reviewPath })
+	return { 分组数: groups.modifiedCount, 角色数: roles.modifiedCount, 接口登记数: paths.deletedCount }
+}
+
 /** 用验证码创建时间补齐旧记录的校验计数日期。 */
 async function migrateEmailVerifierAttemptDates(db) {
 	const migrations = db.collection('schema-migrations')
@@ -570,6 +585,7 @@ async function migrateMongoDB(listFeedGroupCovers = false) {
 		console.info(database, '本次迁移的动态分组封面引用数', await migrateFeedGroupCovers(db))
 		console.info(database, '本次回填创建者和成员 UID 的动态分组数', await migrateFeedGroupUids(db))
 		console.info(database, '本次追加动态分组封面权限的角色数', await migrateFeedGroupCoverPermissions(db))
+		console.info(database, '本次清理的动态分组审核数据', await removeFeedGroupReview(db))
 		const commentsChanged = await migrateCommentVotes(db)
 		console.info(database, commentsChanged ? '评论赞踩记录迁移完成' : '评论赞踩记录已迁移')
 		console.info(database, '本次移除旧计数字段的评论及已删除评论数', await removeCommentVoteRecountFields(db))

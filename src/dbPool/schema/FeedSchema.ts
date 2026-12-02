@@ -70,8 +70,6 @@ class FeedGroupSchemaFactory {
 		uidList: { type: [Number], required: true },
 		/** 通过本站上传的分组封面图片 ID，空值表示默认封面 */
 		customCover: { type: String },
-		/** 是否在上一次审核通过后修改了动态分组的信息 - 非空 - 当第一次创建用户信息以及发生了更新后需要设为 true，当管理员通过审核时时将其改为 false */
-		isUpdatedAfterReview: { type: Boolean, required: true },
 		/** 系统专用字段-最后编辑时间 - 非空 */
 		editDateTime: { type: Number, required: true },
 		/** 系统专用字段-创建时间 - 非空 */

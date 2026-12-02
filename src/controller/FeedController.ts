@@ -1,8 +1,8 @@
 import { limitPageSize, parseInteger } from '../common/ValidTool.js'
-import { addNewUid2FeedGroupService, administratorApproveFeedGroupInfoChangeService, administratorDeleteFeedGroupService, createFeedGroupService, createOrEditFeedGroupInfoService, deleteFeedGroupService, followingUploaderService, getFeedContentService, getFeedGroupCoverUploadSignedUrlService, updateFeedGroupCoverService, getFeedGroupListService, getFollowerListService, getFollowingListService, getFollowStatsService, removeUidFromFeedGroupService, unfollowingUploaderService } from '../service/FeedService.js'
+import { addNewUid2FeedGroupService, administratorDeleteFeedGroupService, createFeedGroupService, createOrEditFeedGroupInfoService, deleteFeedGroupService, followingUploaderService, getFeedContentService, getFeedGroupCoverUploadSignedUrlService, updateFeedGroupCoverService, getFeedGroupListService, getFollowerListService, getFollowingListService, getFollowStatsService, removeUidFromFeedGroupService, unfollowingUploaderService } from '../service/FeedService.js'
 import { isPassRbacCheck } from '../service/RbacService.js'
 import { koaCtx, koaNext } from '../type/koaTypes.js'
-import { AddNewUid2FeedGroupRequestDto, AdministratorApproveFeedGroupInfoChangeRequestDto, AdministratorDeleteFeedGroupRequestDto, CreateFeedGroupRequestDto, CreateOrEditFeedGroupInfoRequestDto, DeleteFeedGroupRequestDto, FollowingUploaderRequestDto, GetFeedContentRequestDto, GetFollowListRequestDto, GetFollowStatsRequestDto, RemoveUidFromFeedGroupRequestDto, UpdateFeedGroupCoverRequestDto, UnfollowingUploaderRequestDto } from './FeedControllerDto.js'
+import { AddNewUid2FeedGroupRequestDto, AdministratorDeleteFeedGroupRequestDto, CreateFeedGroupRequestDto, CreateOrEditFeedGroupInfoRequestDto, DeleteFeedGroupRequestDto, FollowingUploaderRequestDto, GetFeedContentRequestDto, GetFollowListRequestDto, GetFollowStatsRequestDto, RemoveUidFromFeedGroupRequestDto, UpdateFeedGroupCoverRequestDto, UnfollowingUploaderRequestDto } from './FeedControllerDto.js'
 
 /**
  * 用户关注一个创作者
@@ -201,31 +201,6 @@ export const createOrEditFeedGroupInfoController = async (ctx: koaCtx, next: koa
 	}
 
 	ctx.body = await createOrEditFeedGroupInfoService(createOrEditFeedGroupInfoRequest, uuid, token)
-	await next()
-}
-
-/**
- * // WARN: 仅限管理员
- * 管理员通过动态分组信息更新审核
- * @param ctx context
- * @param next context
- * @return 管理员通过动态分组信息更新审核的请求响应
- */
-export const administratorApproveFeedGroupInfoChangeController = async (ctx: koaCtx, next: koaNext) => {
-	const uuid = ctx.cookies.get('uuid')
-	const token = ctx.cookies.get('token')
-	const data = ctx.request.body as Partial<AdministratorApproveFeedGroupInfoChangeRequestDto>
-
-	// RBAC 权限验证
-	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path }, ctx)) {
-		return
-	}
-
-	const administratorApproveFeedGroupInfoChangeRequest: AdministratorApproveFeedGroupInfoChangeRequestDto = {
-		feedGroupUuid: data.feedGroupUuid ?? '',
-	}
-
-	ctx.body = await administratorApproveFeedGroupInfoChangeService(administratorApproveFeedGroupInfoChangeRequest, uuid, token)
 	await next()
 }
 

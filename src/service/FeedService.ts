@@ -1,5 +1,5 @@
 import { ClientSession, InferSchemaType, PipelineStage } from 'mongoose'
-import { AddNewUid2FeedGroupRequestDto, AddNewUid2FeedGroupResponseDto, AdministratorApproveFeedGroupInfoChangeRequestDto, AdministratorApproveFeedGroupInfoChangeResponseDto, AdministratorDeleteFeedGroupRequestDto, AdministratorDeleteFeedGroupResponseDto, CreateFeedGroupRequestDto, CreateFeedGroupResponseDto, CreateOrEditFeedGroupInfoRequestDto, CreateOrEditFeedGroupInfoResponseDto, DeleteFeedGroupRequestDto, DeleteFeedGroupResponseDto, FOLLOWING_TYPE, type FeedGroup as PublicFeedGroup, FollowingUploaderRequestDto, FollowingUploaderResponseDto, GetFeedContentRequestDto, GetFeedContentResponseDto, GetFeedGroupCoverUploadSignedUrlResponseDto, UpdateFeedGroupCoverRequestDto, UpdateFeedGroupCoverResponseDto, GetFeedGroupListResponseDto, GetFollowListRequestDto, GetFollowListResponseDto, GetFollowStatsRequestDto, GetFollowStatsResponseDto, RemoveUidFromFeedGroupRequestDto, RemoveUidFromFeedGroupResponseDto, UnfollowingUploaderRequestDto, UnfollowingUploaderResponseDto } from '../controller/FeedControllerDto.js'
+import { AddNewUid2FeedGroupRequestDto, AddNewUid2FeedGroupResponseDto, AdministratorDeleteFeedGroupRequestDto, AdministratorDeleteFeedGroupResponseDto, CreateFeedGroupRequestDto, CreateFeedGroupResponseDto, CreateOrEditFeedGroupInfoRequestDto, CreateOrEditFeedGroupInfoResponseDto, DeleteFeedGroupRequestDto, DeleteFeedGroupResponseDto, FOLLOWING_TYPE, type FeedGroup as PublicFeedGroup, FollowingUploaderRequestDto, FollowingUploaderResponseDto, GetFeedContentRequestDto, GetFeedContentResponseDto, GetFeedGroupCoverUploadSignedUrlResponseDto, UpdateFeedGroupCoverRequestDto, UpdateFeedGroupCoverResponseDto, GetFeedGroupListResponseDto, GetFollowListRequestDto, GetFollowListResponseDto, GetFollowStatsRequestDto, GetFollowStatsResponseDto, RemoveUidFromFeedGroupRequestDto, RemoveUidFromFeedGroupResponseDto, UnfollowingUploaderRequestDto, UnfollowingUploaderResponseDto } from '../controller/FeedControllerDto.js'
 import { FeedGroupSchema, FollowingSchema, UnfollowingSchema } from '../dbPool/schema/FeedSchema.js'
 import { UserAuthSchema, UserSettingsSchema } from '../dbPool/schema/UserSchema.js'
 import { checkUserExistsByUuidService, checkUserTokenByUuidService, getUserUid, getUserUuid } from './UserService.js'
@@ -274,7 +274,6 @@ export const createFeedGroupService = async (createFeedGroupRequest: CreateFeedG
 			uuidList: memberUuids,
 			uidList: requestedUids,
 			customCover: '',
-			isUpdatedAfterReview: true,
 			createDateTime: now,
 			editDateTime: now,
 		}
@@ -593,7 +592,7 @@ export const updateFeedGroupCoverService = async (request: UpdateFeedGroupCoverR
 		const { schemaInstance, collectionName } = FeedGroupSchema
 		type FeedGroup = InferSchemaType<typeof schemaInstance>
 		const where: QueryType<FeedGroup> = { feedGroupUuid, feedGroupCreatorUuid: uuid }
-		const update: UpdateType<FeedGroup> = { customCover: coverImageId, isUpdatedAfterReview: true, editDateTime: Date.now() }
+		const update: UpdateType<FeedGroup> = { customCover: coverImageId, editDateTime: Date.now() }
 		const updated = await findOneAndUpdateData4MongoDB<FeedGroup>(where, update, schemaInstance, collectionName, { projection: { _id: 1 } }, false)
 		if (!updated.success || !updated.result) {
 			return { success: false, message: '分组不存在或不属于当前用户' }
@@ -637,7 +636,6 @@ export const createOrEditFeedGroupInfoService = async (createOrEditFeedGroupInfo
 		}
 		const updateFeedGroupData: UpdateType<FeedGroup> = {
 			feedGroupName,
-			isUpdatedAfterReview: true,
 			editDateTime: now,
 		}
 
@@ -652,54 +650,6 @@ export const createOrEditFeedGroupInfoService = async (createOrEditFeedGroupInfo
 	} catch (error) {
 		logging('ERROR', '创建或更新动态分组信息时出错：未知原因', error)
 		return { success: false, message: '创建或更新动态分组信息时出错：未知原因' }
-	}
-}
-
-/**
- * // WARN: 仅限管理员
- * 管理员通过动态分组信息更新审核
- * @param administratorApproveFeedGroupInfoChangeRequest 管理员通过动态分组信息更新审核的请求载荷
- * @param administratorUuid 管理员的 UUID
- * @param administratorToken 管理员的 token
- * @returns 管理员通过动态分组信息更新审核的请求响应
- */
-export const administratorApproveFeedGroupInfoChangeService = async (administratorApproveFeedGroupInfoChangeRequest: AdministratorApproveFeedGroupInfoChangeRequestDto, administratorUuid: string, administratorToken: string): Promise<AdministratorApproveFeedGroupInfoChangeResponseDto> => {
-	try {
-		if (!checkAdministratorApproveFeedGroupInfoChangeRequest(administratorApproveFeedGroupInfoChangeRequest)) {
-			logging('ERROR', '管理员通过动态分组信息更新审核失败，参数不合法')
-			return { success: false, message: '管理员通过动态分组信息更新审核失败，参数不合法' }
-		}
-
-		if (!(await checkUserTokenByUuidService(administratorUuid, administratorToken)).success) {
-			logging('ERROR', '管理员通过动态分组信息更新审核失败，非法用户')
-			return { success: false, message: '管理员通过动态分组信息更新审核失败，非法用户' }
-		}
-
-		const { feedGroupUuid } = administratorApproveFeedGroupInfoChangeRequest
-		const { collectionName: feedGroupCollectionName, schemaInstance: feedGroupSchemaInstance } = FeedGroupSchema
-		type FeedGroup = InferSchemaType<typeof feedGroupSchemaInstance>
-
-		const now = new Date().getTime()
-
-		const updateFeedGroupWhere: QueryType<FeedGroup> = {
-			feedGroupUuid,
-		}
-		const updateFeedGroupData: UpdateType<FeedGroup> = {
-			isUpdatedAfterReview: false,
-			editDateTime: now,
-		}
-
-		const findOneAndUpdateFeedGroupDataResult = await findOneAndUpdateData4MongoDB<FeedGroup>(updateFeedGroupWhere, updateFeedGroupData, feedGroupSchemaInstance, feedGroupCollectionName, undefined, false)
-
-		if (!findOneAndUpdateFeedGroupDataResult.success || !findOneAndUpdateFeedGroupDataResult.result) {
-			logging('ERROR', '管理员通过动态分组信息更新审核失败，更新失败')
-			return { success: false, message: '管理员通过动态分组信息更新审核失败，更新失败' }
-		}
-
-		return { success: false, message: '管理员通过动态分组信息更新审核成功' }
-	} catch (error) {
-		logging('ERROR', '管理员通过动态分组信息更新审核时出错：', error)
-		return { success: false, message: '管理员通过动态分组信息更新审核时出错，未知原因' }
 	}
 }
 
@@ -733,12 +683,12 @@ export const administratorDeleteFeedGroupService = async (administratorDeleteFee
 
 		const administratorDeleteFeedGroupResult = await deleteOneDataFromMongoDB<FeedGroup>(deleteFeedGroupWhere, feedGroupSchemaInstance, feedGroupCollectionName)
 
-		if (!administratorDeleteFeedGroupResult.success) {
-			logging('ERROR', '管理员删除动态分组失败，更新失败')
-			return { success: false, message: '管理员删除动态分组失败，更新失败' }
+		if (!administratorDeleteFeedGroupResult.success || administratorDeleteFeedGroupResult.result?.deletedCount !== 1) {
+			logging('ERROR', '管理员删除动态分组失败，未删除分组')
+			return { success: false, message: '管理员删除动态分组失败，未删除分组' }
 		}
 
-		return { success: false, message: '管理员通过动态分组信息更新审核成功' }
+		return { success: true, message: '管理员删除动态分组成功' }
 	} catch (error) {
 		logging('ERROR', '管理员删除动态分组时出错：', error)
 		return { success: false, message: '管理员删除动态分组时出错，未知原因' }
@@ -1301,17 +1251,8 @@ const checkCreateOrEditFeedGroupInfoRequest = (createOrEditFeedGroupInfoRequest:
 }
 
 /**
- * 校验管理员通过动态分组信息更新审核的请求载荷
- * @param administratorApproveFeedGroupInfoChangeRequest 管理员通过动态分组信息更新审核的请求载荷
- * @returns 合法返回 true, 不合法返回 false
- */
-const checkAdministratorApproveFeedGroupInfoChangeRequest = (administratorApproveFeedGroupInfoChangeRequest: AdministratorApproveFeedGroupInfoChangeRequestDto): boolean => {
-	return typeof administratorApproveFeedGroupInfoChangeRequest.feedGroupUuid === 'string' && !!administratorApproveFeedGroupInfoChangeRequest.feedGroupUuid
-}
-
-/**
- * 校验管理员通过动态分组信息更新审核的请求载荷
- * @param administratorDeleteFeedGroupRequest 管理员通过动态分组信息更新审核的请求载荷
+ * 校验管理员删除动态分组的请求载荷
+ * @param administratorDeleteFeedGroupRequest 管理员删除动态分组的请求载荷
  * @returns 合法返回 true, 不合法返回 false
  */
 const checkAdministratorDeleteFeedGroupRequest = (administratorDeleteFeedGroupRequest: AdministratorDeleteFeedGroupRequestDto): boolean => {
