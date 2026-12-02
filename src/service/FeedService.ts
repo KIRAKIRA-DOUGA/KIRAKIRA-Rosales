@@ -1,17 +1,29 @@
 import { ClientSession, InferSchemaType, PipelineStage } from 'mongoose'
-import { AddNewUid2FeedGroupRequestDto, AddNewUid2FeedGroupResponseDto, AdministratorApproveFeedGroupInfoChangeRequestDto, AdministratorApproveFeedGroupInfoChangeResponseDto, AdministratorDeleteFeedGroupRequestDto, AdministratorDeleteFeedGroupResponseDto, CreateFeedGroupRequestDto, CreateFeedGroupResponseDto, CreateOrEditFeedGroupInfoRequestDto, CreateOrEditFeedGroupInfoResponseDto, DeleteFeedGroupRequestDto, DeleteFeedGroupResponseDto, FOLLOWING_TYPE, FollowingUploaderRequestDto, FollowingUploaderResponseDto, GetFeedContentRequestDto, GetFeedContentResponseDto, GetFeedGroupCoverUploadSignedUrlResponseDto, GetFeedGroupListResponseDto, GetFollowListRequestDto, GetFollowListResponseDto, GetFollowStatsRequestDto, GetFollowStatsResponseDto, RemoveUidFromFeedGroupRequestDto, RemoveUidFromFeedGroupResponseDto, UnfollowingUploaderRequestDto, UnfollowingUploaderResponseDto } from '../controller/FeedControllerDto.js'
+import { AddNewUid2FeedGroupRequestDto, AddNewUid2FeedGroupResponseDto, AdministratorDeleteFeedGroupRequestDto, AdministratorDeleteFeedGroupResponseDto, CreateFeedGroupRequestDto, CreateFeedGroupResponseDto, CreateOrEditFeedGroupInfoRequestDto, CreateOrEditFeedGroupInfoResponseDto, DeleteFeedGroupRequestDto, DeleteFeedGroupResponseDto, FOLLOWING_TYPE, type FeedGroup as PublicFeedGroup, FollowingUploaderRequestDto, FollowingUploaderResponseDto, GetFeedContentRequestDto, GetFeedContentResponseDto, GetFeedGroupCoverUploadSignedUrlResponseDto, UpdateFeedGroupCoverRequestDto, UpdateFeedGroupCoverResponseDto, GetFeedGroupListResponseDto, GetFollowListRequestDto, GetFollowListResponseDto, GetFollowStatsRequestDto, GetFollowStatsResponseDto, RemoveUidFromFeedGroupRequestDto, RemoveUidFromFeedGroupResponseDto, UnfollowingUploaderRequestDto, UnfollowingUploaderResponseDto } from '../controller/FeedControllerDto.js'
 import { FeedGroupSchema, FollowingSchema, UnfollowingSchema } from '../dbPool/schema/FeedSchema.js'
-import { UserSettingsSchema } from '../dbPool/schema/UserSchema.js'
-import { checkUserExistsByUuidService, checkUserTokenByUuidService, getUserUuid } from './UserService.js'
+import { UserAuthSchema, UserSettingsSchema } from '../dbPool/schema/UserSchema.js'
+import { checkUserExistsByUuidService, checkUserTokenByUuidService, getUserUid, getUserUuid } from './UserService.js'
 import { QueryType, SelectType, UpdateType } from '../dbPool/DbClusterPoolTypes.js'
 import { deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { abortAndEndSession, commitAndEndSession, createAndStartSession } from '../common/MongoDBSessionTool.js'
-import { CheckUserExistsByUuidRequestDto } from '../controller/UserControllerDto.js'
 import { v4 as uuidV4 } from 'uuid'
 import { generateSecureRandomString } from '../common/RandomTool.js'
 import { createCloudflareImageUploadSignedUrl } from '../cloudflare/index.js'
-import { VideoSchema } from '../dbPool/schema/VideoSchema.js'
 import { logging } from './loggingService.js'
+
+type MemberAccount = Pick<InferSchemaType<typeof UserAuthSchema.schemaInstance>, 'uid' | 'UUID'>
+const memberAccountFields: SelectType<MemberAccount> = { _id: 0, uid: 1, UUID: 1 }
+
+const publicFeedGroupFields: SelectType<PublicFeedGroup> = {
+	_id: 0,
+	feedGroupUuid: 1, // 动态分组的 UUID
+	feedGroupName: 1, // 动态分组的名称
+	feedGroupCreatorUid: 1, // 动态分组创建者的公开 UID
+	uidList: 1, // 动态分组中成员的公开 UID
+	customCover: 1, // 动态分组的自定义封面
+	editDateTime: 1, // 系统专用字段-最后编辑时间
+	createDateTime: 1, // 系统专用字段-创建时间
+}
 
 /**
  * 用户关注一个创作者
@@ -63,6 +75,9 @@ export const followingUploaderService = async (followingUploaderRequest: Followi
 		}
 
 		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, message: '关注用户失败，请稍后再试' }
+		}
 
 		const getFollowingData = await selectDataFromMongoDB<Following>(getFollowingDataWhere, getFollowingDataSelect, followingSchemaInstance, followingCollectionName, { session })
 		const getFollowingDataResult = getFollowingData.result
@@ -152,6 +167,9 @@ export const unfollowingUploaderService = async (unfollowingUploaderRequest: Unf
 		}
 
 		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, message: '取消关注用户失败，请稍后再试' }
+		}
 
 		const selectUnfollowingDataResult = await selectDataFromMongoDB<Following>(followingWhere, followingSelect, followingSchemaInstance, followingCollectionName, { session })
 		const selectUnfollowingData = selectUnfollowingDataResult.result?.[0]
@@ -213,32 +231,32 @@ export const createFeedGroupService = async (createFeedGroupRequest: CreateFeedG
 			return { success: false, tooManyUidInOnce: false, message: '创建动态分组失败，非法用户' }
 		}
 
-		const { feedGroupName, withUidList: uidList, withCustomCoverUrl } = createFeedGroupRequest
-		const uuidList = []
-		if (uidList && Array.isArray(uidList) && uidList.length > 0) {
-			if (uidList.length > 50) {
-				logging('ERROR', '创建动态分组失败，一次性添加的 UID 太多了')
-				return { success: false, tooManyUidInOnce: true, message: '创建动态分组失败，一次性添加的 UID 太多了' }
-			}
+		const { feedGroupName, withUidList = [] } = createFeedGroupRequest
+		if (withUidList.length > 50) {
+			logging('ERROR', '创建动态分组失败，一次性添加的 UID 太多了')
+			return { success: false, tooManyUidInOnce: true, message: '创建动态分组失败，一次性添加的 UID 太多了' }
+		}
 
-			let isCorrectUuidList = true
-			for (const uid of uidList) {
-				const uuid = await getUserUuid(uid) as string
-				const checkUserExistsByUuidRequest: CheckUserExistsByUuidRequestDto = {
-					uuid,
-				}
-				const uuidExistsResult = await checkUserExistsByUuidService(checkUserExistsByUuidRequest)
-				if (!uuidExistsResult.success || !uuidExistsResult.exists) {
-					isCorrectUuidList = false
-				}
-
-				uuidList.push(uuid)
-			}
-
-			if (!isCorrectUuidList) {
-				logging('ERROR', '创建动态分组失败，UUID 列表不合法。')
-				return { success: false, tooManyUidInOnce: false, message: '创建动态分组失败，UUID 列表不合法' }
-			}
+		const feedGroupCreatorUid = await getUserUid(uuid)
+		if (!Number.isSafeInteger(feedGroupCreatorUid) || feedGroupCreatorUid <= 0) {
+			return { success: false, tooManyUidInOnce: false, message: '创建动态分组失败，无法取得创建者的 UID' }
+		}
+		const requestedUids = [...new Set(withUidList)]
+		let accounts: MemberAccount[] = []
+		if (requestedUids.length > 0) {
+			const memberAccountWhere: QueryType<MemberAccount> = { uid: { $in: requestedUids } }
+			const memberAccountResult = await selectDataFromMongoDB<MemberAccount>(
+				memberAccountWhere, memberAccountFields,
+				UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, { readPreference: 'primary' },
+			)
+			accounts = memberAccountResult.result ?? []
+		}
+		const uuidByUid = new Map(accounts.map(account => [account.uid, account.UUID]))
+		// $in 查询不保证返回顺序，按请求中的 UID 取对应的 UUID。
+		const memberUuids = requestedUids.map(uid => uuidByUid.get(uid))
+		if (!memberUuids.every(uuid => typeof uuid === 'string' && uuid.length > 0)) {
+			logging('ERROR', '创建动态分组失败，成员 UID 列表不合法。')
+			return { success: false, tooManyUidInOnce: false, message: '创建动态分组失败，成员 UID 列表不合法' }
 		}
 
 		const now = new Date().getTime()
@@ -251,9 +269,10 @@ export const createFeedGroupService = async (createFeedGroupRequest: CreateFeedG
 			feedGroupUuid,
 			feedGroupName,
 			feedGroupCreatorUuid: uuid,
-			uuidList: [...new Set<string>(uuidList)],
-			customCover: withCustomCoverUrl,
-			isUpdatedAfterReview: true,
+			feedGroupCreatorUid,
+			uuidList: memberUuids,
+			uidList: requestedUids,
+			customCover: '',
 			createDateTime: now,
 			editDateTime: now,
 		}
@@ -265,7 +284,7 @@ export const createFeedGroupService = async (createFeedGroupRequest: CreateFeedG
 			return { success: false, tooManyUidInOnce: false, message: '创建动态分组失败，插入数据失败' }
 		}
 
-		return { success: true, tooManyUidInOnce: false, message: '创建动态分组成功。' }
+		return { success: true, tooManyUidInOnce: false, feedGroupUuid, message: '创建动态分组成功。' }
 	} catch (error) {
 		logging('ERROR', '创建动态分组时出错：未知原因。', error)
 		return { success: false, tooManyUidInOnce: false, message: '创建动态分组时出错：未知原因。' }
@@ -277,10 +296,10 @@ export const createFeedGroupService = async (createFeedGroupRequest: CreateFeedG
  * @param addNewUser2FeedGroupRequest 向一个动态分组中添加新的 UID 的请求载荷
  * @param uuid 用户的 UUID
  * @param token 用户的 token
- * @returns 向一个动态分组中添加新的 UID 的请求响应
+ * @returns 更新后的分组资料，包含创建者和成员的公开 UID。
  */
 export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: AddNewUid2FeedGroupRequestDto, uuid: string, token: string): Promise<AddNewUid2FeedGroupResponseDto> => {
-	let session: ClientSession | undefined
+	let session: ClientSession | false = false
 	try {
 		if (!checkAddNewUser2FeedGroupRequest(addNewUser2FeedGroupRequest)) {
 			logging('ERROR', '向一个动态分组中添加新的 UID 失败，参数不合法。')
@@ -294,31 +313,25 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
 
 		const { feedGroupUuid, uidList } = addNewUser2FeedGroupRequest
 
-		const uuidList = []
-		if (uidList && Array.isArray(uidList) && uidList.length > 0) {
-			if (uidList.length > 50) {
-				logging('ERROR', '向一个动态分组中添加新的 UID 失败，一次性添加的 UID 太多了')
-				return { success: false, tooManyUidInOnce: true, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，一次性添加的 UID 太多了' }
-			}
-
-			let isCorrectUuidList = true
-			for (const uid of uidList) {
-				const uuid = await getUserUuid(uid) as string
-				const checkUserExistsByUuidRequest: CheckUserExistsByUuidRequestDto = {
-					uuid,
-				}
-				const uuidExistsResult = await checkUserExistsByUuidService(checkUserExistsByUuidRequest)
-				if (!uuidExistsResult.success || !uuidExistsResult.exists) {
-					isCorrectUuidList = false
-				}
-
-				uuidList.push(uuid)
-			}
-
-			if (!isCorrectUuidList) {
-				logging('ERROR', '向一个动态分组中添加新的 UID 失败，UUID 列表不合法。')
-				return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，UUID 列表不合法' }
-			}
+		if (uidList.length > 50) {
+			logging('ERROR', '向一个动态分组中添加新的 UID 失败，一次性添加的 UID 太多了')
+			return { success: false, tooManyUidInOnce: true, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，一次性添加的 UID 太多了' }
+		}
+		const requestedUids = [...new Set(uidList)]
+		let accounts: MemberAccount[] = []
+		if (requestedUids.length > 0) {
+			const memberAccountWhere: QueryType<MemberAccount> = { uid: { $in: requestedUids } }
+			const memberAccountResult = await selectDataFromMongoDB<MemberAccount>(
+				memberAccountWhere, memberAccountFields,
+				UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, { readPreference: 'primary' },
+			)
+			accounts = memberAccountResult.result ?? []
+		}
+		const uuidByUid = new Map(accounts.map(account => [account.uid, account.UUID]))
+		const members = new Map(requestedUids.map(uid => [uid, uuidByUid.get(uid)]))
+		if ([...members.values()].some(uuid => !uuid)) {
+			logging('ERROR', '向一个动态分组中添加新的 UID 失败，成员 UID 列表不合法。')
+			return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，成员 UID 列表不合法' }
 		}
 
 		const { collectionName: feedGroupCollectionName, schemaInstance: feedGroupSchemaInstance } = FeedGroupSchema
@@ -326,6 +339,7 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
 
 		const getFeedGroupSelect: SelectType<FeedGroup> = {
 			feedGroupUuid: 1,
+			uidList: 1,
 			uuidList: 1,
 		}
 		const feedGroupWhere: QueryType<FeedGroup> = {
@@ -334,6 +348,9 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
 		}
 
 		session = await createAndStartSession()
+		if (!session) {
+			return { success: false, message: '添加动态分组成员失败，请稍后再试', tooManyUidInOnce: false, isOverload: false }
+		}
 
 		const getFeedGroupDataResult = await selectDataFromMongoDB<FeedGroup>(feedGroupWhere, getFeedGroupSelect, feedGroupSchemaInstance, feedGroupCollectionName, { session })
 		const getFeedGroupData = getFeedGroupDataResult.result?.[0]
@@ -343,44 +360,42 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
 			return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，更新的动态列表不存在或者不是由当前用户创建' }
 		}
 
-		const newUuidList = [...new Set<string>(uuidList.concat(getFeedGroupData.uuidList ?? []))]
-
-		if (newUuidList.length > 10000) {
+		// 本次请求的成员排在前面，其余成员保留原顺序。
+		for (const [index, uid] of getFeedGroupData.uidList.entries()) {
+			if (!members.has(uid)) {
+				members.set(uid, getFeedGroupData.uuidList[index])
+			}
+		}
+		if (members.size > 10000) {
 			logging('ERROR', '向一个动态分组中添加新的 UID 失败，动态分组中用户太多了')
 			return { success: false, tooManyUidInOnce: false, isOverload: true, message: '向一个动态分组中添加新的 UID 失败，动态分组中用户太多了' }
 		}
 
 		const now = new Date().getTime()
 		const updateFeedGroupData: UpdateType<FeedGroup> = {
-			uuidList: newUuidList,
+			uidList: [...members.keys()],
+			uuidList: [...members.values()],
 			editDateTime: now,
 		}
 
-		const findOneAndUpdateFeedGroupDataResult = await findOneAndUpdateData4MongoDB<FeedGroup>(feedGroupWhere, updateFeedGroupData, feedGroupSchemaInstance, feedGroupCollectionName, { session })
-		const findOneAndUpdateFeedGroupData = findOneAndUpdateFeedGroupDataResult.result
+		const findOneAndUpdateFeedGroupDataResult = await findOneAndUpdateData4MongoDB<FeedGroup>(feedGroupWhere, updateFeedGroupData, feedGroupSchemaInstance, feedGroupCollectionName, { session, projection: publicFeedGroupFields }, false)
+		const feedGroupResult = findOneAndUpdateFeedGroupDataResult.result
 
-		if (!findOneAndUpdateFeedGroupDataResult.success || !findOneAndUpdateFeedGroupData) {
+		if (!findOneAndUpdateFeedGroupDataResult.success || !feedGroupResult) {
 			logging('ERROR', '向一个动态分组中添加新的 UID 失败，更新失败')
 			return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，更新失败' }
 		}
 
-		await session.commitTransaction()
-		return { success: true, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 成功', feedGroupResult: findOneAndUpdateFeedGroupData }
+		const sessionToCommit = session
+		session = false // 提交函数负责在成功或失败后关闭会话。
+		await commitAndEndSession(sessionToCommit)
+		return { success: true, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 成功', feedGroupResult }
 	} catch (error) {
 		logging('ERROR', '向一个动态分组中添加新的 UID 时出错：未知原因。', error)
 		return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 时出错：未知原因。' }
 	} finally {
 		if (session) {
-			try {
-				if (session.inTransaction()) { await session.abortTransaction() }
-			} catch (error) {
-				logging('ERROR', '添加动态分组成员后回滚事务失败', error)
-			}
-			try {
-				await session.endSession()
-			} catch (error) {
-				logging('ERROR', '添加动态分组成员后结束事务会话失败', error)
-			}
+			await abortAndEndSession(session).catch(error => logging('ERROR', '添加动态分组成员后回滚事务失败', error))
 		}
 	}
 }
@@ -390,10 +405,9 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
  * @param removeUidFromFeedGroupRequest 从一个动态分组中移除 UID 的请求载荷
  * @param uuid 用户的 UUID
  * @param token 用户的 token
- * @returns 从一个动态分组中移除 UID 的请求响应
+ * @returns 更新后的分组资料，包含创建者和剩余成员的公开 UID。
  */
 export const removeUidFromFeedGroupService = async (removeUidFromFeedGroupRequest: RemoveUidFromFeedGroupRequestDto, uuid: string, token: string): Promise<RemoveUidFromFeedGroupResponseDto> => {
-	let session: ClientSession | undefined
 	try {
 		if (!checkRemoveUidFromFeedGroupRequest(removeUidFromFeedGroupRequest)) {
 			logging('ERROR', '从一个动态分组中移除 UID 失败，参数不合法。')
@@ -407,90 +421,45 @@ export const removeUidFromFeedGroupService = async (removeUidFromFeedGroupReques
 
 		const { feedGroupUuid, uidList } = removeUidFromFeedGroupRequest
 
-		const uuidList = []
-		if (uidList && Array.isArray(uidList) && uidList.length > 0) {
-			if (uidList.length > 50) {
-				logging('ERROR', '从一个动态分组中移除 UID 失败，一次性移除的 UID 太多了')
-				return { success: false, tooManyUidInOnce: true, message: '从一个动态分组中移除 UID 失败，一次性移除的 UID 太多了' }
-			}
-
-			let isCorrectUuidList = true
-			for (const uid of uidList) {
-				const uuid = await getUserUuid(uid) as string
-				const checkUserExistsByUuidRequest: CheckUserExistsByUuidRequestDto = {
-					uuid,
-				}
-				const uuidExistsResult = await checkUserExistsByUuidService(checkUserExistsByUuidRequest)
-				if (!uuidExistsResult.success || !uuidExistsResult.exists) {
-					isCorrectUuidList = false
-				}
-
-				uuidList.push(uuid)
-			}
-
-			if (!isCorrectUuidList) {
-				logging('ERROR', '从一个动态分组中移除 UID 失败，UUID 列表不合法。')
-				return { success: false, tooManyUidInOnce: false, message: '从一个动态分组中移除 UID 失败，UUID 列表不合法' }
-			}
+		if (uidList.length > 50) {
+			logging('ERROR', '从一个动态分组中移除 UID 失败，一次性移除的 UID 太多了')
+			return { success: false, tooManyUidInOnce: true, message: '从一个动态分组中移除 UID 失败，一次性移除的 UID 太多了' }
+		}
+		const requestedUids = [...new Set(uidList)]
+		let accounts: MemberAccount[] = []
+		if (requestedUids.length > 0) {
+			const memberAccountWhere: QueryType<MemberAccount> = { uid: { $in: requestedUids } }
+			const memberAccountResult = await selectDataFromMongoDB<MemberAccount>(
+				memberAccountWhere, memberAccountFields,
+				UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, { readPreference: 'primary' },
+			)
+			accounts = memberAccountResult.result ?? []
+		}
+		if (accounts.length !== requestedUids.length || accounts.some(account => !account.UUID)) {
+			logging('ERROR', '从一个动态分组中移除 UID 失败，成员 UID 列表不合法。')
+			return { success: false, tooManyUidInOnce: false, message: '从一个动态分组中移除 UID 失败，成员 UID 列表不合法' }
 		}
 
-		const { collectionName: feedGroupCollectionName, schemaInstance: feedGroupSchemaInstance } = FeedGroupSchema
-		type FeedGroup = InferSchemaType<typeof feedGroupSchemaInstance>
-
-		const getFeedGroupSelect: SelectType<FeedGroup> = {
-			feedGroupUuid: 1,
-			uuidList: 1,
-		}
+		const { collectionName, schemaInstance } = FeedGroupSchema
+		type FeedGroup = InferSchemaType<typeof schemaInstance>
 		const feedGroupWhere: QueryType<FeedGroup> = {
 			feedGroupUuid,
 			feedGroupCreatorUuid: uuid, // 确保修改的是自己创建的动态分组
 		}
-
-		session = await createAndStartSession()
-
-		const getFeedGroupDataResult = await selectDataFromMongoDB<FeedGroup>(feedGroupWhere, getFeedGroupSelect, feedGroupSchemaInstance, feedGroupCollectionName, { session })
-		const getFeedGroupData = getFeedGroupDataResult.result?.[0]
-
-		if (!getFeedGroupDataResult.success || !getFeedGroupData?.feedGroupUuid) {
+		const update = {
+			$pull: { uidList: { $in: requestedUids }, uuidList: { $in: accounts.map(account => account.UUID) } },
+			$set: { editDateTime: Date.now() },
+		}
+		const updatedGroup = await findOneAndUpdateData4MongoDB<FeedGroup>(feedGroupWhere, update, schemaInstance, collectionName, { projection: publicFeedGroupFields }, false)
+		if (!updatedGroup.success || !updatedGroup.result) {
 			logging('ERROR', '从一个动态分组中移除 UID 失败，更新的动态列表不存在或者不是由当前用户创建')
 			return { success: false, tooManyUidInOnce: false, message: '从一个动态分组中移除 UID 失败，更新的动态列表不存在或者不是由当前用户创建' }
 		}
 
-		const oldUuidList = [...new Set<string>(getFeedGroupData.uuidList ?? [])]
-		const shouldRemoveUuidList = [...new Set<string>(uuidList)]
-		const differenceUuidList = oldUuidList.filter(uuid => !shouldRemoveUuidList.includes(uuid))
-		const now = new Date().getTime()
-		const updateFeedGroupData: UpdateType<FeedGroup> = {
-			uuidList: differenceUuidList,
-			editDateTime: now,
-		}
-
-		const findOneAndUpdateFeedGroupDataResult = await findOneAndUpdateData4MongoDB<FeedGroup>(feedGroupWhere, updateFeedGroupData, feedGroupSchemaInstance, feedGroupCollectionName, { session })
-		const findOneAndUpdateFeedGroupData = findOneAndUpdateFeedGroupDataResult.result
-
-		if (!findOneAndUpdateFeedGroupDataResult.success || !findOneAndUpdateFeedGroupData) {
-			logging('ERROR', '从一个动态分组中移除 UID 失败，更新失败')
-			return { success: false, tooManyUidInOnce: false, message: '从一个动态分组中移除 UID 失败，更新失败' }
-		}
-
-		await session.commitTransaction()
-		return { success: true, tooManyUidInOnce: false, message: '从一个动态分组中移除 UID 成功', feedGroupResult: findOneAndUpdateFeedGroupData }
+		return { success: true, tooManyUidInOnce: false, message: '从一个动态分组中移除 UID 成功', feedGroupResult: updatedGroup.result }
 	} catch (error) {
 		logging('ERROR', '从一个动态分组中移除 UID 时出错：未知原因。', error)
 		return { success: false, tooManyUidInOnce: false, message: '从一个动态分组中移除 UID 时出错：未知原因。' }
-	} finally {
-		if (session) {
-			try {
-				if (session.inTransaction()) { await session.abortTransaction() }
-			} catch (error) {
-				logging('ERROR', '移除动态分组成员后回滚事务失败', error)
-			}
-			try {
-				await session.endSession()
-			} catch (error) {
-				logging('ERROR', '移除动态分组成员后结束事务会话失败', error)
-			}
-		}
 	}
 }
 
@@ -549,7 +518,7 @@ export const getFeedGroupCoverUploadSignedUrlService = async (uuid: string, toke
 			return { success: false, message: '获取用于上传动态分组封面图的预签名 URL 失败，用户校验未通过' }
 		}
 		const now = new Date().getTime()
-		const fileName = `feed-group-cover-${uuid}-${generateSecureRandomString(32)}-${now}`
+		const fileName = `feed-group-cover-${generateSecureRandomString(32)}-${now}`
 		try {
 			const signedUrl = await createCloudflareImageUploadSignedUrl(fileName, 660)
 			if (signedUrl) {
@@ -565,14 +534,82 @@ export const getFeedGroupCoverUploadSignedUrlService = async (uuid: string, toke
 	}
 }
 
+const feedGroupCoverStrategies = {
+	defaultCover: (): UpdateFeedGroupCoverResponseDto => ({ success: true }),
+
+	async uploadedCover(coverImageId: string): Promise<UpdateFeedGroupCoverResponseDto> {
+		if (!/^feed-group-cover-[A-Za-z0-9]{32}-\d+$/.test(coverImageId)) {
+			return { success: false, message: '请使用本站分组封面上传接口返回的图片 ID' }
+		}
+		// 签发上传地址时图片还是草稿，保存前向本站的 Cloudflare 账号确认上传已完成。
+		const imagesApi = process.env.CF_IMAGES_ENDPOINT_URL?.match(/^(https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/[a-z0-9]+\/images)\/v2\/direct_upload\/?$/i)?.[1]
+		const imagesToken = process.env.CF_IMAGES_TOKEN
+		if (!imagesApi || !imagesToken) {
+			throw new Error('分组封面校验缺少 Cloudflare Images 账号配置')
+		}
+		const response = await fetch(`${imagesApi}/v1/${coverImageId}`, {
+			headers: { Authorization: `Bearer ${imagesToken}` },
+			redirect: 'error',
+		})
+		if (response.status === 404) {
+			return { success: false, message: '未找到已上传的分组封面' }
+		}
+		if (!response.ok) {
+			throw new Error(`查询分组封面上传状态失败（HTTP ${response.status}）`)
+		}
+		const { success, result } = await response.json()
+		if (success !== true || result?.id !== coverImageId || result.draft || result.requireSignedURLs !== false
+			|| typeof result.uploaded !== 'string' || !result.uploaded) {
+			return { success: false, message: '分组封面尚未完成上传或无法公开使用' }
+		}
+		return { success: true }
+	},
+}
+
 /**
- * 创建或更新动态分组信息
- * 更新动态分组的名称或者头像 URL 都是这个接口
+ * 更新自己创建的动态分组的封面，传空字符串恢复默认封面
+ * @param request 分组 UUID 和官方上传完成的封面图片 ID
+ * @param uuid 当前用户的 UUID
+ * @param token 登录凭据
+ * @returns 封面修改结果
+ */
+export const updateFeedGroupCoverService = async (request: UpdateFeedGroupCoverRequestDto, uuid: string, token: string): Promise<UpdateFeedGroupCoverResponseDto> => {
+	try {
+		const { feedGroupUuid, coverImageId } = request ?? {}
+		if (typeof feedGroupUuid !== 'string' || !feedGroupUuid || typeof coverImageId !== 'string') {
+			return { success: false, message: '请提供分组 UUID 和封面图片 ID，恢复默认封面请传空字符串' }
+		}
+		if (!(await checkUserTokenByUuidService(uuid, token)).success) {
+			return { success: false, message: '更换动态分组封面失败，用户校验未通过' }
+		}
+		const strategy = coverImageId === '' ? feedGroupCoverStrategies.defaultCover : feedGroupCoverStrategies.uploadedCover
+		const validation = await strategy(coverImageId)
+		if (!validation.success) {
+			return validation
+		}
+
+		const { schemaInstance, collectionName } = FeedGroupSchema
+		type FeedGroup = InferSchemaType<typeof schemaInstance>
+		const where: QueryType<FeedGroup> = { feedGroupUuid, feedGroupCreatorUuid: uuid }
+		const update: UpdateType<FeedGroup> = { customCover: coverImageId, editDateTime: Date.now() }
+		const updated = await findOneAndUpdateData4MongoDB<FeedGroup>(where, update, schemaInstance, collectionName, { projection: { _id: 1 } }, false)
+		if (!updated.success || !updated.result) {
+			return { success: false, message: '分组不存在或不属于当前用户' }
+		}
+		return { success: true, message: '更新动态分组封面成功' }
+	} catch (error) {
+		logging('ERROR', '更新动态分组封面失败', error)
+		return { success: false, message: '更新动态分组封面失败' }
+	}
+}
+
+/**
+ * 更新已有动态分组的名称
  *
- * @param createOrEditFeedGroupInfoRequest 创建或更新动态分组信息的请求载荷
+ * @param createOrEditFeedGroupInfoRequest 更新动态分组信息的请求载荷
  * @param uuid 用户的 UUID
  * @param token 用户的 token
- * @returns 创建或更新动态分组信息的请求响应
+ * @returns 更新后的分组资料，包含创建者和成员的公开 UID。分组不存在或不属于当前用户时返回失败。
  */
 export const createOrEditFeedGroupInfoService = async (createOrEditFeedGroupInfoRequest: CreateOrEditFeedGroupInfoRequestDto, uuid: string, token: string): Promise<CreateOrEditFeedGroupInfoResponseDto> => {
 	try {
@@ -586,7 +623,7 @@ export const createOrEditFeedGroupInfoService = async (createOrEditFeedGroupInfo
 			return { success: false, message: '创建或更新动态分组信息失败，非法用户' }
 		}
 
-		const { feedGroupUuid, feedGroupName, feedGroupCustomCoverUrl } = createOrEditFeedGroupInfoRequest
+		const { feedGroupUuid, feedGroupName } = createOrEditFeedGroupInfoRequest
 		const { collectionName: feedGroupCollectionName, schemaInstance: feedGroupSchemaInstance } = FeedGroupSchema
 		type FeedGroup = InferSchemaType<typeof feedGroupSchemaInstance>
 
@@ -598,12 +635,10 @@ export const createOrEditFeedGroupInfoService = async (createOrEditFeedGroupInfo
 		}
 		const updateFeedGroupData: UpdateType<FeedGroup> = {
 			feedGroupName,
-			customCover: feedGroupCustomCoverUrl,
-			isUpdatedAfterReview: true,
 			editDateTime: now,
 		}
 
-		const findOneAndUpdateFeedGroupDataResult = await findOneAndUpdateData4MongoDB<FeedGroup>(updateFeedGroupWhere, updateFeedGroupData, feedGroupSchemaInstance, feedGroupCollectionName)
+		const findOneAndUpdateFeedGroupDataResult = await findOneAndUpdateData4MongoDB<FeedGroup>(updateFeedGroupWhere, updateFeedGroupData, feedGroupSchemaInstance, feedGroupCollectionName, { projection: publicFeedGroupFields }, false)
 
 		if (!findOneAndUpdateFeedGroupDataResult.success || !findOneAndUpdateFeedGroupDataResult.result) {
 			logging('ERROR', '创建或更新动态分组信息失败，更新失败')
@@ -614,54 +649,6 @@ export const createOrEditFeedGroupInfoService = async (createOrEditFeedGroupInfo
 	} catch (error) {
 		logging('ERROR', '创建或更新动态分组信息时出错：未知原因', error)
 		return { success: false, message: '创建或更新动态分组信息时出错：未知原因' }
-	}
-}
-
-/**
- * // WARN: 仅限管理员
- * 管理员通过动态分组信息更新审核
- * @param administratorApproveFeedGroupInfoChangeRequest 管理员通过动态分组信息更新审核的请求载荷
- * @param administratorUuid 管理员的 UUID
- * @param administratorToken 管理员的 token
- * @returns 管理员通过动态分组信息更新审核的请求响应
- */
-export const administratorApproveFeedGroupInfoChangeService = async (administratorApproveFeedGroupInfoChangeRequest: AdministratorApproveFeedGroupInfoChangeRequestDto, administratorUuid: string, administratorToken: string): Promise<AdministratorApproveFeedGroupInfoChangeResponseDto> => {
-	try {
-		if (!checkAdministratorApproveFeedGroupInfoChangeRequest(administratorApproveFeedGroupInfoChangeRequest)) {
-			logging('ERROR', '管理员通过动态分组信息更新审核失败，参数不合法')
-			return { success: false, message: '管理员通过动态分组信息更新审核失败，参数不合法' }
-		}
-
-		if (!(await checkUserTokenByUuidService(administratorUuid, administratorToken)).success) {
-			logging('ERROR', '管理员通过动态分组信息更新审核失败，非法用户')
-			return { success: false, message: '管理员通过动态分组信息更新审核失败，非法用户' }
-		}
-
-		const { feedGroupUuid } = administratorApproveFeedGroupInfoChangeRequest
-		const { collectionName: feedGroupCollectionName, schemaInstance: feedGroupSchemaInstance } = FeedGroupSchema
-		type FeedGroup = InferSchemaType<typeof feedGroupSchemaInstance>
-
-		const now = new Date().getTime()
-
-		const updateFeedGroupWhere: QueryType<FeedGroup> = {
-			feedGroupUuid,
-		}
-		const updateFeedGroupData: UpdateType<FeedGroup> = {
-			isUpdatedAfterReview: false,
-			editDateTime: now,
-		}
-
-		const findOneAndUpdateFeedGroupDataResult = await findOneAndUpdateData4MongoDB<FeedGroup>(updateFeedGroupWhere, updateFeedGroupData, feedGroupSchemaInstance, feedGroupCollectionName)
-
-		if (!findOneAndUpdateFeedGroupDataResult.success || !findOneAndUpdateFeedGroupDataResult.result) {
-			logging('ERROR', '管理员通过动态分组信息更新审核失败，更新失败')
-			return { success: false, message: '管理员通过动态分组信息更新审核失败，更新失败' }
-		}
-
-		return { success: false, message: '管理员通过动态分组信息更新审核成功' }
-	} catch (error) {
-		logging('ERROR', '管理员通过动态分组信息更新审核时出错：', error)
-		return { success: false, message: '管理员通过动态分组信息更新审核时出错，未知原因' }
 	}
 }
 
@@ -695,12 +682,12 @@ export const administratorDeleteFeedGroupService = async (administratorDeleteFee
 
 		const administratorDeleteFeedGroupResult = await deleteOneDataFromMongoDB<FeedGroup>(deleteFeedGroupWhere, feedGroupSchemaInstance, feedGroupCollectionName)
 
-		if (!administratorDeleteFeedGroupResult.success) {
-			logging('ERROR', '管理员删除动态分组失败，更新失败')
-			return { success: false, message: '管理员删除动态分组失败，更新失败' }
+		if (!administratorDeleteFeedGroupResult.success || administratorDeleteFeedGroupResult.result?.deletedCount !== 1) {
+			logging('ERROR', '管理员删除动态分组失败，未删除分组')
+			return { success: false, message: '管理员删除动态分组失败，未删除分组' }
 		}
 
-		return { success: false, message: '管理员通过动态分组信息更新审核成功' }
+		return { success: true, message: '管理员删除动态分组成功' }
 	} catch (error) {
 		logging('ERROR', '管理员删除动态分组时出错：', error)
 		return { success: false, message: '管理员删除动态分组时出错，未知原因' }
@@ -727,17 +714,7 @@ export const getFeedGroupListService = async (uuid: string, token: string): Prom
 			feedGroupCreatorUuid: uuid,
 		}
 
-		const getFeedGroupSelect: SelectType<FeedGroup> = {
-			feedGroupUuid: 1, // 动态分组的 UUID
-			feedGroupName: 1, // 动态分组的名称
-			feedGroupCreatorUuid: 1, // 动态分组创建者 UUID
-			uuidList: 1, // 动态分组中的用户
-			customCover: 1, // 动态分组的自定义封面
-			editDateTime: 1, // 系统专用字段-最后编辑时间
-			createDateTime: 1, // 系统专用字段-创建时间
-		}
-
-		const getFeedGroupResult = await selectDataFromMongoDB<FeedGroup>(getFeedGroupWhere, getFeedGroupSelect, feedGroupSchemaInstance, feedGroupCollectionName)
+		const getFeedGroupResult = await selectDataFromMongoDB<FeedGroup>(getFeedGroupWhere, publicFeedGroupFields, feedGroupSchemaInstance, feedGroupCollectionName)
 
 		if (!getFeedGroupResult.success || !getFeedGroupResult.result) {
 			logging('ERROR', '获取动态分组失败，查询失败')
@@ -770,153 +747,124 @@ export const getFeedContentService = async (getFeedContentRequest: GetFeedConten
 			return { success: false, message: '获取动态内容失败，非法用户', isLonely: false }
 		}
 
-		const { feedGroupUuid, pagination } = getFeedContentRequest
-
-		const uuidList = []
-		if (feedGroupUuid) {
-			const { collectionName: feedGroupCollectionName, schemaInstance: feedGroupSchemaInstance } = FeedGroupSchema
-			type FeedGroup = InferSchemaType<typeof feedGroupSchemaInstance>
-
-			const getFeedGroupUuidListWhere: QueryType<FeedGroup> = {
-				feedGroupUuid,
-				feedGroupCreatorUuid: uuid,
-			}
-
-			const getFeedGroupUuidListSelect: SelectType<FeedGroup> = {
-				uuidList: 1, // 动态分组中的用户
-			}
-
-			const getFeedGroupUserListResult = await selectDataFromMongoDB<FeedGroup>(getFeedGroupUuidListWhere, getFeedGroupUuidListSelect, feedGroupSchemaInstance, feedGroupCollectionName)
-			const uuidListResult = getFeedGroupUserListResult.result?.[0]?.uuidList
-
-			if (!getFeedGroupUserListResult.success || !Array.isArray(uuidListResult)) {
-				logging('ERROR', '获取动态内容失败，查询动态分组中的用户失败')
-				return { success: false, message: '获取动态内容失败，查询动态分组中的用户失败', isLonely: { noUserInFeedGroup: true } }
-			}
-
-			if (uuidListResult.length <= 0) {
-				logging('WARN', '你选择动态分组中没有用户')
-				return { success: true, message: '你选择动态分组中没有用户', isLonely: { noUserInFeedGroup: true }, result: { count: 0, content: [] } }
-			}
-
-			uuidList.push(...uuidListResult)
-		} else {
-			const { collectionName: followingCollectionName, schemaInstance: followingSchemaInstance } = FollowingSchema
-			type Following = InferSchemaType<typeof followingSchemaInstance>
-
-			const getFollowingUuidListWhere: QueryType<Following> = {
-				followerUuid: uuid,
-			}
-
-			const getFollowingUuidListSelect: SelectType<Following> = {
-				followingUuid: 1,
-			}
-
-			const getFollowingUserListResult = await selectDataFromMongoDB<Following>(getFollowingUuidListWhere, getFollowingUuidListSelect, followingSchemaInstance, followingCollectionName)
-			const uuidListResult = getFollowingUserListResult.result?.map(followingResult => followingResult.followingUuid)
-
-			if (!getFollowingUserListResult.success || !Array.isArray(uuidListResult)) {
-				logging('ERROR', '获取动态内容失败，查询用户关注的用户失败')
-				return { success: false, message: '获取动态内容失败，查询用户关注的用户失败', isLonely: { noFollowing: true } }
-			}
-
-			if (uuidListResult.length <= 0) {
-				logging('WARN', '你没有关注任何用户')
-				return { success: true, message: '你没有关注任何用户', isLonely: { noFollowing: true }, result: { count: 0, content: [] } }
-			}
-
-			uuidList.push(...uuidListResult)
+		const { feedGroupUuid, pagination: { page, pageSize } } = getFeedContentRequest
+		const source = feedGroupUuid ? FeedGroupSchema : FollowingSchema
+		const videoPageLookup: PipelineStage.Lookup = {
+			$lookup: {
+				from: 'videos',
+				localField: 'uuidList',
+				foreignField: 'uploaderUUID',
+				pipeline: [
+					{ $match: { pendingReview: false } },
+					// 只把当前页的视频 ID 放在同一份文档里，避免整页视频简介超过 BSON 大小限制。
+					{ $project: { uploadDate: 1, videoId: 1 } },
+					{ $facet: {
+						total: [{ $count: 'count' }],
+						page: [
+							{ $sort: { uploadDate: -1, videoId: -1 } },
+							{ $skip: (page - 1) * pageSize },
+							{ $limit: pageSize },
+							{ $project: { _id: 1 } },
+						],
+					} },
+				],
+				as: 'feed',
+			},
 		}
 
-		// 根据 uuid 匹配视频的基础 pipeline
-		const feedContentMatchPipeline: PipelineStage[] = [
-			{
-				$match: {
-					uploaderUUID: { $in: uuidList },
-					pendingReview: false,
-				},
-			},
-		]
+		const memberPipeline: PipelineStage[] = feedGroupUuid
+			? [
+				{ $match: { feedGroupUuid, feedGroupCreatorUuid: uuid } },
+				{ $limit: 1 },
+				// 保留分组本身用于区分空分组和不存在的分组；只有非空分组才查询视频。
+				{ $lookup: {
+					from: 'feed-groups',
+					localField: '_id',
+					foreignField: '_id',
+					pipeline: [
+						{ $match: { 'uuidList.0': { $exists: true } } },
+						videoPageLookup,
+						{ $unwind: '$feed' },
+						{ $replaceWith: '$feed' },
+					],
+					as: 'feed',
+				} },
+			]
+			: [
+				{ $match: { followerUuid: uuid } },
+				{ $group: { _id: null, uuidList: { $addToSet: '$followingUuid' } } },
+				videoPageLookup,
+			]
 
-		// 获取动态视频总数的 pipeline
-		const countFeedContentBasePipeline: PipelineStage[] = [
-			{
-				$count: 'totalCount', // 统计总文档数
-			},
-		]
-
-		let skip = 0
-		let pageSize = undefined
-		if (pagination && pagination.page > 0 && pagination.pageSize > 0) {
-			skip = (pagination.page - 1) * pagination.pageSize
-			pageSize = pagination.pageSize
-		}
-
-		// 匹配视频信息的 pipeline
-		const getFeedContentBasePipeline: PipelineStage[] = [
+		const pipeline: PipelineStage[] = [
+			...memberPipeline,
+			{ $unwind: { path: '$feed', preserveNullAndEmptyArrays: true } },
+			{ $project: {
+				_id: 0,
+				// 有成员时，即使没有公开视频，视频查询也会返回空的 page 数组。
+				hasMembers: { $isArray: '$feed.page' },
+				count: { $ifNull: [{ $first: '$feed.total.count' }, 0] },
+				page: '$feed.page',
+			} },
+			// 没有视频或请求的页码超出末页时，仍需返回成员状态和总数。
+			{ $unwind: { path: '$page', preserveNullAndEmptyArrays: true } },
 			{
 				$lookup: {
-					from: 'user-infos',
-					localField: 'uploaderUUID',
-					foreignField: 'UUID',
-					as: 'uploader_info',
+					from: 'videos',
+					localField: 'page._id',
+					foreignField: '_id',
+					pipeline: [
+						{ $match: { _id: { $ne: null }, pendingReview: false } },
+						{ $lookup: { from: 'user-infos', localField: 'uploaderUUID', foreignField: 'UUID', as: 'uploader_info' } },
+						{ $unwind: '$uploader_info' },
+						{ $project: {
+							videoId: 1,
+							title: 1,
+							image: 1,
+							uploadDate: 1,
+							watchedCount: 1,
+							uploaderId: 1, // 上传者 UID
+							duration: 1,
+							description: 1,
+							editDateTime: 1,
+							uploader: '$uploader_info.username', // 上传者的名字
+							uploaderNickname: '$uploader_info.userNickname', // 上传者的昵称
+						} },
+					],
+					as: 'content',
 				},
 			},
-			{ $skip: skip }, // 跳过指定数量的文档
-			{ $limit: pageSize }, // 限制返回的文档数量
-			{
-				$unwind: '$uploader_info',
-			},
-			{
-				$sort: {
-					uploadDate: -1, // 按 uploadDate 降序排序
-				},
-			},
-			{
-				$project: {
-					videoId: 1,
-					title: 1,
-					image: 1,
-					uploadDate: 1,
-					watchedCount: 1,
-					uploaderId: 1, // 上传者 UID
-					duration: 1,
-					description: 1,
-					editDateTime: 1,
-					uploader: '$uploader_info.username', // 上传者的名字
-					uploaderNickname: '$uploader_info.userNickname', // 上传者的昵称
-				},
-			},
+			{ $project: { page: 0 } },
 		]
 
-		const countFeedContentPipeline = feedContentMatchPipeline.concat(countFeedContentBasePipeline)
-		const getFeedContentPipeline = feedContentMatchPipeline.concat(getFeedContentBasePipeline)
-
-		const { collectionName: videoCollectionName, schemaInstance: videoSchemaInstance } = VideoSchema
-		type ThumbVideo = InferSchemaType<typeof videoSchemaInstance>
-
-		const feedContentCountPromise = selectDataByAggregateFromMongoDB(videoSchemaInstance, videoCollectionName, countFeedContentPipeline)
-		const feedContentDataPromise = selectDataByAggregateFromMongoDB<ThumbVideo>(videoSchemaInstance, videoCollectionName, getFeedContentPipeline)
-
-		const [feedContentCountResult, feedContentDataResult] = await Promise.all([feedContentCountPromise, feedContentDataPromise])
-		const count = feedContentCountResult.result?.[0]?.totalCount ?? 0
-		const content = feedContentDataResult.result
-
-		if (!feedContentCountResult.success || !feedContentDataResult.success
-			|| typeof count !== 'number' || count < 0
-			|| !Array.isArray(content)
-		) {
+		type FeedRow = NonNullable<GetFeedContentResponseDto['result']> & { hasMembers: boolean }
+		const feed = await selectDataByAggregateFromMongoDB<FeedRow>(source.schemaInstance, source.collectionName, pipeline)
+		if (!feed.success || !feed.result) {
 			logging('ERROR', '获取动态内容失败，查询视频数据失败')
 			return { success: false, message: '获取动态内容失败，查询视频数据失败', isLonely: false }
 		}
+		const firstRow = feed.result[0]
+		if (!firstRow && feedGroupUuid) {
+			logging('ERROR', '获取动态内容失败，查询动态分组中的用户失败')
+			return { success: false, message: '获取动态内容失败，查询动态分组中的用户失败', isLonely: { noUserInFeedGroup: true } }
+		}
+		if (!firstRow) {
+			logging('WARN', '你没有关注任何用户')
+			return { success: true, message: '你没有关注任何用户', isLonely: { noFollowing: true }, result: { count: 0, content: [] } }
+		}
+		if (!firstRow.hasMembers) {
+			logging('WARN', '你选择动态分组中没有用户')
+			return { success: true, message: '你选择动态分组中没有用户', isLonely: { noUserInFeedGroup: true }, result: { count: 0, content: [] } }
+		}
 
+		const count = firstRow.count
 		return {
 			success: true,
 			message: count > 0 ? '获取动态内容成功' : '获取动态内容成功，长度为零',
 			isLonely: false,
 			result: {
 				count,
-				content,
+				content: feed.result.flatMap(row => row.content),
 			},
 		}
 	} catch (error) {
@@ -998,7 +946,7 @@ export const getFollowStatsService = async (getFollowStatsRequest: GetFollowStat
  * @param token 查看者的 token（可选）
  * @returns 获取用户关注列表的请求响应
  */
-export const getFollowingListService = async (getFollowingListRequest: GetFollowListRequestDto, uuid: string | undefined, _token: string | undefined): Promise<GetFollowListResponseDto> => {
+export const getFollowingListService = async (getFollowingListRequest: GetFollowListRequestDto, uuid: string | undefined, token: string | undefined): Promise<GetFollowListResponseDto> => {
 	try {
 		if (!checkGetFollowListRequest(getFollowingListRequest)) {
 			logging('ERROR', '获取关注列表失败：参数不合法')
@@ -1018,7 +966,7 @@ export const getFollowingListService = async (getFollowingListRequest: GetFollow
 			return { success: false, message: '获取关注列表失败：目标用户不存在' }
 		}
 
-		const canView = await checkFeedPrivacyPermission(targetUuid, uuid, 'privacy.follow')
+		const canView = await checkFeedPrivacyPermission(targetUuid, uuid, token, 'follow')
 		if (!canView) {
 			logging('ERROR', '获取关注列表失败：没有权限查看')
 			return { success: false, message: '获取关注列表失败：没有权限查看该用户的关注列表' }
@@ -1100,7 +1048,7 @@ export const getFollowingListService = async (getFollowingListRequest: GetFollow
  * @param token 查看者的 token（可选）
  * @returns 获取用户粉丝列表的请求响应
  */
-export const getFollowerListService = async (getFollowerListRequest: GetFollowListRequestDto, uuid: string | undefined, _token: string | undefined): Promise<GetFollowListResponseDto> => {
+export const getFollowerListService = async (getFollowerListRequest: GetFollowListRequestDto, uuid: string | undefined, token: string | undefined): Promise<GetFollowListResponseDto> => {
 	try {
 		if (!checkGetFollowListRequest(getFollowerListRequest)) {
 			logging('ERROR', '获取粉丝列表失败：参数不合法')
@@ -1120,7 +1068,7 @@ export const getFollowerListService = async (getFollowerListRequest: GetFollowLi
 			return { success: false, message: '获取关注列表失败：目标用户不存在' }
 		}
 
-		const canView = await checkFeedPrivacyPermission(targetUuid, uuid, 'privacy.fans')
+		const canView = await checkFeedPrivacyPermission(targetUuid, uuid, token, 'fans')
 		if (!canView) {
 			logging('ERROR', '获取粉丝列表失败：没有权限查看')
 			return { success: false, message: '获取粉丝列表失败：没有权限查看该用户的粉丝列表' }
@@ -1267,21 +1215,14 @@ const checkDeleteFeedGroupRequest = (deleteFeedGroupRequest: DeleteFeedGroupRequ
  * @returns 合法返回 true, 不合法返回 false
  */
 const checkCreateOrEditFeedGroupInfoRequest = (createOrEditFeedGroupInfoRequest: CreateOrEditFeedGroupInfoRequestDto): boolean => {
-	return (!!createOrEditFeedGroupInfoRequest.feedGroupUuid)
+	const { feedGroupUuid, feedGroupName } = createOrEditFeedGroupInfoRequest
+	return typeof feedGroupUuid === 'string' && !!feedGroupUuid
+		&& typeof feedGroupName === 'string' && !!feedGroupName
 }
 
 /**
- * 校验管理员通过动态分组信息更新审核的请求载荷
- * @param administratorApproveFeedGroupInfoChangeRequest 管理员通过动态分组信息更新审核的请求载荷
- * @returns 合法返回 true, 不合法返回 false
- */
-const checkAdministratorApproveFeedGroupInfoChangeRequest = (administratorApproveFeedGroupInfoChangeRequest: AdministratorApproveFeedGroupInfoChangeRequestDto): boolean => {
-	return (!!administratorApproveFeedGroupInfoChangeRequest.feedGroupUuid)
-}
-
-/**
- * 校验管理员通过动态分组信息更新审核的请求载荷
- * @param administratorDeleteFeedGroupRequest 管理员通过动态分组信息更新审核的请求载荷
+ * 校验管理员删除动态分组的请求载荷
+ * @param administratorDeleteFeedGroupRequest 管理员删除动态分组的请求载荷
  * @returns 合法返回 true, 不合法返回 false
  */
 const checkAdministratorDeleteFeedGroupRequest = (administratorDeleteFeedGroupRequest: AdministratorDeleteFeedGroupRequestDto): boolean => {
@@ -1294,10 +1235,12 @@ const checkAdministratorDeleteFeedGroupRequest = (administratorDeleteFeedGroupRe
  * @returns 合法返回 true, 不合法返回 false
  */
 const checkGetFeedContentRequest = (getFeedContentRequest: GetFeedContentRequestDto): boolean => {
+	const { feedGroupUuid, pagination } = getFeedContentRequest
 	return (
-		(getFeedContentRequest.feedGroupUuid === undefined || typeof getFeedContentRequest.feedGroupUuid === 'string')
-		&& !!getFeedContentRequest.pagination
-		&& getFeedContentRequest.pagination.page >= 0 && getFeedContentRequest.pagination.pageSize > 0 && getFeedContentRequest.pagination.pageSize <= 200
+		(feedGroupUuid === undefined || typeof feedGroupUuid === 'string')
+		&& !!pagination
+		&& Number.isSafeInteger(pagination.page) && pagination.page >= 1
+		&& Number.isSafeInteger(pagination.pageSize) && pagination.pageSize >= 1 && pagination.pageSize <= 200
 	)
 }
 
@@ -1333,13 +1276,15 @@ const checkGetFollowListRequest = (getFollowListRequest: GetFollowListRequestDto
 /**
  * 检查用户隐私权限
  * @param targetUuid 目标用户的 UUID
- * @param viewerUuid 查看者的 UUID（可选，如果未登录则为 undefined）
- * @param privacyId 隐私数据项 ID（如 'privacy.follow' 或 'privacy.fans'）
+ * @param uuid 查看者的 UUID（可选）
+ * @param token 查看者的登录凭据（可选）
+ * @param list 关注列表（follow）或粉丝列表（fans）
  * @returns 可以查看返回 true，否则返回 false
  */
-const checkFeedPrivacyPermission = async (targetUuid: string, viewerUuid: string | undefined, privacyId: 'privacy.follow' | 'privacy.fans'): Promise<boolean> => {
+const checkFeedPrivacyPermission = async (targetUuid: string, uuid: string | undefined, token: string | undefined, list: 'follow' | 'fans'): Promise<boolean> => {
 	try {
-		// 如果是自己查看，总是允许
+		const viewerUuid = uuid && token && (await checkUserTokenByUuidService(uuid, token)).success ? uuid : undefined
+		// 只有验证过的查看者才能使用本人或关注者可见的权限。
 		if (viewerUuid && viewerUuid === targetUuid) {
 			return true
 		}
@@ -1353,53 +1298,35 @@ const checkFeedPrivacyPermission = async (targetUuid: string, viewerUuid: string
 		const select: SelectType<UserSettings> = {
 			userPrivaryVisibilitiesSetting: 1,
 		}
-		const result = await selectDataFromMongoDB<UserSettings>(where, select, schemaInstance, collectionName)
+		// 权限读取主节点，避免在修改隐私设置或取消关注后继续按旧权限放行。
+		const result = await selectDataFromMongoDB<UserSettings>(where, select, schemaInstance, collectionName, { readPreference: 'primary' })
 
-		if (!result.success || !result.result || result.result.length === 0) {
-			// 如果没有设置，默认公开
+		if (!result.success || !result.result) {
+			return false
+		}
+		// 设置页写入 privary.*，旧记录也可能使用 privacy.*。两者同时存在时须满足每一条限制。
+		const rules = result.result[0]?.userPrivaryVisibilitiesSetting?.filter(setting =>
+			setting.privaryId === `privary.${list}` || setting.privaryId === `privacy.${list}`,
+		) ?? []
+		// private 只允许本人查看。遇到未知的可见性也拒绝其他人访问。
+		if (rules.some(rule => rule.visibilitiesType !== 'public' && rule.visibilitiesType !== 'following')) {
+			return false
+		}
+		// public 表示所有人都能看。未设置时默认公开。
+		if (!rules.some(rule => rule.visibilitiesType === 'following')) {
 			return true
 		}
-
-		const settings = result.result[0]
-		const privacySetting = settings.userPrivaryVisibilitiesSetting?.find(s => s.privaryId === privacyId)
-
-		// 如果没有设置，默认公开
-		if (!privacySetting) {
-			return true
-		}
-
-		const visibilityType = privacySetting.visibilitiesType
-
-		// public: 所有人能看
-		if (visibilityType === 'public') {
-			return true
-		}
-
-		// private: 隐藏，只有自己能看
-		if (visibilityType === 'private') {
+		// following 仅关注者可见，需要检查查看者是否关注了目标用户。
+		if (!viewerUuid) {
 			return false
 		}
 
-		// following: 仅关注能看，需要检查查看者是否关注了目标用户
-		if (visibilityType === 'following') {
-			if (!viewerUuid) {
-				return false
-			}
-			const { collectionName: followingCollectionName, schemaInstance: followingSchemaInstance } = FollowingSchema
-			type Following = InferSchemaType<typeof followingSchemaInstance>
-			const followingWhere: QueryType<Following> = {
-				followerUuid: viewerUuid,
-				followingUuid: targetUuid,
-			}
-			const followingSelect: SelectType<Following> = {
-				_id: 1,
-			}
-			const followingResult = await selectDataFromMongoDB<Following>(followingWhere, followingSelect, followingSchemaInstance, followingCollectionName)
-			return followingResult.success && followingResult.result && followingResult.result.length > 0
-		}
-
-		// 默认不允许
-		return false
+		const { collectionName: followingCollectionName, schemaInstance: followingSchemaInstance } = FollowingSchema
+		type Following = InferSchemaType<typeof followingSchemaInstance>
+		const followingWhere: QueryType<Following> = { followerUuid: viewerUuid, followingUuid: targetUuid }
+		const followingSelect: SelectType<Following> = { _id: 1 }
+		const followingResult = await selectDataFromMongoDB<Following>(followingWhere, followingSelect, followingSchemaInstance, followingCollectionName, { readPreference: 'primary' })
+		return followingResult.success && followingResult.result?.length > 0
 	} catch (error) {
 		logging('ERROR', '检查隐私权限失败：', error)
 		return false
