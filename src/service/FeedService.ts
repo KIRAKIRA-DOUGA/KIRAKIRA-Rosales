@@ -9,7 +9,6 @@ import { abortAndEndSession, commitAndEndSession, createAndStartSession } from '
 import { v4 as uuidV4 } from 'uuid'
 import { generateSecureRandomString } from '../common/RandomTool.js'
 import { createCloudflareImageUploadSignedUrl } from '../cloudflare/index.js'
-import { VideoSchema } from '../dbPool/schema/VideoSchema.js'
 import { logging } from './loggingService.js'
 
 type MemberAccount = Pick<InferSchemaType<typeof UserAuthSchema.schemaInstance>, 'uid' | 'UUID'>
@@ -748,153 +747,124 @@ export const getFeedContentService = async (getFeedContentRequest: GetFeedConten
 			return { success: false, message: '获取动态内容失败，非法用户', isLonely: false }
 		}
 
-		const { feedGroupUuid, pagination } = getFeedContentRequest
-
-		const uuidList = []
-		if (feedGroupUuid) {
-			const { collectionName: feedGroupCollectionName, schemaInstance: feedGroupSchemaInstance } = FeedGroupSchema
-			type FeedGroup = InferSchemaType<typeof feedGroupSchemaInstance>
-
-			const getFeedGroupUuidListWhere: QueryType<FeedGroup> = {
-				feedGroupUuid,
-				feedGroupCreatorUuid: uuid,
-			}
-
-			const getFeedGroupUuidListSelect: SelectType<FeedGroup> = {
-				uuidList: 1, // 动态分组中的用户
-			}
-
-			const getFeedGroupUserListResult = await selectDataFromMongoDB<FeedGroup>(getFeedGroupUuidListWhere, getFeedGroupUuidListSelect, feedGroupSchemaInstance, feedGroupCollectionName)
-			const uuidListResult = getFeedGroupUserListResult.result?.[0]?.uuidList
-
-			if (!getFeedGroupUserListResult.success || !Array.isArray(uuidListResult)) {
-				logging('ERROR', '获取动态内容失败，查询动态分组中的用户失败')
-				return { success: false, message: '获取动态内容失败，查询动态分组中的用户失败', isLonely: { noUserInFeedGroup: true } }
-			}
-
-			if (uuidListResult.length <= 0) {
-				logging('WARN', '你选择动态分组中没有用户')
-				return { success: true, message: '你选择动态分组中没有用户', isLonely: { noUserInFeedGroup: true }, result: { count: 0, content: [] } }
-			}
-
-			uuidList.push(...uuidListResult)
-		} else {
-			const { collectionName: followingCollectionName, schemaInstance: followingSchemaInstance } = FollowingSchema
-			type Following = InferSchemaType<typeof followingSchemaInstance>
-
-			const getFollowingUuidListWhere: QueryType<Following> = {
-				followerUuid: uuid,
-			}
-
-			const getFollowingUuidListSelect: SelectType<Following> = {
-				followingUuid: 1,
-			}
-
-			const getFollowingUserListResult = await selectDataFromMongoDB<Following>(getFollowingUuidListWhere, getFollowingUuidListSelect, followingSchemaInstance, followingCollectionName)
-			const uuidListResult = getFollowingUserListResult.result?.map(followingResult => followingResult.followingUuid)
-
-			if (!getFollowingUserListResult.success || !Array.isArray(uuidListResult)) {
-				logging('ERROR', '获取动态内容失败，查询用户关注的用户失败')
-				return { success: false, message: '获取动态内容失败，查询用户关注的用户失败', isLonely: { noFollowing: true } }
-			}
-
-			if (uuidListResult.length <= 0) {
-				logging('WARN', '你没有关注任何用户')
-				return { success: true, message: '你没有关注任何用户', isLonely: { noFollowing: true }, result: { count: 0, content: [] } }
-			}
-
-			uuidList.push(...uuidListResult)
+		const { feedGroupUuid, pagination: { page, pageSize } } = getFeedContentRequest
+		const source = feedGroupUuid ? FeedGroupSchema : FollowingSchema
+		const videoPageLookup: PipelineStage.Lookup = {
+			$lookup: {
+				from: 'videos',
+				localField: 'uuidList',
+				foreignField: 'uploaderUUID',
+				pipeline: [
+					{ $match: { pendingReview: false } },
+					// 只把当前页的视频 ID 放在同一份文档里，避免整页视频简介超过 BSON 大小限制。
+					{ $project: { uploadDate: 1, videoId: 1 } },
+					{ $facet: {
+						total: [{ $count: 'count' }],
+						page: [
+							{ $sort: { uploadDate: -1, videoId: -1 } },
+							{ $skip: (page - 1) * pageSize },
+							{ $limit: pageSize },
+							{ $project: { _id: 1 } },
+						],
+					} },
+				],
+				as: 'feed',
+			},
 		}
 
-		// 根据 uuid 匹配视频的基础 pipeline
-		const feedContentMatchPipeline: PipelineStage[] = [
-			{
-				$match: {
-					uploaderUUID: { $in: uuidList },
-					pendingReview: false,
-				},
-			},
-		]
+		const memberPipeline: PipelineStage[] = feedGroupUuid
+			? [
+				{ $match: { feedGroupUuid, feedGroupCreatorUuid: uuid } },
+				{ $limit: 1 },
+				// 保留分组本身用于区分空分组和不存在的分组；只有非空分组才查询视频。
+				{ $lookup: {
+					from: 'feed-groups',
+					localField: '_id',
+					foreignField: '_id',
+					pipeline: [
+						{ $match: { 'uuidList.0': { $exists: true } } },
+						videoPageLookup,
+						{ $unwind: '$feed' },
+						{ $replaceWith: '$feed' },
+					],
+					as: 'feed',
+				} },
+			]
+			: [
+				{ $match: { followerUuid: uuid } },
+				{ $group: { _id: null, uuidList: { $addToSet: '$followingUuid' } } },
+				videoPageLookup,
+			]
 
-		// 获取动态视频总数的 pipeline
-		const countFeedContentBasePipeline: PipelineStage[] = [
-			{
-				$count: 'totalCount', // 统计总文档数
-			},
-		]
-
-		let skip = 0
-		let pageSize = undefined
-		if (pagination && pagination.page > 0 && pagination.pageSize > 0) {
-			skip = (pagination.page - 1) * pagination.pageSize
-			pageSize = pagination.pageSize
-		}
-
-		// 匹配视频信息的 pipeline
-		const getFeedContentBasePipeline: PipelineStage[] = [
+		const pipeline: PipelineStage[] = [
+			...memberPipeline,
+			{ $unwind: { path: '$feed', preserveNullAndEmptyArrays: true } },
+			{ $project: {
+				_id: 0,
+				// 有成员时，即使没有公开视频，视频查询也会返回空的 page 数组。
+				hasMembers: { $isArray: '$feed.page' },
+				count: { $ifNull: [{ $first: '$feed.total.count' }, 0] },
+				page: '$feed.page',
+			} },
+			// 没有视频或请求的页码超出末页时，仍需返回成员状态和总数。
+			{ $unwind: { path: '$page', preserveNullAndEmptyArrays: true } },
 			{
 				$lookup: {
-					from: 'user-infos',
-					localField: 'uploaderUUID',
-					foreignField: 'UUID',
-					as: 'uploader_info',
+					from: 'videos',
+					localField: 'page._id',
+					foreignField: '_id',
+					pipeline: [
+						{ $match: { _id: { $ne: null }, pendingReview: false } },
+						{ $lookup: { from: 'user-infos', localField: 'uploaderUUID', foreignField: 'UUID', as: 'uploader_info' } },
+						{ $unwind: '$uploader_info' },
+						{ $project: {
+							videoId: 1,
+							title: 1,
+							image: 1,
+							uploadDate: 1,
+							watchedCount: 1,
+							uploaderId: 1, // 上传者 UID
+							duration: 1,
+							description: 1,
+							editDateTime: 1,
+							uploader: '$uploader_info.username', // 上传者的名字
+							uploaderNickname: '$uploader_info.userNickname', // 上传者的昵称
+						} },
+					],
+					as: 'content',
 				},
 			},
-			{ $skip: skip }, // 跳过指定数量的文档
-			{ $limit: pageSize }, // 限制返回的文档数量
-			{
-				$unwind: '$uploader_info',
-			},
-			{
-				$sort: {
-					uploadDate: -1, // 按 uploadDate 降序排序
-				},
-			},
-			{
-				$project: {
-					videoId: 1,
-					title: 1,
-					image: 1,
-					uploadDate: 1,
-					watchedCount: 1,
-					uploaderId: 1, // 上传者 UID
-					duration: 1,
-					description: 1,
-					editDateTime: 1,
-					uploader: '$uploader_info.username', // 上传者的名字
-					uploaderNickname: '$uploader_info.userNickname', // 上传者的昵称
-				},
-			},
+			{ $project: { page: 0 } },
 		]
 
-		const countFeedContentPipeline = feedContentMatchPipeline.concat(countFeedContentBasePipeline)
-		const getFeedContentPipeline = feedContentMatchPipeline.concat(getFeedContentBasePipeline)
-
-		const { collectionName: videoCollectionName, schemaInstance: videoSchemaInstance } = VideoSchema
-		type ThumbVideo = InferSchemaType<typeof videoSchemaInstance>
-
-		const feedContentCountPromise = selectDataByAggregateFromMongoDB(videoSchemaInstance, videoCollectionName, countFeedContentPipeline)
-		const feedContentDataPromise = selectDataByAggregateFromMongoDB<ThumbVideo>(videoSchemaInstance, videoCollectionName, getFeedContentPipeline)
-
-		const [feedContentCountResult, feedContentDataResult] = await Promise.all([feedContentCountPromise, feedContentDataPromise])
-		const count = feedContentCountResult.result?.[0]?.totalCount ?? 0
-		const content = feedContentDataResult.result
-
-		if (!feedContentCountResult.success || !feedContentDataResult.success
-			|| typeof count !== 'number' || count < 0
-			|| !Array.isArray(content)
-		) {
+		type FeedRow = NonNullable<GetFeedContentResponseDto['result']> & { hasMembers: boolean }
+		const feed = await selectDataByAggregateFromMongoDB<FeedRow>(source.schemaInstance, source.collectionName, pipeline)
+		if (!feed.success || !feed.result) {
 			logging('ERROR', '获取动态内容失败，查询视频数据失败')
 			return { success: false, message: '获取动态内容失败，查询视频数据失败', isLonely: false }
 		}
+		const firstRow = feed.result[0]
+		if (!firstRow && feedGroupUuid) {
+			logging('ERROR', '获取动态内容失败，查询动态分组中的用户失败')
+			return { success: false, message: '获取动态内容失败，查询动态分组中的用户失败', isLonely: { noUserInFeedGroup: true } }
+		}
+		if (!firstRow) {
+			logging('WARN', '你没有关注任何用户')
+			return { success: true, message: '你没有关注任何用户', isLonely: { noFollowing: true }, result: { count: 0, content: [] } }
+		}
+		if (!firstRow.hasMembers) {
+			logging('WARN', '你选择动态分组中没有用户')
+			return { success: true, message: '你选择动态分组中没有用户', isLonely: { noUserInFeedGroup: true }, result: { count: 0, content: [] } }
+		}
 
+		const count = firstRow.count
 		return {
 			success: true,
 			message: count > 0 ? '获取动态内容成功' : '获取动态内容成功，长度为零',
 			isLonely: false,
 			result: {
 				count,
-				content,
+				content: feed.result.flatMap(row => row.content),
 			},
 		}
 	} catch (error) {
@@ -1265,10 +1235,12 @@ const checkAdministratorDeleteFeedGroupRequest = (administratorDeleteFeedGroupRe
  * @returns 合法返回 true, 不合法返回 false
  */
 const checkGetFeedContentRequest = (getFeedContentRequest: GetFeedContentRequestDto): boolean => {
+	const { feedGroupUuid, pagination } = getFeedContentRequest
 	return (
-		(getFeedContentRequest.feedGroupUuid === undefined || typeof getFeedContentRequest.feedGroupUuid === 'string')
-		&& !!getFeedContentRequest.pagination
-		&& getFeedContentRequest.pagination.page >= 0 && getFeedContentRequest.pagination.pageSize > 0 && getFeedContentRequest.pagination.pageSize <= 200
+		(feedGroupUuid === undefined || typeof feedGroupUuid === 'string')
+		&& !!pagination
+		&& Number.isSafeInteger(pagination.page) && pagination.page >= 1
+		&& Number.isSafeInteger(pagination.pageSize) && pagination.pageSize >= 1 && pagination.pageSize <= 200
 	)
 }
 
