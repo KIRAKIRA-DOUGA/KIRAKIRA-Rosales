@@ -536,6 +536,38 @@ export const getFeedGroupCoverUploadSignedUrlService = async (uuid: string, toke
 	}
 }
 
+const feedGroupCoverStrategies = {
+	defaultCover: (): UpdateFeedGroupCoverResponseDto => ({ success: true }),
+
+	async uploadedCover(coverImageId: string): Promise<UpdateFeedGroupCoverResponseDto> {
+		if (!/^feed-group-cover-[A-Za-z0-9]{32}-\d+$/.test(coverImageId)) {
+			return { success: false, message: '请使用本站分组封面上传接口返回的图片 ID' }
+		}
+		// 签发上传地址时图片还是草稿，保存前向本站的 Cloudflare 账号确认上传已完成。
+		const imagesApi = process.env.CF_IMAGES_ENDPOINT_URL?.match(/^(https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/[a-z0-9]+\/images)\/v2\/direct_upload\/?$/i)?.[1]
+		const imagesToken = process.env.CF_IMAGES_TOKEN
+		if (!imagesApi || !imagesToken) {
+			throw new Error('分组封面校验缺少 Cloudflare Images 账号配置')
+		}
+		const response = await fetch(`${imagesApi}/v1/${coverImageId}`, {
+			headers: { Authorization: `Bearer ${imagesToken}` },
+			redirect: 'error',
+		})
+		if (response.status === 404) {
+			return { success: false, message: '未找到已上传的分组封面' }
+		}
+		if (!response.ok) {
+			throw new Error(`查询分组封面上传状态失败（HTTP ${response.status}）`)
+		}
+		const { success, result } = await response.json()
+		if (success !== true || result?.id !== coverImageId || result.draft || result.requireSignedURLs !== false
+			|| typeof result.uploaded !== 'string' || !result.uploaded) {
+			return { success: false, message: '分组封面尚未完成上传或无法公开使用' }
+		}
+		return { success: true }
+	},
+}
+
 /**
  * 更新自己创建的动态分组的封面，传空字符串恢复默认封面
  * @param request 分组 UUID 和官方上传完成的封面图片 ID
@@ -552,31 +584,10 @@ export const updateFeedGroupCoverService = async (request: UpdateFeedGroupCoverR
 		if (!(await checkUserTokenByUuidService(uuid, token)).success) {
 			return { success: false, message: '更换动态分组封面失败，用户校验未通过' }
 		}
-		if (coverImageId !== '') {
-			if (!/^feed-group-cover-[A-Za-z0-9]{32}-\d+$/.test(coverImageId)) {
-				return { success: false, message: '请使用本站分组封面上传接口返回的图片 ID' }
-			}
-			// 签发上传地址时图片还是草稿，保存前向本站的 Cloudflare 账号确认上传已完成。
-			const imagesApi = process.env.CF_IMAGES_ENDPOINT_URL?.match(/^(https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/[a-z0-9]+\/images)\/v2\/direct_upload\/?$/i)?.[1]
-			const imagesToken = process.env.CF_IMAGES_TOKEN
-			if (!imagesApi || !imagesToken) {
-				throw new Error('分组封面校验缺少 Cloudflare Images 账号配置')
-			}
-			const response = await fetch(`${imagesApi}/v1/${coverImageId}`, {
-				headers: { Authorization: `Bearer ${imagesToken}` },
-				redirect: 'error',
-			})
-			if (response.status === 404) {
-				return { success: false, message: '未找到已上传的分组封面' }
-			}
-			if (!response.ok) {
-				throw new Error(`查询分组封面上传状态失败（HTTP ${response.status}）`)
-			}
-			const { success, result } = await response.json()
-			if (success !== true || result?.id !== coverImageId || result.draft || result.requireSignedURLs !== false
-				|| typeof result.uploaded !== 'string' || !result.uploaded) {
-				return { success: false, message: '分组封面尚未完成上传或无法公开使用' }
-			}
+		const strategy = coverImageId === '' ? feedGroupCoverStrategies.defaultCover : feedGroupCoverStrategies.uploadedCover
+		const validation = await strategy(coverImageId)
+		if (!validation.success) {
+			return validation
 		}
 
 		const { schemaInstance, collectionName } = FeedGroupSchema
