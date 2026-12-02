@@ -5,13 +5,16 @@
  * 1. 准备本版本的镜像。从源码运行时，在项目根目录依次执行 npm ci 和 npm run build。
  * 2. 暂停资料编辑与审核、评论发布与删除、评论和视频赞踩，以及普通和 2FA 邮箱验证码的发送与校验。
  *    暂停标签创建及视频读写（含首页、详情、搜索、投稿、审核和删除），避免旧实例按已移除的字段读取或屏蔽标签。
- *    暂停动态分组的读写和封面上传，等旧请求完成，备份业务库、Elasticsearch 视频索引及受影响的封面原图。
+ *    暂停动态分组的读写、封面上传和 RBAC 接口及角色权限编辑，等旧请求完成。
+ *    备份业务库（含 rbac-api-lists、rbac-roles）、Elasticsearch 视频索引及受影响的封面原图。
  * 3. 通过部署密钥设置 COMMENT_VOTE_MIGRATION_URI（含认证和 TLS 选项）和 MONGODB_NAME（业务库名），
- *    先运行 node migrations/pr-119.mjs --list-feed-group-covers。命令只列出 feed-groups 记录 _id 和目标图片 ID。
- *    有旧封面时，在管理端按 _id 查看该记录的 customCover 定位原图。在同一 Cloudflare Images 账号重传，
- *    上传时把 id 指定为清单中的目标图片 ID，本地文件名也应去掉用户 UUID。
- *    提供本环境已有的 CF_IMAGES_ENDPOINT_URL 和可读取图片详情的 CF_IMAGES_TOKEN，再运行 node migrations/pr-119.mjs。
- *    没有旧封面时直接运行同一迁移命令即可，无需图片凭据。再使用同一环境的 ELASTICSEARCH_CLUSTER_HOST、
+ *    运行 node migrations/pr-119.mjs --list-feed-group-covers，按分组记录 _id 核对清单。清单不显示用户 UUID 或原地址。
+ *    旧图名含用户 UUID 时，在本环境的 Cloudflare Images 账号按清单的目标 ID 重传，并从原图文件名中去掉用户 UUID。
+ *    外链、自定义域名或来源不明的封面需要人工核对。通过官方渠道重传并把图片 ID 填回该记录的 customCover，
+ *    或由管理员确认清除封面后置为空字符串。脚本不会下载外链或清除原图。
+ *    存在非空封面时，设置本环境的 CF_IMAGES_ENDPOINT_URL 和可读取图片详情的 CF_IMAGES_TOKEN。
+ *    再次运行清单命令可检查图片是否就绪。然后运行 node migrations/pr-119.mjs。
+ *    使用同一环境的 ELASTICSEARCH_CLUSTER_HOST、
  *    ELASTICSEARCH_ADMIN_USERNAME 和 ELASTICSEARCH_ADMIN_PASSWORD 运行 node migrations/pr-119.mjs --search。
  *    集群使用私有 CA 时，通过 NODE_EXTRA_CA_CERTS 提供 CA 证书路径。
  * 4. 核对输出的数据库名及各项迁移的完成状态。新版后端启动时会建立赞踩表、评论和视频原表及
@@ -29,9 +32,13 @@
  * 动态分组按 user-auths 中的账号回填 feedGroupCreatorUid 和 uidList，保留现有 UUID 和成员顺序。
  * 已运行过旧版脚本的环境也要执行本命令。如果账号缺失或标识无效，按报错中的分组记录 _id 核对账号和成员关联后重跑。
  * 每次执行都会重新核对两种标识，只写入有差异的分组。回退到只写 UUID 的后端后，再次升级时须暂停分组读写并重跑本命令。
- * 分组封面沿用原文件名的随机串和时间戳。每次执行都会检查旧引用，所有新图片就绪后才替换，保留原地址的域名、路径和显示规格。
- * 缺图时按清单补传。手工数据的图片名无法转换或有冲突时，按记录 _id 核对原图，上传新封面并修正该记录的 customCover 后重跑。
- * 核对新地址能显示原图、清单为零后，备份已迁移的分组引用。在 Cloudflare 清理带用户 UUID 的旧图
+ * 分组封面改用 POST /feed/updateFeedGroupCover。首次迁移继承 /feed/createOrEditFeedGroupInfo 的接口分类及管理者，
+ * 给持有原编辑权限的角色追加新权限，原路径继续用于改名。已有新路径的登记和授权保留，完成后重跑不会恢复撤销的授权。
+ * 旧角色已有授权但缺少路径登记时，先在控制台补登记原路径或新路径，再运行同一命令。
+ * 尚未配置这两个接口的空库不授予任何权限；初始化 RBAC 时由管理员登记新路径并按需授权。
+ * 非空分组封面只保存本站官方上传的图片 ID。原图名仅移除用户 UUID，保留随机串和时间戳。
+ * 历史 imagedelivery.net 地址在核对交付账号后改存图片 ID。每次执行均按去重后的 ID 核对本账号内已上传且可公开访问的图片。
+ * 所有分组通过后才更新引用，中途停止可继续执行。通过清单核对无待处理项，备份已迁移的引用，再清理带用户 UUID 的旧图
  * （含已无分组引用的旧图）及 CDN 缓存，并确认旧地址已无法访问。
  * 若回退旧后端并恢复整库备份，先恢复已迁移的 customCover 和新图，再开放分组读取。旧后端的封面上传和写入应继续暂停。
  * 两类邮箱验证码缺少 lastVerifierAttemptDate 或值为 null 时，用该记录的 verificationCreatedDate 回填，保留已有校验次数。
@@ -45,7 +52,7 @@
  * 用户的赞踩状态改变后，按实际变化增减评论上的数量。如果明细已保存、计数漏写，数量就会有偏差。
  * 评论列表直接读取这两个数，负数按 0 返回。登录用户另查自己的赞踩状态。
  */
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { pathToFileURL } from 'node:url'
 import { Client } from '@elastic/elasticsearch'
@@ -305,56 +312,119 @@ async function migrateFeedGroupUids(db) {
 	return changed
 }
 
-/** 将分组封面的旧图片 ID 替换为已上传的新 ID，预览时只显示记录和目标图片 ID。 */
+/** 将官方分组封面统一为图片 ID。先核对所有引用和目标图片，再修改数据库。 */
 async function migrateFeedGroupCovers(db, listOnly = false) {
 	const groups = db.collection('feed-groups')
-	const legacyPrefix = /feed-group-cover-(?<owner>[a-z0-9]{24}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})-/i
-	const legacyImage = new RegExp(`(?:^|/)(?<oldId>${legacyPrefix.source}(?<suffix>[a-z0-9]{32}-\\d+))(?=$|[/?#])`, 'i')
-	const originalByNewId = new Map()
-	const changes = []
-	for await (const { _id, customCover } of groups.find({ customCover: legacyPrefix }, { projection: { customCover: 1 } })) {
-		const path = typeof customCover === 'string' && customCover.split(/[?#]/, 1)[0].replace(/^(?:https?:)?\/\/[^/]+/i, '')
-		const image = path && legacyImage.exec(path)?.groups
-		if (!image) throw new Error(`feed-groups 记录 ${_id} 的旧封面名无法转换，请核对原图并手工更新 customCover 后重跑`)
-		const newId = `feed-group-cover-${image.suffix}`
-		const newCover = customCover.replace(image.oldId, newId)
-		if (legacyPrefix.test(newCover) || newCover.toLowerCase().includes(image.owner.toLowerCase())) {
-			throw new Error(`feed-groups 记录 ${_id} 的地址在图片名以外还含有旧身份信息，请手工更新 customCover 后重跑`)
+	const officialUrl = /^https:\/\/imagedelivery\.net\/(?<account>[A-Za-z0-9_-]+)\/(?<id>[A-Za-z0-9-]+)\/[A-Za-z0-9_-]+(?:[?#][^\s]*)?$/
+	const legacyOwner = '[A-Za-z0-9]{24}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
+	const imageName = new RegExp(`^feed-group-cover-(?:(?<owner>${legacyOwner})-)?(?<suffix>[A-Za-z0-9]{32}-\\d+)$`)
+	const privateFileName = new RegExp(`feed-group-cover-(?:${legacyOwner})-`, 'i')
+	const referencesById = new Map()
+	let pending = 0
+	let blocked = 0
+	for await (const { _id, customCover } of groups.find({}, { projection: { customCover: 1 } })) {
+		if (customCover === undefined || customCover === null || customCover === '') continue
+		const url = typeof customCover === 'string' && officialUrl.exec(customCover)?.groups
+		const image = typeof customCover === 'string' && imageName.exec(url?.id ?? customCover)?.groups
+		if (!image) {
+			console.error('feed-groups', _id.toString(), '需要人工处理：请通过官方渠道重传，或确认清除该封面')
+			blocked++
+			continue
 		}
-		const original = originalByNewId.get(newId)
-		if (original && original.oldId !== image.oldId) {
-			throw new Error(`feed-groups 记录 ${_id} 的目标图片 ID 与另一张旧图冲突，请单独重传并更新该记录后重跑`)
+		const imageId = `feed-group-cover-${image.suffix}`
+		if (!referencesById.has(imageId)) referencesById.set(imageId, [])
+		referencesById.get(imageId).push({ _id, customCover, owner: image.owner, deliveryAccount: url?.account })
+		if (customCover !== imageId) {
+			pending++
+			if (listOnly) console.info('feed-groups', _id.toString(), '目标图片 ID', imageId)
 		}
-		originalByNewId.set(newId, image)
-		changes.push({ _id, customCover, newCover })
-		if (listOnly) console.info('feed-groups', _id.toString(), '目标图片 ID', newId)
 	}
-	if (listOnly || !changes.length) return changes.length
 
-	// 只向部署配置中的 Cloudflare 账号查询新 ID。分组保存的 URL 不用于网络请求。
+	// 只向部署配置中的 Cloudflare 账号查询图片。用户保存的地址不会被请求。
 	const imagesApi = process.env.CF_IMAGES_ENDPOINT_URL?.match(/^(https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/[a-z0-9]+\/images)\/v2\/direct_upload\/?$/i)?.[1]
 	const token = process.env.CF_IMAGES_TOKEN
-	if (!imagesApi || !token) throw new Error('有旧分组封面需要核对，请设置本环境的 CF_IMAGES_ENDPOINT_URL 和 CF_IMAGES_TOKEN')
-	for (const [imageId, { owner }] of originalByNewId) {
-		const response = await fetch(`${imagesApi}/v1/${imageId}`, { headers: { Authorization: `Bearer ${token}` }, redirect: 'error' })
-		if (!response.ok) throw new Error(`查询 Cloudflare Images 目标图片 ${imageId} 失败（HTTP ${response.status}），请核对账号、权限和上传结果后重跑`)
-		const { success, result } = await response.json()
-		if (!success || result?.id !== imageId || result.draft || !result.uploaded || result.requireSignedURLs) {
-			throw new Error(`Cloudflare Images 目标图片 ${imageId} 尚不能公开使用，请核对上传结果后重跑`)
+	const canVerify = !!imagesApi && !!token
+	for (const [imageId, references] of referencesById) {
+		const owners = new Set(references.map(item => item.owner).filter(Boolean))
+		let problem
+		let variants = []
+		if (owners.size > 1) {
+			problem = '不同旧图使用了相同的目标 ID，请核对原图后分别重传'
+		} else if (canVerify) {
+			const response = await fetch(`${imagesApi}/v1/${imageId}`, { headers: { Authorization: `Bearer ${token}` }, redirect: 'error' })
+			if (!response.ok) {
+				problem = `查询目标图片失败（HTTP ${response.status}），请核对账号、权限和上传结果`
+			} else {
+				const { success, result } = await response.json()
+				if (success !== true || result?.id !== imageId || result.draft || result.requireSignedURLs !== false
+					|| typeof result.uploaded !== 'string' || !result.uploaded) {
+					problem = '目标图片尚不能公开使用，请核对上传结果'
+				} else if (privateFileName.test(result.filename) || [...owners].some(owner => result.filename?.toLowerCase().includes(owner.toLowerCase()))) {
+					problem = '目标图片的原始文件名仍含用户标识，请更名后重新上传'
+				} else {
+					variants = Array.isArray(result.variants) ? result.variants : []
+				}
+			}
 		}
-		const filename = result.filename?.toLowerCase() ?? ''
-		if (legacyPrefix.test(filename) || filename.includes(owner.toLowerCase())) {
-			throw new Error(`Cloudflare Images 目标图片 ${imageId} 的原始文件名仍含用户标识，请修改原图文件名后重新上传`)
+		for (const { _id, deliveryAccount } of references) {
+			// Cloudflare 的交付账号标识与 API 账号 ID 不同，以受信接口返回的公开地址核对历史 URL。
+			const accountMismatch = deliveryAccount && canVerify && !variants.some(url =>
+				typeof url === 'string' && url.startsWith(`https://imagedelivery.net/${deliveryAccount}/${imageId}/`),
+			)
+			if (problem || accountMismatch) {
+				console.error('feed-groups', _id.toString(), '需要人工处理：', problem ?? '封面交付地址不属于当前账号，请核对原图')
+				blocked++
+			}
 		}
 	}
-	for (const { _id, customCover, newCover } of changes) {
-		const result = await groups.updateOne({ _id, customCover }, { $set: { customCover: newCover } })
-		if (!result.matchedCount) throw new Error(`feed-groups 记录 ${_id} 在迁移期间发生变化，请暂停分组写入后重跑`)
+	if (referencesById.size && !canVerify) {
+		const message = '核对非空分组封面需要设置 CF_IMAGES_ENDPOINT_URL 和 CF_IMAGES_TOKEN'
+		if (!listOnly) throw new Error(message)
+		console.info(message)
 	}
-	if (await groups.findOne({ customCover: legacyPrefix }, { projection: { _id: 1 } })) {
-		throw new Error('feed-groups 仍有旧封面，请暂停分组写入后重跑')
+	if (blocked) throw new Error(`共有 ${blocked} 条动态分组封面需要人工处理，请按记录 _id 核对后重跑`)
+	if (listOnly) return pending
+
+	for (const [imageId, references] of referencesById) {
+		for (const { _id, customCover } of references) {
+			if (customCover === imageId) continue
+			const updated = await groups.updateOne({ _id, customCover }, { $set: { customCover: imageId } })
+			if (!updated.matchedCount) throw new Error(`feed-groups 记录 ${_id} 在迁移期间发生变化，请暂停分组写入后重跑`)
+		}
 	}
-	return changes.length
+	return pending
+}
+
+/** 把编辑分组已有的封面权限迁到独立路径。迁移结束后，管理员可以单独撤销这项权限。 */
+async function migrateFeedGroupCoverPermissions(db) {
+	const migrations = db.collection('schema-migrations')
+	const marker = 'feed-group-cover-permission-pr119'
+	if (await migrations.findOne({ _id: marker })) return 0
+
+	const editPath = '/feed/createOrEditFeedGroupInfo'
+	const coverPath = '/feed/updateFeedGroupCover'
+	const apiPaths = db.collection('rbac-api-lists')
+	const roles = db.collection('rbac-roles')
+	if (!await apiPaths.findOne({ apiPath: coverPath }, { projection: { _id: 1 } })) {
+		const inheritedFields = await apiPaths.findOne({ apiPath: editPath }, {
+			projection: { _id: 0, apiPathType: 1, apiPathColor: 1, creatorUuid: 1, lastEditorUuid: 1 },
+		})
+		if (inheritedFields) {
+			if (!inheritedFields.creatorUuid || !inheritedFields.lastEditorUuid) {
+				throw new Error('原动态分组编辑接口缺少 RBAC 管理者，请修复原登记或在控制台登记封面更新接口后重跑')
+			}
+			const now = Date.now()
+			await apiPaths.updateOne({ apiPath: coverPath }, { $setOnInsert: {
+				...inheritedFields, apiPathUuid: randomUUID(), apiPathDescription: '更新动态分组封面',
+				createDateTime: now, editDateTime: now,
+			} }, { upsert: true })
+		} else if (await roles.findOne({ apiPathPermissions: { $in: [editPath, coverPath] } }, { projection: { _id: 1 } })) {
+			throw new Error('角色含有动态分组编辑或封面权限，但缺少对应的 RBAC 路径登记，请在控制台登记原编辑或封面更新接口后重跑')
+		}
+	}
+	const result = await roles.updateMany({ apiPathPermissions: editPath }, { $addToSet: { apiPathPermissions: coverPath } })
+	await migrations.updateOne({ _id: marker }, { $setOnInsert: { completedAt: new Date() } }, { upsert: true })
+	return result.modifiedCount
 }
 
 /** 用验证码创建时间补齐旧记录的校验计数日期。 */
@@ -499,6 +569,7 @@ async function migrateMongoDB(listFeedGroupCovers = false) {
 		}
 		console.info(database, '本次迁移的动态分组封面引用数', await migrateFeedGroupCovers(db))
 		console.info(database, '本次回填创建者和成员 UID 的动态分组数', await migrateFeedGroupUids(db))
+		console.info(database, '本次追加动态分组封面权限的角色数', await migrateFeedGroupCoverPermissions(db))
 		const commentsChanged = await migrateCommentVotes(db)
 		console.info(database, commentsChanged ? '评论赞踩记录迁移完成' : '评论赞踩记录已迁移')
 		console.info(database, '本次移除旧计数字段的评论及已删除评论数', await removeCommentVoteRecountFields(db))

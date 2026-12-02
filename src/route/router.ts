@@ -47,7 +47,7 @@ import { createVideoTagController, getVideoTagByTagIdController, searchVideoTagC
 import { emitVideoUpvoteController, cancelVideoUpvoteController, emitVideoDownvoteController, cancelVideoDownvoteController } from '../controller/VideoVoteController.js'
 import { adminGetUserRolesByUidController, adminUpdateUserRoleController, createRbacApiPathController, createRbacRoleController, deleteRbacApiPathController, deleteRbacRoleController, getRbacApiPathController, getRbacRoleController, updateApiPathPermissionsForRoleController } from '../controller/RbacController.js'
 import { getStgEnvBackEndSecretController } from '../controller/ConsoleSecretController.js'
-import { addNewUid2FeedGroupController, administratorApproveFeedGroupInfoChangeController, administratorDeleteFeedGroupController, createFeedGroupController, createOrEditFeedGroupInfoController, deleteFeedGroupController, followingUploaderController, getFeedContentController, getFeedGroupCoverUploadSignedUrlController, getFeedGroupListController, getFollowerListController, getFollowingListController, getFollowStatsController, removeUidFromFeedGroupController, unfollowingUploaderController } from '../controller/FeedController.js'
+import { addNewUid2FeedGroupController, administratorApproveFeedGroupInfoChangeController, administratorDeleteFeedGroupController, createFeedGroupController, createOrEditFeedGroupInfoController, deleteFeedGroupController, followingUploaderController, getFeedContentController, getFeedGroupCoverUploadSignedUrlController, updateFeedGroupCoverController, getFeedGroupListController, getFollowerListController, getFollowingListController, getFollowStatsController, removeUidFromFeedGroupController, unfollowingUploaderController } from '../controller/FeedController.js'
 import { addRegexController, blockKeywordController, blockTagController, blockUserByUidController, getBlockListController, hideUserByUidController, removeRegexController, showUserByUidController, unblockKeywordController, unblockTagController, unblockUserByUidController } from '../controller/BlockController.js'
 
 const router = new Router()
@@ -701,8 +701,7 @@ router.post('/feed/createFeedGroup', createFeedGroupController) // 创建动态�
 // cookie: uuid, token
 // {
 // 	"feedGroupName": "test",
-// 	"withUidList": [1, 2],
-// 	"withCustomCoverUrl": "xxxxxxxxxxxxxxxxxxxxxxxxxx"
+// 	"withUidList": [1, 2]
 // }
 
 router.post('/feed/addNewUid2FeedGroup', addNewUid2FeedGroupController) // 向一个动态分组中添加新的 UID
@@ -728,17 +727,24 @@ router.delete('/feed/deleteFeedGroup', deleteFeedGroupController) // 删除动�
 // 	"feedGroupUuid": "xxxxxxxxxxxxxxxxxxxxx"
 // }
 
-router.get('/feed/getFeedGroupCoverUploadSignedUrl', getFeedGroupCoverUploadSignedUrlController) // 获取用于用户上传头像的预签名 URL, 上传限时 60 秒
+router.get('/feed/getFeedGroupCoverUploadSignedUrl', getFeedGroupCoverUploadSignedUrlController) // 获取动态分组封面上传地址和图片 ID，上传地址有效期 11 分钟
 // https://localhost:30000/feed/getFeedGroupCoverUploadSignedUrl
 // cookie: uuid, token
+
+router.post('/feed/updateFeedGroupCover', updateFeedGroupCoverController) // 更换动态分组封面，空字符串恢复默认封面
+// https://localhost:30000/feed/updateFeedGroupCover
+// cookie: uuid, token
+// {
+// 	"feedGroupUuid": "xxxxxxxxxxxxxxxxxxxxx",
+// 	"coverImageId": "feed-group-cover-0123456789abcdef0123456789abcdef-1760000000000"
+// }
 
 router.post('/feed/createOrEditFeedGroupInfo', createOrEditFeedGroupInfoController) // 更新已有动态分组的信息
 // https://localhost:30000/feed/createOrEditFeedGroupInfo
 // cookie: uuid, token
 // {
 // 	"feedGroupUuid": "xxxxxxxxxxxxxxxxxxxxx",
-// 	"feedGroupName": "xxxxx",
-// 	"feedGroupCustomCoverUrl": "xxxxxxxxxxxxxxxxxxxxxxxxxxx",
+// 	"feedGroupName": "xxxxx"
 // }
 
 router.post('/feed/administratorApproveFeedGroupInfoChange', administratorApproveFeedGroupInfoChangeController) // 管理员通过动态分组信息更新审核

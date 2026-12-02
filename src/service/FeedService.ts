@@ -1,5 +1,5 @@
 import { ClientSession, InferSchemaType, PipelineStage } from 'mongoose'
-import { AddNewUid2FeedGroupRequestDto, AddNewUid2FeedGroupResponseDto, AdministratorApproveFeedGroupInfoChangeRequestDto, AdministratorApproveFeedGroupInfoChangeResponseDto, AdministratorDeleteFeedGroupRequestDto, AdministratorDeleteFeedGroupResponseDto, CreateFeedGroupRequestDto, CreateFeedGroupResponseDto, CreateOrEditFeedGroupInfoRequestDto, CreateOrEditFeedGroupInfoResponseDto, DeleteFeedGroupRequestDto, DeleteFeedGroupResponseDto, FOLLOWING_TYPE, type FeedGroup as PublicFeedGroup, FollowingUploaderRequestDto, FollowingUploaderResponseDto, GetFeedContentRequestDto, GetFeedContentResponseDto, GetFeedGroupCoverUploadSignedUrlResponseDto, GetFeedGroupListResponseDto, GetFollowListRequestDto, GetFollowListResponseDto, GetFollowStatsRequestDto, GetFollowStatsResponseDto, RemoveUidFromFeedGroupRequestDto, RemoveUidFromFeedGroupResponseDto, UnfollowingUploaderRequestDto, UnfollowingUploaderResponseDto } from '../controller/FeedControllerDto.js'
+import { AddNewUid2FeedGroupRequestDto, AddNewUid2FeedGroupResponseDto, AdministratorApproveFeedGroupInfoChangeRequestDto, AdministratorApproveFeedGroupInfoChangeResponseDto, AdministratorDeleteFeedGroupRequestDto, AdministratorDeleteFeedGroupResponseDto, CreateFeedGroupRequestDto, CreateFeedGroupResponseDto, CreateOrEditFeedGroupInfoRequestDto, CreateOrEditFeedGroupInfoResponseDto, DeleteFeedGroupRequestDto, DeleteFeedGroupResponseDto, FOLLOWING_TYPE, type FeedGroup as PublicFeedGroup, FollowingUploaderRequestDto, FollowingUploaderResponseDto, GetFeedContentRequestDto, GetFeedContentResponseDto, GetFeedGroupCoverUploadSignedUrlResponseDto, UpdateFeedGroupCoverRequestDto, UpdateFeedGroupCoverResponseDto, GetFeedGroupListResponseDto, GetFollowListRequestDto, GetFollowListResponseDto, GetFollowStatsRequestDto, GetFollowStatsResponseDto, RemoveUidFromFeedGroupRequestDto, RemoveUidFromFeedGroupResponseDto, UnfollowingUploaderRequestDto, UnfollowingUploaderResponseDto } from '../controller/FeedControllerDto.js'
 import { FeedGroupSchema, FollowingSchema, UnfollowingSchema } from '../dbPool/schema/FeedSchema.js'
 import { UserAuthSchema, UserSettingsSchema } from '../dbPool/schema/UserSchema.js'
 import { checkUserExistsByUuidService, checkUserTokenByUuidService, getUserUid, getUserUuid } from './UserService.js'
@@ -232,7 +232,7 @@ export const createFeedGroupService = async (createFeedGroupRequest: CreateFeedG
 			return { success: false, tooManyUidInOnce: false, message: '创建动态分组失败，非法用户' }
 		}
 
-		const { feedGroupName, withUidList = [], withCustomCoverUrl } = createFeedGroupRequest
+		const { feedGroupName, withUidList = [] } = createFeedGroupRequest
 		if (withUidList.length > 50) {
 			logging('ERROR', '创建动态分组失败，一次性添加的 UID 太多了')
 			return { success: false, tooManyUidInOnce: true, message: '创建动态分组失败，一次性添加的 UID 太多了' }
@@ -273,7 +273,7 @@ export const createFeedGroupService = async (createFeedGroupRequest: CreateFeedG
 			feedGroupCreatorUid,
 			uuidList: memberUuids,
 			uidList: requestedUids,
-			customCover: withCustomCoverUrl,
+			customCover: '',
 			isUpdatedAfterReview: true,
 			createDateTime: now,
 			editDateTime: now,
@@ -286,7 +286,7 @@ export const createFeedGroupService = async (createFeedGroupRequest: CreateFeedG
 			return { success: false, tooManyUidInOnce: false, message: '创建动态分组失败，插入数据失败' }
 		}
 
-		return { success: true, tooManyUidInOnce: false, message: '创建动态分组成功。' }
+		return { success: true, tooManyUidInOnce: false, feedGroupUuid, message: '创建动态分组成功。' }
 	} catch (error) {
 		logging('ERROR', '创建动态分组时出错：未知原因。', error)
 		return { success: false, tooManyUidInOnce: false, message: '创建动态分组时出错：未知原因。' }
@@ -537,8 +537,65 @@ export const getFeedGroupCoverUploadSignedUrlService = async (uuid: string, toke
 }
 
 /**
- * 更新已有动态分组的信息
- * 更新动态分组的名称或者头像 URL 都是这个接口
+ * 更新自己创建的动态分组的封面，传空字符串恢复默认封面
+ * @param request 分组 UUID 和官方上传完成的封面图片 ID
+ * @param uuid 当前用户的 UUID
+ * @param token 登录凭据
+ * @returns 封面修改结果
+ */
+export const updateFeedGroupCoverService = async (request: UpdateFeedGroupCoverRequestDto, uuid: string, token: string): Promise<UpdateFeedGroupCoverResponseDto> => {
+	try {
+		const { feedGroupUuid, coverImageId } = request ?? {}
+		if (typeof feedGroupUuid !== 'string' || !feedGroupUuid || typeof coverImageId !== 'string') {
+			return { success: false, message: '请提供分组 UUID 和封面图片 ID，恢复默认封面请传空字符串' }
+		}
+		if (!(await checkUserTokenByUuidService(uuid, token)).success) {
+			return { success: false, message: '更换动态分组封面失败，用户校验未通过' }
+		}
+		if (coverImageId !== '') {
+			if (!/^feed-group-cover-[A-Za-z0-9]{32}-\d+$/.test(coverImageId)) {
+				return { success: false, message: '请使用本站分组封面上传接口返回的图片 ID' }
+			}
+			// 签发上传地址时图片还是草稿，保存前向本站的 Cloudflare 账号确认上传已完成。
+			const imagesApi = process.env.CF_IMAGES_ENDPOINT_URL?.match(/^(https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/[a-z0-9]+\/images)\/v2\/direct_upload\/?$/i)?.[1]
+			const imagesToken = process.env.CF_IMAGES_TOKEN
+			if (!imagesApi || !imagesToken) {
+				throw new Error('分组封面校验缺少 Cloudflare Images 账号配置')
+			}
+			const response = await fetch(`${imagesApi}/v1/${coverImageId}`, {
+				headers: { Authorization: `Bearer ${imagesToken}` },
+				redirect: 'error',
+			})
+			if (response.status === 404) {
+				return { success: false, message: '未找到已上传的分组封面' }
+			}
+			if (!response.ok) {
+				throw new Error(`查询分组封面上传状态失败（HTTP ${response.status}）`)
+			}
+			const { success, result } = await response.json()
+			if (success !== true || result?.id !== coverImageId || result.draft || result.requireSignedURLs !== false
+				|| typeof result.uploaded !== 'string' || !result.uploaded) {
+				return { success: false, message: '分组封面尚未完成上传或无法公开使用' }
+			}
+		}
+
+		const { schemaInstance, collectionName } = FeedGroupSchema
+		type FeedGroup = InferSchemaType<typeof schemaInstance>
+		const where: QueryType<FeedGroup> = { feedGroupUuid, feedGroupCreatorUuid: uuid }
+		const update: UpdateType<FeedGroup> = { customCover: coverImageId, isUpdatedAfterReview: true, editDateTime: Date.now() }
+		const updated = await findOneAndUpdateData4MongoDB<FeedGroup>(where, update, schemaInstance, collectionName, { projection: { _id: 1 } }, false)
+		if (!updated.success || !updated.result) {
+			return { success: false, message: '分组不存在或不属于当前用户' }
+		}
+		return { success: true, message: '更新动态分组封面成功' }
+	} catch (error) {
+		logging('ERROR', '更新动态分组封面失败', error)
+		return { success: false, message: '更新动态分组封面失败' }
+	}
+}
+
+/**
+ * 更新已有动态分组的名称
  *
  * @param createOrEditFeedGroupInfoRequest 更新动态分组信息的请求载荷
  * @param uuid 用户的 UUID
@@ -557,7 +614,7 @@ export const createOrEditFeedGroupInfoService = async (createOrEditFeedGroupInfo
 			return { success: false, message: '创建或更新动态分组信息失败，非法用户' }
 		}
 
-		const { feedGroupUuid, feedGroupName, feedGroupCustomCoverUrl } = createOrEditFeedGroupInfoRequest
+		const { feedGroupUuid, feedGroupName } = createOrEditFeedGroupInfoRequest
 		const { collectionName: feedGroupCollectionName, schemaInstance: feedGroupSchemaInstance } = FeedGroupSchema
 		type FeedGroup = InferSchemaType<typeof feedGroupSchemaInstance>
 
@@ -569,7 +626,6 @@ export const createOrEditFeedGroupInfoService = async (createOrEditFeedGroupInfo
 		}
 		const updateFeedGroupData: UpdateType<FeedGroup> = {
 			feedGroupName,
-			customCover: feedGroupCustomCoverUrl,
 			isUpdatedAfterReview: true,
 			editDateTime: now,
 		}
@@ -1176,15 +1232,6 @@ const checkUnfollowingUploaderRequest = (unfollowingUploaderRequest: Unfollowing
 	return (unfollowingUploaderRequest.unfollowingUid !== undefined && unfollowingUploaderRequest.unfollowingUid !== null && unfollowingUploaderRequest.unfollowingUid > 0)
 }
 
-// 本站签发的封面名只能包含随机串和时间戳，其他自定义封面地址仍可使用。
-function isValidFeedGroupCover(cover: unknown): boolean {
-	if (typeof cover !== 'string') {
-		return cover === undefined
-	}
-	const imageNames = cover.match(/feed-group-cover-[\w-]*/gi) ?? []
-	return imageNames.every(name => /^feed-group-cover-[a-z0-9]{32}-\d+$/i.test(name))
-}
-
 /**
  * 校验创建动态分组的请求载荷
  * @param createFeedGroupRequest 创建动态分组的请求载荷
@@ -1193,7 +1240,6 @@ function isValidFeedGroupCover(cover: unknown): boolean {
 const checkCreateFeedGroupRequest = (createFeedGroupRequest: CreateFeedGroupRequestDto): boolean => {
 	return (
 		typeof createFeedGroupRequest.feedGroupName === 'string' && !!createFeedGroupRequest.feedGroupName
-		&& isValidFeedGroupCover(createFeedGroupRequest.withCustomCoverUrl)
 		&& (createFeedGroupRequest.withUidList === undefined || (Array.isArray(createFeedGroupRequest.withUidList)
 			&& createFeedGroupRequest.withUidList.every(uid => Number.isSafeInteger(uid) && uid > 0)))
 	)
@@ -1238,9 +1284,9 @@ const checkDeleteFeedGroupRequest = (deleteFeedGroupRequest: DeleteFeedGroupRequ
  * @returns 合法返回 true, 不合法返回 false
  */
 const checkCreateOrEditFeedGroupInfoRequest = (createOrEditFeedGroupInfoRequest: CreateOrEditFeedGroupInfoRequestDto): boolean => {
-	const { feedGroupUuid, feedGroupName, feedGroupCustomCoverUrl } = createOrEditFeedGroupInfoRequest
+	const { feedGroupUuid, feedGroupName } = createOrEditFeedGroupInfoRequest
 	return typeof feedGroupUuid === 'string' && !!feedGroupUuid
-		&& (feedGroupName === undefined || typeof feedGroupName === 'string') && isValidFeedGroupCover(feedGroupCustomCoverUrl)
+		&& typeof feedGroupName === 'string' && !!feedGroupName
 }
 
 /**

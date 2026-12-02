@@ -1,8 +1,8 @@
 import { limitPageSize, parseInteger } from '../common/ValidTool.js'
-import { addNewUid2FeedGroupService, administratorApproveFeedGroupInfoChangeService, administratorDeleteFeedGroupService, createFeedGroupService, createOrEditFeedGroupInfoService, deleteFeedGroupService, followingUploaderService, getFeedContentService, getFeedGroupCoverUploadSignedUrlService, getFeedGroupListService, getFollowerListService, getFollowingListService, getFollowStatsService, removeUidFromFeedGroupService, unfollowingUploaderService } from '../service/FeedService.js'
+import { addNewUid2FeedGroupService, administratorApproveFeedGroupInfoChangeService, administratorDeleteFeedGroupService, createFeedGroupService, createOrEditFeedGroupInfoService, deleteFeedGroupService, followingUploaderService, getFeedContentService, getFeedGroupCoverUploadSignedUrlService, updateFeedGroupCoverService, getFeedGroupListService, getFollowerListService, getFollowingListService, getFollowStatsService, removeUidFromFeedGroupService, unfollowingUploaderService } from '../service/FeedService.js'
 import { isPassRbacCheck } from '../service/RbacService.js'
 import { koaCtx, koaNext } from '../type/koaTypes.js'
-import { AddNewUid2FeedGroupRequestDto, AdministratorApproveFeedGroupInfoChangeRequestDto, AdministratorDeleteFeedGroupRequestDto, CreateFeedGroupRequestDto, CreateOrEditFeedGroupInfoRequestDto, DeleteFeedGroupRequestDto, FollowingUploaderRequestDto, GetFeedContentRequestDto, GetFollowListRequestDto, GetFollowStatsRequestDto, RemoveUidFromFeedGroupRequestDto, UnfollowingUploaderRequestDto } from './FeedControllerDto.js'
+import { AddNewUid2FeedGroupRequestDto, AdministratorApproveFeedGroupInfoChangeRequestDto, AdministratorDeleteFeedGroupRequestDto, CreateFeedGroupRequestDto, CreateOrEditFeedGroupInfoRequestDto, DeleteFeedGroupRequestDto, FollowingUploaderRequestDto, GetFeedContentRequestDto, GetFollowListRequestDto, GetFollowStatsRequestDto, RemoveUidFromFeedGroupRequestDto, UpdateFeedGroupCoverRequestDto, UnfollowingUploaderRequestDto } from './FeedControllerDto.js'
 
 /**
  * 用户关注一个创作者
@@ -74,7 +74,6 @@ export const createFeedGroupController = async (ctx: koaCtx, next: koaNext) => {
 	const createFeedGroupRequest: CreateFeedGroupRequestDto = {
 		feedGroupName: data.feedGroupName ?? '',
 		withUidList: data.withUidList ?? [],
-		withCustomCoverUrl: data.withCustomCoverUrl ?? '',
 	}
 
 	const feedingUploaderResult = await createFeedGroupService(createFeedGroupRequest, uuid, token)
@@ -150,10 +149,10 @@ export const deleteFeedGroupController = async (ctx: koaCtx, next: koaNext) => {
 }
 
 /**
- * 获取用于用户上传头像的预签名 URL, 上传限时 60 秒
+ * 获取用于上传动态分组封面的预签名 URL，上传地址有效期 11 分钟
  * @param ctx context
  * @param next context
- * @return 获取用于用户上传头像的预签名 URL 的请求响应
+ * @return 获取用于上传动态分组封面的预签名 URL 的请求响应
  */
 export const getFeedGroupCoverUploadSignedUrlController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -163,8 +162,25 @@ export const getFeedGroupCoverUploadSignedUrlController = async (ctx: koaCtx, ne
 }
 
 /**
- * 更新已有动态分组的信息
- * 更新动态分组的名称或者头像 URL 都是这个接口
+ * 更换自己创建的动态分组的封面
+ * @param ctx context
+ * @param next context
+ * @returns 修改动态分组封面的请求响应
+ */
+export const updateFeedGroupCoverController = async (ctx: koaCtx, next: koaNext) => {
+	const uuid = ctx.cookies.get('uuid')
+	const token = ctx.cookies.get('token')
+	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path }, ctx)) {
+		return
+	}
+
+	const request = ctx.request.body as UpdateFeedGroupCoverRequestDto
+	ctx.body = await updateFeedGroupCoverService(request, uuid, token)
+	await next()
+}
+
+/**
+ * 更新已有动态分组的名称
  * @param ctx context
  * @param next context
  * @return 更新动态分组信息的请求响应
@@ -182,7 +198,6 @@ export const createOrEditFeedGroupInfoController = async (ctx: koaCtx, next: koa
 	const createOrEditFeedGroupInfoRequest: CreateOrEditFeedGroupInfoRequestDto = {
 		feedGroupUuid: data.feedGroupUuid ?? '',
 		feedGroupName: data.feedGroupName ?? '',
-		feedGroupCustomCoverUrl: data.feedGroupCustomCoverUrl ?? '',
 	}
 
 	ctx.body = await createOrEditFeedGroupInfoService(createOrEditFeedGroupInfoRequest, uuid, token)
