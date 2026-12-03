@@ -10,7 +10,7 @@ const VideoPartSchema = {
 	videoPartTitle: { type: String, required: true },
 	/** 每 P 视频的链接，历史分 P 使用 */
 	link: String,
-	/** COS 素材标识，新投稿分 P 使用 */
+	/** R2 素材标识，新投稿分 P 使用 */
 	assetId: String,
 	/** 分 P 是否待审核，历史记录缺省时视为已过审 */
 	pendingReview: Boolean,

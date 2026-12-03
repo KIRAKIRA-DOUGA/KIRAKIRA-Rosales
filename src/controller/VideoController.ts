@@ -1,10 +1,11 @@
-import { completeVideoAssetService, issueVideoAssetUploadService, updateVideoAssetJobService } from '../service/VideoAssetService.js'
+import { completeVideoAssetService, getSignedManifestService, getVideoAssetUploadPartService, issueVideoAssetUploadService } from '../service/VideoAssetService.js'
+import { updateCarbonJobService } from '../service/CarbonJobService.js'
 import { isPassRbacCheck } from '../service/RbacService.js'
 import { checkUserTokenByUuidService } from '../service/UserService.js'
 import { approvePendingReviewVideoService, checkVideoExistByKvidService, deleteVideoByKvidService, deleteSelfVideoService, editVideoService, getPendingReviewVideoService, getSelfVideosService, getThumbVideoService, getVideoByKvidService, getVideoByUidRequestService, searchVideoByKeywordService, searchVideoByVideoTagIdService, uploadVideoService, uploaderGetVideoByKvidService } from '../service/VideoService.js'
-import { parseInteger } from '../common/ValidTool.js'
+import { limitPageSize, parseInteger } from '../common/ValidTool.js'
 import { koaCtx, koaNext } from '../type/koaTypes.js'
-import { ApprovePendingReviewVideoRequestDto, CheckVideoExistRequestDto, DeleteVideoRequestDto, EditVideoRequestDto, GetVideoByKvidRequestDto, GetVideoByUidRequestDto, SearchVideoByKeywordRequestDto, SearchVideoByVideoTagIdRequestDto, UploaderGetVideoByKvidRequestDto, UploadVideoRequestDto } from './VideoControllerDto.js'
+import { ApprovePendingReviewVideoRequestDto, CheckVideoExistRequestDto, DeleteVideoRequestDto, EditVideoRequestDto, GetSelfVideosRequestDto, GetVideoByKvidRequestDto, GetVideoByUidRequestDto, SearchVideoByKeywordRequestDto, SearchVideoByVideoTagIdRequestDto, UploaderGetVideoByKvidRequestDto, UploadVideoRequestDto } from './VideoControllerDto.js'
 
 /**
  * 上传视频
@@ -144,16 +145,25 @@ export const getVideoByKvidController = async (ctx: koaCtx, next: koaNext) => {
 }
 
 /**
- * 获取当前登录创作者名下全部稿件及其转码与审核状态
- * @param ctx 包含登录会话 Cookie 的请求上下文
+ * 分页获取当前登录创作者名下的稿件及其转码与审核状态
+ * @param ctx 包含登录会话 Cookie 和分页查询参数的请求上下文
  * @param next 后续中间件
- * @returns 写入创作者稿件状态列表
+ * @returns 写入当前页的创作者稿件状态列表和稿件总数
  */
 export const getSelfVideosController = async (ctx: koaCtx, next: koaNext): Promise<void> => {
 	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
+	// 重复的查询参数会被解析为数组，只取第一个值
+	const page = Array.isArray(ctx.query.page) ? ctx.query.page[0] : ctx.query.page
+	const pageSize = Array.isArray(ctx.query.pageSize) ? ctx.query.pageSize[0] : ctx.query.pageSize
+	const getSelfVideosRequest: GetSelfVideosRequestDto = {
+		pagination: {
+			page: parseInteger(page, 1),
+			pageSize: pageSize === undefined ? 20 : limitPageSize(pageSize),
+		},
+	}
 	ctx.set('Cache-Control', 'private, no-store')
-	ctx.body = await getSelfVideosService(uuid, token)
+	ctx.body = await getSelfVideosService(getSelfVideosRequest, uuid, token)
 	await next()
 }
 
@@ -328,7 +338,7 @@ export const approvePendingReviewVideoController = async (ctx: koaCtx, next: koa
  * 为有投稿权限的用户分配素材上传凭证
  * @param ctx 含会话和素材类型的请求
  * @param next 后续中间件
- * @returns 写入单对象上传凭证
+ * @returns 写入视频分片上传信息或 COS 封面上传凭证
  */
 export const issueVideoAssetUploadController = async (ctx: koaCtx, next: koaNext): Promise<void> => {
 	const uuid = ctx.cookies.get('uuid')
@@ -345,14 +355,40 @@ export const issueVideoAssetUploadController = async (ctx: koaCtx, next: koaNext
 		return
 	}
 
-	const body = (ctx.request.body ?? {}) as { kind?: unknown; assetId?: unknown }
-	ctx.body = await issueVideoAssetUploadService(uuid, token, body.kind, body.assetId)
+	const body = (ctx.request.body ?? {}) as { kind?: unknown; assetId?: unknown; size?: unknown }
+	ctx.body = await issueVideoAssetUploadService(uuid, token, body.kind, body.assetId, body.size)
 	await next()
 }
 
 /**
- * 确认 COS 素材版本并加入多容器并行转码队列
- * @param ctx 含素材 ID、COS 版本 ID 和登录会话的请求
+ * 为有投稿权限的用户签发原片分片的上传地址。
+ * @param ctx 含会话、素材 ID、上传代次和分片编号的请求
+ * @param next 后续中间件
+ * @returns 写入分片预签名地址
+ */
+export const getVideoAssetUploadPartController = async (ctx: koaCtx, next: koaNext): Promise<void> => {
+	const uuid = ctx.cookies.get('uuid')
+	const token = ctx.cookies.get('token')
+	ctx.set('Cache-Control', 'private, no-store')
+
+	if (!uuid || !token || !(await checkUserTokenByUuidService(uuid, token)).success) {
+		ctx.body = { success: false, message: '请先登录' }
+		await next()
+		return
+	}
+
+	if (!await isPassRbacCheck({ uuid, apiPath: '/video/upload' }, ctx)) {
+		return
+	}
+
+	const assetId = ctx.params?.assetId
+	ctx.body = await getVideoAssetUploadPartService(typeof assetId === 'string' ? assetId : '', ctx.request.body, uuid)
+	await next()
+}
+
+/**
+ * 确认 R2 视频或 COS 封面素材并加入转码队列
+ * @param ctx 含素材 ID、R2 分片清单或 COS 版本 ID 和登录会话的请求
  * @param next 后续中间件
  * @returns 写入素材确认结果
  */
@@ -372,18 +408,43 @@ export const completeVideoAssetController = async (ctx: koaCtx, next: koaNext): 
 	}
 
 	const assetId = ctx.params?.assetId
-	const body = (ctx.request.body ?? {}) as { versionId?: unknown }
-	ctx.body = await completeVideoAssetService(typeof assetId === 'string' ? assetId : '', body.versionId, uuid, token)
+	ctx.body = await completeVideoAssetService(typeof assetId === 'string' ? assetId : '', ctx.request.body, uuid, token)
 	await next()
 }
 
 /**
- * 接收转码函数的分档领取或完成回调
- * @param ctx 含云函数凭证和任务状态的请求
+ * 处理 Carbon 分档任务的领取、续租和结果回报
+ * @param ctx 携带 Carbon Bearer 凭证和任务数据的请求
  * @param next 后续中间件
  * @returns 写入领取或处理结果的状态码
  */
 export const updateVideoAssetJobController = async (ctx: koaCtx, next: koaNext): Promise<void> => {
-	ctx.status = await updateVideoAssetJobService(ctx.get('Authorization'), ctx.request.body)
+	const action = ctx.path.endsWith('/claim') ? 'claim' : ctx.path.endsWith('/renew') ? 'renew' : ctx.path.endsWith('/result') ? 'result' : ''
+	const response = await updateCarbonJobService(ctx.get('Authorization'), action, ctx.request.body)
+	ctx.status = response.status
+	if (response.body) {
+		ctx.body = response.body
+	}
+	await next()
+}
+
+/**
+ * 返回带腾讯云 CDN Type D 分片签名的 DASH 主清单。
+ * @param ctx 含素材 ID、过期时间和网关令牌的请求上下文
+ * @param next 后续中间件
+ * @returns 写入 MPD 或 403 响应
+ */
+export const getVideoManifestController = async (ctx: koaCtx, next: koaNext): Promise<void> => {
+	const expires = typeof ctx.query.e === 'string' ? Number(ctx.query.e) : NaN
+	const token = typeof ctx.query.token === 'string' ? ctx.query.token : ''
+	const assetId = typeof ctx.params.assetId === 'string' ? ctx.params.assetId : ''
+	const manifest = await getSignedManifestService(assetId, expires, token)
+	if (!manifest) {
+		ctx.status = 403
+	} else {
+		ctx.type = 'application/dash+xml'
+		ctx.set('Cache-Control', 'private, no-store')
+		ctx.body = manifest
+	}
 	await next()
 }

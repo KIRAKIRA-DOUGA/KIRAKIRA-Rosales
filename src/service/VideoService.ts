@@ -3,8 +3,8 @@ import { ClientSession, InferSchemaType, PipelineStage } from 'mongoose'
 import { abortAndEndSession, commitAndEndSession, createAndStartSession } from '../common/MongoDBSessionTool.js'
 import { isEmptyObject } from '../common/ObjectTool.js'
 import { CreateOrUpdateBrowsingHistoryRequestDto } from '../controller/BrowsingHistoryControllerDto.js'
-import { ApprovePendingReviewVideoRequestDto, ApprovePendingReviewVideoResponseDto, CheckVideoBlockedByKvidResponseDto, CheckVideoExistRequestDto, CheckVideoExistResponseDto, DeleteVideoRequestDto, DeleteVideoResponseDto, EditVideoPartDto, EditVideoRequestDto, EditVideoResponseDto, GetSelfVideosResponseDto, GetVideoByKvidRequestDto, GetVideoByKvidResponseDto, GetVideoByUidRequestDto, GetVideoByUidResponseDto, PendingReviewVideoResponseDto, SearchVideoByKeywordRequestDto, SearchVideoByKeywordResponseDto, SearchVideoByVideoTagIdRequestDto, SearchVideoByVideoTagIdResponseDto, ThumbVideoResponseDto, UploaderGetVideoByKvidRequestDto, UploaderGetVideoByKvidResponseDto, UploadVideoRequestDto, UploadVideoResponseDto } from '../controller/VideoControllerDto.js'
-import { DbPoolOptions, deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, findOneAndUpdateWithOperators4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB, findOneAndPlusByMongodbId, insertIfNotExist, isQueryResultsEmpty } from '../dbPool/DbClusterPool.js'
+import { ApprovePendingReviewVideoRequestDto, ApprovePendingReviewVideoResponseDto, CheckVideoBlockedByKvidResponseDto, CheckVideoExistRequestDto, CheckVideoExistResponseDto, DeleteVideoRequestDto, DeleteVideoResponseDto, EditVideoPartDto, EditVideoRequestDto, EditVideoResponseDto, GetSelfVideosRequestDto, GetSelfVideosResponseDto, GetVideoByKvidRequestDto, GetVideoByKvidResponseDto, GetVideoByUidRequestDto, GetVideoByUidResponseDto, PendingReviewVideoResponseDto, SearchVideoByKeywordRequestDto, SearchVideoByKeywordResponseDto, SearchVideoByVideoTagIdRequestDto, SearchVideoByVideoTagIdResponseDto, ThumbVideoResponseDto, UploaderGetVideoByKvidRequestDto, UploaderGetVideoByKvidResponseDto, UploadVideoRequestDto, UploadVideoResponseDto } from '../controller/VideoControllerDto.js'
+import { DbPoolOptions, countDataFromMongoDB, deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, findOneAndUpdateWithOperators4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB, findOneAndPlusByMongodbId, insertIfNotExist, isQueryResultsEmpty } from '../dbPool/DbClusterPool.js'
 import { OrderByType, QueryType, SelectType, UpdateType } from '../dbPool/DbClusterPoolTypes.js'
 import { UserInfoSchema } from '../dbPool/schema/UserSchema.js'
 import { VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
@@ -23,7 +23,7 @@ import { getTodayBeginTimestampAndEndTimestamp } from '../common/DateTool.js'
 import { bindVideoAssetsService, getVideoPartLinksService, summarizeCreatorVideoStatusService, validateVideoAssetsService } from './VideoAssetService.js'
 
 /**
- * 使用 COS 视频素材创建待审核稿件。重复提交同一批素材时返回已绑定稿件的 KVID
+ * 使用 R2 视频素材创建待审核稿件。重复提交同一批素材时返回已绑定稿件的 KVID
  * @param uploadVideoRequest 上传视频请求携带的请求载荷
  * @param uuid 当前登录用户的私有 UUID
  * @param token 当前登录用户的会话凭证
@@ -137,7 +137,7 @@ export const uploadVideoService = async (uploadVideoRequest: UploadVideoRequestD
 }
 
 /**
- * 编辑视频信息。请求携带分 P 列表时按期望顺序重排、重命名、删除并追加分 P，新增分 P 必须为 COS 素材且转为待审核状态，其余分 P 保持公开。
+ * 编辑视频信息。请求携带分 P 列表时按期望顺序重排、重命名、删除并追加分 P，新增分 P 必须为 R2 素材且转为待审核状态，其余分 P 保持公开。
  * @param editVideoRequest 编辑视频信息的请求载荷
  * @param uploaderUuid 视频发布者 UUID
  * @param uploaderToken 视频发布者 token
@@ -244,7 +244,7 @@ export const editVideoService = async (editVideoRequest: EditVideoRequestDto, up
 				)
 				if (foundIndex === -1) {
 					if (!item.assetId) {
-						return { success: false, message: '编辑视频信息失败，新增分 P 必须使用 COS 素材' }
+						return { success: false, message: '编辑视频信息失败，新增分 P 必须使用 R2 素材' }
 					}
 					matchedParts.push({ item })
 					newAssetIds.push(item.assetId)
@@ -309,7 +309,7 @@ export const editVideoService = async (editVideoRequest: EditVideoRequestDto, up
 				return { success: false, message: '已发布稿件至少需要保留一个已过审分 P' }
 			}
 
-			// 已发布稿件删除分 P 后，若剩余已过审分 P 全部为 COS 素材则按实测时长重算总时长，否则保留原时长。
+			// 已发布稿件删除分 P 后，若剩余已过审分 P 全部为 R2 素材则按实测时长重算总时长，否则保留原时长。
 			if (videoPublished && removedParts.length > 0) {
 				const approvedParts = nextParts.filter(part => part.pendingReview !== true)
 				if (approvedParts.length > 0 && approvedParts.every(part => part.assetId)) {
@@ -1296,15 +1296,21 @@ const archiveAndDeleteVideo = async (videoId: number, operatorUid: number, opera
 
 
 /**
- * 获取当前登录创作者名下全部稿件及其转码/审核状态
+ * 分页获取当前登录创作者名下的稿件及其转码/审核状态
+ * @param getSelfVideosRequest 分页获取创作者稿件的请求载荷
  * @param uuid 当前登录用户的私有 UUID
  * @param token 当前登录用户的会话凭证
- * @returns 创作者稿件状态列表
+ * @returns 当前页的创作者稿件状态列表和稿件总数
  */
-export const getSelfVideosService = async (uuid?: string, token?: string): Promise<GetSelfVideosResponseDto> => {
+export const getSelfVideosService = async (getSelfVideosRequest: GetSelfVideosRequestDto, uuid?: string, token?: string): Promise<GetSelfVideosResponseDto> => {
 	try {
 		if (!uuid || !token || !(await checkUserTokenByUuidService(uuid, token)).success) {
 			return { success: false, message: '请先登录', videosCount: 0, videos: [] }
+		}
+
+		const { page, pageSize } = getSelfVideosRequest.pagination
+		if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(pageSize) || pageSize < 1) {
+			return { success: false, message: '获取我的投稿列表失败，分页参数不合法', videosCount: 0, videos: [] }
 		}
 
 		const { collectionName, schemaInstance } = VideoSchema
@@ -1324,9 +1330,14 @@ export const getSelfVideosService = async (uuid?: string, token?: string): Promi
 			videoPart: 1,
 			coverAssetId: 1,
 		}
-		const orderBy: OrderByType<Video> = { uploadDate: -1 }
-		const result = await selectDataFromMongoDB<Video>(where, select, schemaInstance, collectionName, { readPreference: 'primary' }, orderBy)
-		if (!result.success || !result.result) {
+		// uploadDate 可能重复，追加唯一的 videoId 作为次排序键，保证翻页时不重复、不遗漏
+		const orderBy: OrderByType<Video> = { uploadDate: -1, videoId: -1 }
+		// 稿件总数与当前页使用同一主节点读取，避免副本延迟导致总数与列表不一致
+		const [countResult, result] = await Promise.all([
+			countDataFromMongoDB<Video>(where, schemaInstance, collectionName, { readPreference: 'primary' }),
+			selectDataFromMongoDB<Video>(where, select, schemaInstance, collectionName, { readPreference: 'primary' }, orderBy, { page, pageSize }),
+		])
+		if (!countResult.success || countResult.result === undefined || !result.success || !result.result) {
 			logging('ERROR', '获取我的投稿列表失败', result.error instanceof Error ? result.error : undefined, { message: result.message })
 			return { success: false, message: '获取我的投稿列表失败', videosCount: 0, videos: [] }
 		}
@@ -1348,7 +1359,7 @@ export const getSelfVideosService = async (uuid?: string, token?: string): Promi
 		return {
 			success: true,
 			message: '获取我的投稿列表成功',
-			videosCount: videos.length,
+			videosCount: countResult.result,
 			videos,
 		}
 	} catch (error) {
@@ -1573,7 +1584,7 @@ export const approvePendingReviewVideoService = async (approvePendingReviewVideo
 				videoPart: approvedParts,
 				editDateTime: nowDate,
 			}
-			// 全部分 P 都是 COS 素材时按实测时长重算总时长；否则在原时长上累加新增分 P 的实测时长，避免丢失历史分 P 的时长。
+			// 全部分 P 都是 R2 素材时按实测时长重算总时长；否则在原时长上累加新增分 P 的实测时长，避免丢失历史分 P 的时长。
 			const allAssetIds = approvedParts.map(part => part.assetId).filter((id): id is string => Boolean(id))
 			if (approvedParts.length && allAssetIds.length === approvedParts.length) {
 				const allReady = await selectDataFromMongoDB<Asset>(
@@ -1702,7 +1713,7 @@ const recordVideoWatchAndIncrementCount = async (videoId: number, uuid: string):
 }
 
 /**
- * 检查新投稿参数和各分 P 的 COS 素材 ID
+ * 检查新投稿参数和各分 P 的 R2 素材 ID
  * @param uploadVideoRequest 上传视频请求携带的请求载荷
  * @returns 检查结果，合法返回 true，不合法返回 false
  */

@@ -20,7 +20,7 @@ KIRAKIRA-Rosales 由 TypeScript 编写。因为 TypeScript 的类型检查能够
 后端的生产环境部署在 AWS 的 EKS 集群中。
 后端依赖于一个 MongoDB 数据库集群和一个 Elasticsearch 搜索引擎集群，它们同样部署在 AWS EKS 中。
 
-MongoDB 和 Elasticsearch 使用挂载在 AWS EKS 上的 AWS EBS（Elastic Block Store）块存储。新投稿统一使用腾讯云 COS 上传视频与封面、SCF 处理素材以及 DASH 签名播放。历史稿件沿用已保存的媒体链接，头像和动态分组封面使用 Cloudflare Images。
+MongoDB 和 Elasticsearch 使用挂载在 AWS EKS 上的 AWS EBS（Elastic Block Store）块存储。新投稿使用两个 Cloudflare R2 桶分别保存原片和 DASH 产物，Rosales 负责任务状态与主 MPD，worker 按 `scripts/video/dash.py` 的规则压制，腾讯云 CDN 使用 Type D 鉴权直接回源 DASH 桶分发视频。腾讯云 COS 仅保存图片和封面，头像和动态分组封面使用 Cloudflare Images。
 
 [![](https://img.shields.io/badge/-JavaScript-F7DF1E?style=flat-square&logo=javascript&logoColor=black)](https://tc39.es)
 [![](https://img.shields.io/badge/-TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
@@ -401,12 +401,6 @@ try {
 ## 四、API 文档
 请参考路由文件 `src\route\router.ts`
 
-新投稿通过 `POST /video/asset/upload` 获取 COS 临时上传凭证，上传完成后调用 `POST /video/asset/:assetId/complete` 确认素材版本，再通过 `POST /video/upload` 提交各分 P 的 `assetId`，封面可使用上传返回的地址或 `default`。已上传到旧入口但尚未提交的素材需要重新通过 COS 上传。
-
-`POST /video/edit` 可通过 `videoPart` 指定完整分 P 的顺序和标题，支持重命名、重排、删除和新增分 P。省略该字段时保留原分 P。已有分 P 按 `assetId` 或历史 `link` 匹配，新增分 P 使用 COS 素材。已发布稿件须保留至少一个已过审分 P，新增分 P 审核通过后才对公众展示。
-
-创作者可在 `GET /video/uploaderGetVideoByKvid` 查看待审核分 P，在 `GET /video/self` 查看待审核分 P 数量。管理员通过 `GET /video/pending` 查看待审核稿件及包含待审核分 P 的已发布稿件，在新增分 P 基础档转码就绪后通过 `POST /video/pending/approved` 公开这些分 P 并更新稿件总时长。
-
 ## 五、构建与部署
 您可以在本地测试运行本项目，或者简单的将其构建并部署在一个服务器实例中。
 您可也可将其打包为容器镜像，然后在 Docker 或其他 Docker 兼容程序上运行。
@@ -460,11 +454,13 @@ docker buildx build --platform linux/amd64,linux/arm64 -t <username>/<repo-name>
 > [!IMPORTANT]
 > 生产环境及容器镜像环境也不要忘记配置环境变量！
 
-#### 腾讯云视频投稿
+#### R2 视频投稿与腾讯云 CDN 播放
 
-1. 配置启用版本控制的私有 COS 桶、前端上传所需的 CORS、用于签发 STS 的 CAM 子账号以及为 DASH 分片启用 Type D 签名的 CDN。CDN 回源只读取播放产物和封面。
-2. 使用 [`scripts/video`](../scripts/video) 部署异步转码函数 `index.main_handler` 和同步签名清单函数 `playback.main_handler`。转码函数使用 `VIDEO_JOB_URL` 回调后端的 `/video/asset/job`，与后端共享 `VIDEO_WORKER_SECRET`。清单函数与后端共享 `VIDEO_PLAYBACK_SECRET`，与 CDN 共享 `VIDEO_CDN_KEY`。
-3. 按 [`.env.template`](../.env.template) 为后端配置 COS、STS、SCF、媒体域名、默认封面和清单域名。先准备腾讯云资源，再协调上线后端和使用 COS 投稿接口的前端。
+1. 配置两个 R2 桶。私有原片桶存放 `source/`，通过 R2 S3 API 上传及读取，上传 CORS 允许投稿站点发起 PUT 并暴露 `ETag`。独立 DASH 桶存放 `dash/`，绑定 HTTPS 自定义域名供腾讯云 CDN 直接回源。腾讯云 CDN 的 Type D 鉴权在加速域名生效，CDN 回源请求加入 `x-auth-origin`，Cloudflare WAF 仅允许携带匹配请求头的源站请求。COS 继续处理封面。
+2. 使用 [`scripts/video/dash.py`](../scripts/video/dash.py) 作为唯一编码规则来源，部署 Carbon 或 Rosales 内部 worker，通过 `/video/asset/carbon/jobs/{claim,renew,result}` 领取、续租和回报分档任务。`claim` 接受空对象或携带已缓存原片的 `sourceKey`，优先领取该原片余下的档位，再继续读取队列。原片缓存限定在本次 Machine 运行内，跨 Machine 重试时重新下载。
+3. 按 [`.env.template`](../.env.template) 配置 `VIDEO_R2_SOURCE_BUCKET`、`VIDEO_R2_DASH_BUCKET`、R2 S3 凭证、腾讯云 CDN（`VIDEO_CDN_ORIGIN`、`VIDEO_CDN_KEY`、`VIDEO_CDN_TTL_SECONDS`）、封面 COS 和 worker Bearer 凭证。两个桶使用同一 R2 账户端点，Rosales 凭证需能在原片桶进行分片上传和确认，并能在 DASH 桶读写 MPD。
+4. 将 `VIDEO_MANIFEST_ORIGIN` 配置为 Rosales API 的对外 HTTPS 域名。该域名下的 `/video/asset/:assetId/manifest` 从 R2 读取已发布主 MPD，将 `SegmentTemplate` 展开为 `SegmentList`，为初始化文件和媒体分片生成腾讯云 CDN Type D 签名 URL（`sign = md5(key + path + t)`，十进制签发时间戳 `t`）。腾讯云 CDN 控制台配置的 Type D 有效时长须与 `VIDEO_CDN_TTL_SECONDS` 一致，避免分片提前过期或超出清单有效期。播放素材使用已发布的 R2 主清单。
+5. 要启用后台按需压制，配置 `FLY_APP_NAME`、`FLY_API_TOKEN`、`FLY_IMAGE_REF` 和可选的 `FLY_REGION`（默认 `sin`）。Fly App 需先保存 Carbon 的双桶 Secrets，镜像需使用支持双桶的版本。Rosales 默认每 15 秒检查待处理、退避到期或租约过期的任务。有任务时通过 Fly Machines API 创建名为 `carbon-transcode` 的临时实例，队列清空后由 Fly 自动销毁。Rosales 会继续检查已知实例，清理停止超过 60 秒的遗留实例。App 无任务且无已知实例时，每 5 分钟检查一次 Fly。 [Fly Machines API](https://docs.fly.io/machines/api/machines-resource)
 
 ## 六、开源与安全
 * 本项目采用 [GNU Affero General Public License v3.0 only（AGPL-3.0）](../LICENSE)。

@@ -1,3 +1,0 @@
-cos-python-sdk-v5>=1.9.30,<2
-tencentcloud-sdk-python-mps>=3,<4
-Pillow>=11,<13

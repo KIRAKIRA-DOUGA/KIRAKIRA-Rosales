@@ -8,6 +8,7 @@ import { connectMongoDBCluster } from './dbPool/DbClusterPool.js'
 import elasticsearchMiddleware from './middleware/elasticsearchMiddleware.js'
 import router from './route/router.js'
 import { parseInteger } from './common/ValidTool.js'
+import { startCarbonFlyScheduler } from './service/CarbonFlyScheduler.js'
 import { logging } from './service/loggingService.js'
 
 const SERVER_PORT = process.env.SERVER_PORT ? parseInteger(process.env.SERVER_PORT) : 30000 // 从环境变量中获取端口号，如果没获取到，则使用 30000
@@ -43,5 +44,7 @@ const tlsOptions = SERVER_ENV && SERVER_ENV !== 'dev'
 		cert: fs.readFileSync('src/ssl/cert.pem', 'utf8'),
 	}
 const server = https.createServer(tlsOptions, app.callback())
+const stopCarbonFlyScheduler = startCarbonFlyScheduler()
+server.once('close', stopCarbonFlyScheduler)
 server.listen(SERVER_PORT, SERVER_LISTEN_HOST)
 console.info(`KIRAKIRA-Rosales is running at https://localhost:${SERVER_PORT} \n`)

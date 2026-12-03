@@ -20,7 +20,7 @@ export type VideoPartDto = {
 export type UploadVideoRequestDto = {
 	/** 每 P 视频的数据 */
 	videoPart: (Pick<VideoPartDto, 'id' | 'videoPartTitle'> & {
-		/** 腾讯云上传返回的素材 ID */
+		/** R2 上传返回的素材 ID */
 		assetId: string;
 	})[];
 	/** 视频标题 */
@@ -67,7 +67,7 @@ export type UploadVideoResponseDto = {
 export type EditVideoPartDto = {
 	/** 视频分 P 标题 */
 	videoPartTitle: string;
-	/** 腾讯云 COS 素材 ID，新增分 P 时必填 */
+	/** R2 素材 ID，新增分 P 时必填 */
 	assetId?: string;
 	/** 历史分 P 的直链，仅用于匹配稿件已有分 P */
 	link?: string;
@@ -234,7 +234,7 @@ export type UploaderGetVideoByKvidResponseDto = {
 	video?: Omit<VideoInfo, 'videoPart'> & {
 		/** 包含素材标识和待审核状态的创作者分 P 数据 */
 		videoPart: (VideoPartDto & {
-			/** 腾讯云 COS 素材 ID */
+			/** R2 视频素材 ID */
 			assetId?: string;
 			/** 分 P 是否待审核 */
 			pendingReview?: boolean;
@@ -430,16 +430,29 @@ export type SelfVideoItemDto = {
 }
 
 /**
- * 获取当前登录创作者全部稿件状态的请求响应
+ * 分页获取当前登录创作者稿件状态的请求载荷
+ */
+export type GetSelfVideosRequestDto = {
+	/** 分页查询 */
+	pagination: {
+		/** 当前在第几页，从 1 开始 */
+		page: number;
+		/** 一页显示多少条 */
+		pageSize: number;
+	};
+}
+
+/**
+ * 分页获取当前登录创作者稿件状态的请求响应
  */
 export type GetSelfVideosResponseDto = {
 	/** 是否请求成功 */
 	success: boolean;
 	/** 附加的文本消息 */
 	message?: string;
-	/** 稿件总数 */
+	/** 创作者名下的稿件总数（不受分页影响） */
 	videosCount: number;
-	/** 创作者的全部稿件列表 */
+	/** 当前页的稿件列表 */
 	videos: SelfVideoItemDto[];
 }
 
@@ -449,19 +462,29 @@ export type GetSelfVideosResponseDto = {
 export type VideoAssetUploadResponseDto = {
 	/** 是否成功获取上传方式 */
 	success: boolean;
-	/** 视频和封面使用的 COS 上传服务 */
-	provider?: 'cos';
+	/** 视频使用 R2，封面继续使用 COS */
+	provider?: 'r2' | 'cos';
 	/** 失败原因 */
 	message?: string;
 	/** 投稿或续期时使用的素材标识 */
 	assetId?: string;
 	/** 续传时发现源文件已完成上传 */
 	uploaded?: boolean;
-	/** 已确认的 COS 对象版本 ID */
+	/** 已确认的 COS 对象版本 ID，仅封面使用 */
 	versionId?: string;
-	/** COS 地域 */
+	/** R2 上传代次 */
+	uploadId?: string;
+	/** R2 分片上传的标准分片字节数，最后一片可以更小 */
+	partSize?: number;
+	/** R2 分片上传的分片总数 */
+	partCount?: number;
+	/** R2 上传对象的 ETag */
+	etag?: string;
+	/** R2 原片对象大小 */
+	size?: number;
+	/** COS 地域，仅封面使用 */
 	region?: string;
-	/** COS 桶名 */
+	/** COS 桶名，仅封面使用 */
 	bucket?: string;
 	/** 允许写入的唯一对象 */
 	key?: string;
@@ -478,15 +501,43 @@ export type VideoAssetUploadResponseDto = {
 }
 
 /**
- * 确认 COS 素材上传完成的请求参数
+ * R2 已上传分片的编号和 ETag
  */
-export type CompleteVideoAssetRequestDto = {
-	/** COS 对象版本 ID */
-	versionId: string;
+export type VideoAssetUploadPartDto = {
+	/** 从 1 开始的分片编号 */
+	partNumber: number;
+	/** R2 返回的分片 ETag */
+	etag: string;
 }
 
 /**
- * 确认 COS 素材上传完成的响应
+ * 获取一个 R2 分片上传链接的结果
+ */
+export type VideoAssetUploadPartResponseDto = {
+	/** 是否成功签发上传链接 */
+	success: boolean;
+	/** 失败原因 */
+	message?: string;
+	/** 当前分片的短期上传地址 */
+	uploadUrl?: string;
+}
+
+/**
+ * 确认 R2 视频或封面 COS 素材上传完成的请求参数
+ */
+export type CompleteVideoAssetRequestDto = {
+	/** COS 封面对象版本 ID */
+	versionId?: string;
+	/** R2 视频上传代次 */
+	uploadId?: string;
+	/** R2 客户端看到的对象大小 */
+	size?: number;
+	/** 分片上传完成时回传的完整分片清单 */
+	parts?: VideoAssetUploadPartDto[];
+}
+
+/**
+ * 确认视频素材上传完成的响应
  */
 export type CompleteVideoAssetResponseDto = {
 	/** 请求是否成功 */

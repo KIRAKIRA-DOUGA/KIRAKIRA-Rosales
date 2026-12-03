@@ -1,13 +1,15 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { ClientSession, InferSchemaType } from 'mongoose'
 import COS from 'cos-nodejs-sdk-v5'
-import { scf } from 'tencentcloud-sdk-nodejs-scf'
 import { sts } from 'tencentcloud-sdk-nodejs-sts'
-import { CompleteVideoAssetResponseDto, SelfVideoPartStatusDto, SelfVideoPublishStatus, UploadVideoRequestDto, VideoAssetUploadResponseDto, VideoPartDto, VideoTierName, VideoTierState } from '../controller/VideoControllerDto.js'
-import { abortAndEndSession, commitAndEndSession, createAndStartSession } from '../common/MongoDBSessionTool.js'
+import { CompleteVideoAssetResponseDto, SelfVideoPartStatusDto, SelfVideoPublishStatus, UploadVideoRequestDto, VideoAssetUploadPartDto, VideoAssetUploadPartResponseDto, VideoAssetUploadResponseDto, VideoPartDto, VideoTierName, VideoTierState } from '../controller/VideoControllerDto.js'
+import { withMongoDBTransaction } from '../common/MongoDBSessionTool.js'
 import { countDataFromMongoDB, findOneAndUpdateWithOperators4MongoDB, insertData2MongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
+import { VideoAssetJobSchema } from '../dbPool/schema/VideoAssetJobSchema.js'
 import { VideoSchema } from '../dbPool/schema/VideoSchema.js'
+import { abortR2MultipartUpload, completeR2MultipartUpload, planR2MultipartUpload, readR2Text, r2SourceBucket, signR2UploadPart, startR2MultipartUpload, writeR2Text } from './R2StorageService.js'
+import { createManifestGatewayToken, getTencentCdnUrlTtlSeconds, renderSignedManifest, verifyManifestGatewayToken } from './TencentCdnPlaybackService.js'
 import { logging } from './loggingService.js'
 import { checkUserTokenByUuidService } from './UserService.js'
 
@@ -15,13 +17,12 @@ const { schemaInstance, collectionName } = VideoAssetSchema
 type Asset = InferSchemaType<typeof schemaInstance>
 type StoredVideoPart = Pick<
 	InferSchemaType<typeof VideoSchema.schemaInstance>['videoPart'][number],
-	'id' | 'videoPartTitle' | 'assetId' | 'link' | 'pendingReview'
+	'id' | 'videoPartTitle' | 'assetId' | 'pendingReview'
 >
 
 const ID_PATTERN = /^[a-f0-9]{32}$/
 const VIDEO_TIERS: readonly VideoTierName[] = ['480p', '720p', '1080p']
 const MANIFEST_TIER_ORDER: readonly VideoTierName[] = ['1080p', '720p', '480p']
-const STALE_PROCESSING_MS = 24 * 3600_000
 const MAX_MANIFEST_SYNC_ROUNDS = 5
 
 const mediaOrigin = (origin = process.env.VIDEO_MEDIA_ORIGIN || ''): string => {
@@ -32,44 +33,10 @@ const mediaOrigin = (origin = process.env.VIDEO_MEDIA_ORIGIN || ''): string => {
 	return url.origin
 }
 
-const isVideoTier = (value: unknown): value is VideoTierName =>
-	value === '480p' || value === '720p' || value === '1080p'
-
 const buildCosClient = (): COS =>
 	new COS({
 		SecretId: process.env.VIDEO_STS_SECRET_ID || '',
 		SecretKey: process.env.VIDEO_STS_SECRET_KEY || '',
-	})
-
-const readCosObjectUtf8 = (cos: COS, bucket: string, region: string, key: string): Promise<string> =>
-	new Promise((resolve, reject) => {
-		cos.getObject({ Bucket: bucket, Region: region, Key: key }, (error, data) => {
-			if (error) {
-				reject(error)
-				return
-			}
-			const body = data.Body
-			if (typeof body === 'string') {
-				resolve(body)
-				return
-			}
-			if (Buffer.isBuffer(body)) {
-				resolve(body.toString('utf-8'))
-				return
-			}
-			reject(new Error(`读取 COS 对象文本失败: ${key}`))
-		})
-	})
-
-const writeCosObjectUtf8 = (cos: COS, bucket: string, region: string, key: string, body: string, contentType: string): Promise<void> =>
-	new Promise((resolve, reject) => {
-		cos.putObject({ Bucket: bucket, Region: region, Key: key, Body: body, ContentType: contentType }, error => {
-			if (error) {
-				reject(error)
-				return
-			}
-			resolve()
-		})
 	})
 
 /**
@@ -134,111 +101,77 @@ const mergeDashManifests = (tierManifests: Partial<Record<VideoTierName, string>
 	})
 }
 
-const dispatchVideoAssetJob = async (job: {
-	assetId: string
-	attempt: string
-	sourceVersion: string
-	sourceSize: number
-	kind: 'video' | 'cover'
-	tier?: VideoTierName
-}): Promise<void> => {
-	const secretId = process.env.VIDEO_STS_SECRET_ID
-	const secretKey = process.env.VIDEO_STS_SECRET_KEY
-	const functionName = process.env.VIDEO_SCF_FUNCTION_NAME
-	if (!secretId || !secretKey || !functionName) {
-		throw new Error('未配置 SCF 异步投递参数')
-	}
-	const client = new scf.v20180416.Client({
-		credential: { secretId, secretKey },
-		region: process.env.VIDEO_COS_REGION,
-	})
-	await client.Invoke({
-		FunctionName: functionName,
-		Namespace: process.env.VIDEO_SCF_NAMESPACE || 'default',
-		Qualifier: process.env.VIDEO_SCF_QUALIFIER || '$LATEST',
-		InvocationType: 'Event',
-		ClientContext: JSON.stringify({ EventType: 'RosalesAssetJob', job }),
-	})
-}
+const prefixTierManifest = (xml: string, prefix: string): string => xml
+	.replace(/(initialization=")(?!https?:\/\/)([^"?]+)(")/g, (_full, before: string, value: string, after: string) => before + prefix + value + after)
+	.replace(/(media=")(?!https?:\/\/)([^"?]+)(")/g, (_full, before: string, value: string, after: string) => before + prefix + value + after)
 
-const dispatchVideoTiersInParallel = async (params: {
-	assetId: string
-	attempt: string
-	sourceVersion: string
-	sourceSize: number
-	tiers: readonly VideoTierName[]
-}): Promise<void> => {
-	const results = await Promise.allSettled(
-		params.tiers.map(tier =>
-			dispatchVideoAssetJob({
-				assetId: params.assetId,
-				attempt: params.attempt,
-				sourceVersion: params.sourceVersion,
-				sourceSize: params.sourceSize,
-				kind: 'video',
-				tier,
-			}),
-		),
-	)
-	results.forEach((result, index) => {
-		if (result.status === 'rejected') {
-			logging('ERROR', '异步投递视频分档任务失败', result.reason, {
-				assetId: params.assetId,
-				attempt: params.attempt,
-				tier: params.tiers[index],
-			}, { recordingLogs: false })
+const enqueueVideoJobs = async (asset: Asset, uploadId: string, sourceKey: string, sourceSize: number, sourceEtag: string, session?: ClientSession): Promise<void> => {
+	const now = Date.now()
+	for (const tier of VIDEO_TIERS) {
+		const inserted = await insertData2MongoDB({
+			jobId: randomBytes(16).toString('hex'),
+			assetId: asset.assetId,
+			uploadId,
+			tier,
+			sourceKey,
+			sourceSize,
+			sourceEtag,
+			state: 'queued',
+			createdAt: now,
+			updatedAt: now,
+		}, VideoAssetJobSchema.schemaInstance, VideoAssetJobSchema.collectionName, session ? { session, preserveError: true } : undefined)
+		if (!inserted.success) {
+			throw new Error(`创建 ${tier} 转码任务失败`)
 		}
-	})
+	}
 }
 
-const syncProgressiveManifest = async (assetId: string, sourceVersion: string, attempt: string, initialAsset: Asset): Promise<boolean> => {
-	const region = process.env.VIDEO_COS_REGION
-	if (!region) {
-		logging('ERROR', '合成 DASH 主清单失败，未配置 VIDEO_COS_REGION', undefined, { assetId })
-		return false
-	}
-	const cos = buildCosClient()
-	const manifestKey = `dash/${assetId}/${attempt}/manifest.mpd`
+export const syncProgressiveManifest = async (assetId: string, uploadId: string, initialAsset: Asset): Promise<boolean> => {
 	let current: Asset | undefined = initialAsset
 
 	for (let round = 0; round < MAX_MANIFEST_SYNC_ROUNDS; round++) {
 		try {
-			if (!current || current.sourceVersion !== sourceVersion || current.attempt !== attempt || !current.bucket) {
+			if (!current || current.uploadId !== uploadId || current.sourceBucket !== r2SourceBucket()) {
 				return false
 			}
 			if (current.tiers?.['480p']?.state !== 'ready') {
 				return true
 			}
 			const targetRevision = current.manifestRevision ?? 0
+			const manifestKey = `dash/${assetId}/${uploadId}/manifest-${targetRevision}.mpd`
 			const readyTiers = MANIFEST_TIER_ORDER.filter(tier => current?.tiers?.[tier]?.state === 'ready')
 			const tierManifests: Partial<Record<VideoTierName, string>> = {}
 			await Promise.all(
 				readyTiers.map(async tier => {
-					const key = `dash/${assetId}/${attempt}/manifest-${tier}.mpd`
-					tierManifests[tier] = await readCosObjectUtf8(cos, current!.bucket!, region, key)
+					const jobs = await selectDataFromMongoDB<InferSchemaType<typeof VideoAssetJobSchema.schemaInstance>>({ assetId, uploadId, tier, state: 'ready' }, { manifestKey: 1, outputPrefix: 1 }, VideoAssetJobSchema.schemaInstance, VideoAssetJobSchema.collectionName, { readPreference: 'primary' })
+					const job = jobs.result?.[0]
+					if (!job?.manifestKey || !job.outputPrefix) { throw new Error(`缺少 ${tier} 产物清单`) }
+					const prefix = job.outputPrefix.replace(`dash/${assetId}/${uploadId}/`, '')
+					tierManifests[tier] = prefixTierManifest(await readR2Text(job.manifestKey), prefix)
 				}),
 			)
 			const mergedXml = mergeDashManifests(tierManifests)
-			await writeCosObjectUtf8(cos, current.bucket, region, manifestKey, mergedXml, 'application/dash+xml')
+			await writeR2Text(manifestKey, mergedXml)
 
-			// 基础档已就绪且主清单写入 COS 后，再将顶层素材状态推进至 ready 并记录已同步版本。
+			// 基础档已就绪且主清单写入 R2 后，再将顶层素材状态推进至 ready 并记录已同步版本。
 			await findOneAndUpdateWithOperators4MongoDB<Asset>({
 				assetId,
 				kind: 'video',
-				sourceVersion,
-				attempt,
+				uploadId,
+				manifestRevision: targetRevision,
 			}, {
 				$set: {
 					state: 'ready',
 					manifestKey,
+					publishedManifestKey: manifestKey,
 					...(current.durationMs ? { durationMs: current.durationMs } : {}),
 				},
-				$max: { manifestSyncedRevision: targetRevision },
+				$max: { manifestSyncedRevision: targetRevision, publishedManifestRevision: targetRevision },
 			}, schemaInstance, collectionName)
 
 			const latestQuery = await selectDataFromMongoDB<Asset>(
-				{ assetId, sourceVersion, attempt },
-				{ assetId: 1, bucket: 1, state: 1, sourceVersion: 1, attempt: 1, manifestKey: 1, durationMs: 1, manifestRevision: 1, manifestSyncedRevision: 1, tiers: 1 },
+				{ assetId, uploadId },
+				{ assetId: 1, sourceBucket: 1, state: 1, uploadId: 1, manifestKey: 1, durationMs: 1, manifestRevision: 1, manifestSyncedRevision: 1, tiers: 1 },
 				schemaInstance,
 				collectionName,
 				{ readPreference: 'primary' },
@@ -249,264 +182,269 @@ const syncProgressiveManifest = async (assetId: string, sourceVersion: string, a
 			}
 			current = latest
 		} catch (error) {
-			logging('ERROR', '合成 DASH 主清单失败', error, { assetId, sourceVersion, attempt }, { recordingLogs: false })
+			logging('ERROR', '合成 DASH 主清单失败', error, { assetId, uploadId }, { recordingLogs: false })
 			return false
 		}
 	}
 	return true
 }
 
+const issueR2VideoUpload = async (uuid: string, assetId: string, resume: boolean, size: unknown): Promise<VideoAssetUploadResponseDto> => {
+	const plan = planR2MultipartUpload(size)
+	if (!plan) {
+		return { success: false, message: 'R2 分片上传大小无效，最大支持 8 GiB' }
+	}
+	const sourceBucket = r2SourceBucket()
+	if (resume) {
+		const lookup = await selectDataFromMongoDB<Asset>(
+			{ assetId, ownerUUID: uuid, kind: 'video', sourceBucket },
+			{ state: 1, uploadId: 1, sourceKey: 1, multipartUploadId: 1, multipartSize: 1, sourceEtag: 1, sourceSize: 1 },
+			schemaInstance,
+			collectionName,
+			{ readPreference: 'primary' },
+		)
+		const asset = lookup.result?.[0]
+		if (!lookup.success || !asset?.uploadId || !asset.sourceKey || !asset.multipartUploadId) {
+			return { success: false, message: '找不到可续传的 R2 素材' }
+		}
+		const { uploadId, sourceKey: key, sourceEtag, sourceSize } = asset
+		if (plan.size !== asset.multipartSize) {
+			return { success: false, message: '续传文件大小与原上传会话不一致' }
+		}
+		if (sourceEtag && sourceSize) {
+			return { success: true, provider: 'r2', assetId, uploadId, key, uploaded: true, etag: sourceEtag, size: sourceSize }
+		}
+		if (asset.state !== 'uploading') {
+			return { success: false, message: '素材当前无法继续上传' }
+		}
+		return { success: true, provider: 'r2', assetId, uploadId, key, partSize: plan.partSize, partCount: plan.partCount }
+	}
+
+	const uploadId = randomBytes(16).toString('hex')
+	const key = `source/${assetId}/${uploadId}/input`
+	const multipartUploadId = await startR2MultipartUpload(key)
+	try {
+		const inserted = await insertData2MongoDB<Asset>({
+			assetId, ownerUUID: uuid, kind: 'video', state: 'uploading', sourceBucket, sourceKey: key, uploadId,
+			dispatchAttempts: 0, manifestRevision: 0, manifestSyncedRevision: 0, publishedManifestRevision: 0,
+			multipartUploadId, multipartSize: plan.size,
+		}, schemaInstance, collectionName)
+		if (!inserted.success) {
+			throw new Error('登记 R2 素材失败')
+		}
+	} catch (error) {
+		await abortR2MultipartUpload(key, multipartUploadId).catch(abortError => {
+			logging('ERROR', '取消未登记的 R2 分片上传失败', undefined, { assetId, reason: abortError instanceof Error ? abortError.name : 'unknown' }, { recordingLogs: false })
+		})
+		throw error
+	}
+	return { success: true, provider: 'r2', assetId, uploadId, key, partSize: plan.partSize, partCount: plan.partCount }
+}
+
 /**
- * 为已登录的投稿人分配 COS 视频或封面对象，或为同一对象续签上传凭证。
+ * 为已登录的投稿人分配 R2 视频或 COS 封面对象，或为同一对象续签上传凭证。
  * @param uuid 当前会话 UUID
  * @param token 当前会话凭证
  * @param kind 视频、封面或供现有客户端探测上传服务的请求类型
  * @param previousId 断点续传时使用的原素材标识
- * @returns 上传服务提供商和单对象临时上传凭证
+ * @param size 分片上传的原片字节数
+ * @returns 上传服务提供商和临时凭证或分片信息
  */
-export const issueVideoAssetUploadService = async (uuid: string, token: string, kind: unknown, previousId: unknown): Promise<VideoAssetUploadResponseDto> => {
-	if ((kind !== 'video' && kind !== 'cover' && kind !== 'provider') || (previousId !== undefined && (typeof previousId !== 'string' || !ID_PATTERN.test(previousId)))) {
-		return { success: false, message: '素材上传参数无效' }
-	}
-	if (!(await checkUserTokenByUuidService(uuid, token)).success) {
-		return { success: false, message: '请先登录' }
-	}
-	if (kind === 'provider') {
-		return { success: true, provider: 'cos' }
-	}
+export const issueVideoAssetUploadService = async (uuid: string, token: string, kind: unknown, previousId: unknown, size: unknown): Promise<VideoAssetUploadResponseDto> => {
+	if ((kind !== 'video' && kind !== 'cover' && kind !== 'provider') || (previousId !== undefined && (typeof previousId !== 'string' || !ID_PATTERN.test(previousId)))) { return { success: false, message: '素材上传参数无效' } }
+	if (!(await checkUserTokenByUuidService(uuid, token)).success) { return { success: false, message: '请先登录' } }
+	if (kind === 'provider') { return { success: true, provider: 'r2' } }
 	const assetId = typeof previousId === 'string' ? previousId : randomBytes(16).toString('hex')
-	const key = `source/${kind}/${assetId}`
+	if (kind === 'video') {
+		try {
+			return await issueR2VideoUpload(uuid, assetId, typeof previousId === 'string', size)
+		} catch (error) {
+			logging('ERROR', '获取 R2 视频上传 URL 失败', undefined, { assetId, reason: error instanceof Error ? error.name : 'unknown' })
+			return { success: false, message: '获取视频上传凭证失败' }
+		}
+	}
 	const region = process.env.VIDEO_COS_REGION
 	const bucket = process.env.VIDEO_COS_BUCKET
 	const appId = bucket?.match(/-(\d+)$/)?.[1]
 	const secretId = process.env.VIDEO_STS_SECRET_ID
 	const secretKey = process.env.VIDEO_STS_SECRET_KEY
+	const key = `source/cover/${assetId}`
 	try {
-		if (!region || !appId || !secretId || !secretKey) {
-			throw new Error('未配置视频上传桶或 STS')
-		}
-		if (previousId) {
-			const previous = await selectDataFromMongoDB<Asset>({ assetId, ownerUUID: uuid, kind }, { state: 1, sourceVersion: 1 }, schemaInstance, collectionName, { readPreference: 'primary' })
-			if (!previous.result?.length) {
-				return { success: false, message: '无法续签该素材' }
-			}
-			if (previous.result[0].state !== 'uploading') {
-				return { success: true, provider: 'cos', assetId, uploaded: true, versionId: previous.result[0].sourceVersion }
-			}
-		}
+		if (!region || !bucket || !appId || !secretId || !secretKey) { throw new Error('未配置封面 COS') }
 		const client = new sts.v20180813.Client({ credential: { secretId, secretKey }, region })
 		const resource = `qcs::cos:${region}:uid/${appId}:${bucket}/${key}`
 		const action = ['HeadObject', 'PutObject', 'PostObject', 'InitiateMultipartUpload', 'ListMultipartUploads', 'ListParts', 'UploadPart', 'CompleteMultipartUpload', 'AbortMultipartUpload'].map(name => `name/cos:${name}`)
-		const policy = {
-			version: '2.0',
-			statement: [
-				{ effect: 'allow', action, resource: [resource] },
-			],
-		}
+		const policy = { version: '2.0', statement: [{ effect: 'allow', action, resource: [resource] }] }
 		const startTime = Math.floor(Date.now() / 1000)
-		const { Credentials, ExpiredTime } = await client.GetFederationToken({ Name: 'RosalesUpload', Policy: encodeURIComponent(JSON.stringify(policy)), DurationSeconds: 1800 })
-		if (!Credentials?.TmpSecretId || !Credentials.TmpSecretKey || !Credentials.Token || !ExpiredTime) {
-			throw new Error('STS 未返回完整凭证')
-		}
-		const image = kind === 'cover' ? `${mediaOrigin()}/covers/${assetId}.jpg` : undefined
+		const { Credentials, ExpiredTime } = await client.GetFederationToken({ Name: 'RosalesCoverUpload', Policy: encodeURIComponent(JSON.stringify(policy)), DurationSeconds: 1800 })
+		if (!Credentials?.TmpSecretId || !Credentials.TmpSecretKey || !Credentials.Token || !ExpiredTime) { throw new Error('COS 未返回完整凭证') }
 		if (!previousId) {
-			const inserted = await insertData2MongoDB<Asset>({
-				assetId,
-				ownerUUID: uuid,
-				kind,
-				state: 'uploading',
-				bucket,
-				objectKey: key,
-				dispatchAttempts: 0,
-				manifestRevision: 0,
-				manifestSyncedRevision: 0,
-			}, schemaInstance, collectionName)
-			if (!inserted.success) {
-				throw new Error('登记素材失败')
-			}
+			const inserted = await insertData2MongoDB({ assetId, ownerUUID: uuid, kind, state: 'uploading', bucket, objectKey: key, dispatchAttempts: 0 }, schemaInstance, collectionName)
+			if (!inserted.success) { throw new Error('登记封面失败') }
 		}
-		return {
-			success: true,
-			provider: 'cos',
-			assetId,
-			region,
-			bucket,
-			key,
-			image,
-			authorization: {
-				TmpSecretId: Credentials.TmpSecretId,
-				TmpSecretKey: Credentials.TmpSecretKey,
-				SecurityToken: Credentials.Token,
-				StartTime: startTime,
-				ExpiredTime,
-			},
-		}
+		return { success: true, provider: 'cos', assetId, region, bucket, key, image: `${mediaOrigin()}/covers/${assetId}.jpg`, authorization: { TmpSecretId: Credentials.TmpSecretId, TmpSecretKey: Credentials.TmpSecretKey, SecurityToken: Credentials.Token, StartTime: startTime, ExpiredTime } }
 	} catch (error) {
-		// SDK 错误可能带有请求上下文，日志只记录错误类型。
-		logging('ERROR', '获取视频上传凭证失败', undefined, { assetId, reason: error instanceof Error ? error.name : 'unknown' })
-		return { success: false, message: '获取素材上传凭证失败' }
+		logging('ERROR', '获取封面上传凭证失败', undefined, { assetId, reason: error instanceof Error ? error.name : 'unknown' })
+		return { success: false, message: '获取封面上传凭证失败' }
 	}
 }
 
 /**
- * 确认 COS 素材的具体版本，校验对象后写入转码任务并并发异步投递转码容器。
+ * 为当前用户仍在上传的 R2 视频签发指定分片的上传地址。
  * @param assetId 素材 ID
- * @param versionId COS 对象版本 ID
+ * @param input 上传代次和分片编号
+ * @param uuid 当前用户 UUID
+ * @returns 分片预签名地址或失败信息
+ */
+export const getVideoAssetUploadPartService = async (assetId: string, input: unknown, uuid: string): Promise<VideoAssetUploadPartResponseDto> => {
+	if (!ID_PATTERN.test(assetId) || !input || typeof input !== 'object') {
+		return { success: false, message: '分片上传参数无效' }
+	}
+	const { uploadId, partNumber } = input as { uploadId?: unknown; partNumber?: unknown }
+	if (typeof uploadId !== 'string' || !ID_PATTERN.test(uploadId) || typeof partNumber !== 'number' || !Number.isSafeInteger(partNumber) || partNumber < 1) {
+		return { success: false, message: '分片上传参数无效' }
+	}
+	try {
+		const result = await selectDataFromMongoDB<Asset>(
+			{ assetId, ownerUUID: uuid, kind: 'video', state: 'uploading', uploadId, sourceBucket: r2SourceBucket() },
+			{ sourceKey: 1, multipartUploadId: 1, multipartSize: 1 },
+			schemaInstance,
+			collectionName,
+			{ readPreference: 'primary' },
+		)
+		const asset = result.result?.[0]
+		const plan = planR2MultipartUpload(asset?.multipartSize)
+		if (!result.success || !asset?.sourceKey || !asset.multipartUploadId || !plan || partNumber > plan.partCount) {
+			return { success: false, message: '找不到可上传的分片' }
+		}
+		const size = Math.min(plan.partSize, plan.size - (partNumber - 1) * plan.partSize)
+		return { success: true, uploadUrl: await signR2UploadPart(asset.sourceKey, asset.multipartUploadId, partNumber, size) }
+	} catch (error) {
+		logging('ERROR', '签发 R2 分片上传地址失败', undefined, { assetId, partNumber, reason: error instanceof Error ? error.name : 'unknown' })
+		return { success: false, message: '签发分片上传地址失败，请重试' }
+	}
+}
+
+const parseR2UploadParts = (input: unknown, count: number): VideoAssetUploadPartDto[] | undefined => {
+	if (!Array.isArray(input) || input.length !== count) {
+		return undefined
+	}
+	const parts = new Map<number, string>()
+	for (const item of input as unknown[]) {
+		if (!item || typeof item !== 'object') {
+			return undefined
+		}
+		const { partNumber, etag } = item as { partNumber?: unknown; etag?: unknown }
+		if (typeof partNumber !== 'number' || !Number.isSafeInteger(partNumber) || partNumber < 1 || partNumber > count || parts.has(partNumber) || typeof etag !== 'string') {
+			return undefined
+		}
+		const normalizedEtag = etag.replace(/^"(.*)"$/, '$1')
+		if (!/^[a-f0-9]{32}$/i.test(normalizedEtag)) {
+			return undefined
+		}
+		parts.set(partNumber, normalizedEtag.toLowerCase())
+	}
+	return [...parts].sort(([first], [second]) => first - second).map(([partNumber, etag]) => ({ partNumber, etag }))
+}
+
+/**
+ * 确认 R2 视频或 COS 封面对象，校验对象后写入转码任务。
+ * @param assetId 素材 ID
+ * @param input R2 的上传代次、大小和分片清单，或封面的 COS 版本 ID
  * @param uuid 当前用户 UUID
  * @param token 当前用户会话凭证
  * @returns 素材确认和任务入队结果
  */
-export const completeVideoAssetService = async (assetId: string, versionId: unknown, uuid: string, token: string): Promise<CompleteVideoAssetResponseDto> => {
-	if (!ID_PATTERN.test(assetId) || typeof versionId !== 'string' || !versionId || versionId === 'null' || versionId.length > 200) {
-		return { success: false, message: '素材版本无效' }
+export const completeVideoAssetService = async (
+	assetId: string,
+	input: unknown,
+	uuid: string,
+	token: string,
+): Promise<CompleteVideoAssetResponseDto> => {
+	if (!ID_PATTERN.test(assetId) || !input || typeof input !== 'object') {
+		return { success: false, message: '素材确认参数无效' }
 	}
 	if (!uuid || !token || !(await checkUserTokenByUuidService(uuid, token)).success) {
 		return { success: false, message: '请先登录' }
 	}
+	const body = input as { versionId?: unknown; uploadId?: unknown; parts?: unknown; size?: unknown }
 	const assets = await selectDataFromMongoDB<Asset>(
 		{ assetId, ownerUUID: uuid },
-		{ assetId: 1, ownerUUID: 1, kind: 1, state: 1, bucket: 1, objectKey: 1, sourceVersion: 1, sourceSize: 1, attempt: 1, dispatchAttempts: 1, tiers: 1 },
+		{ assetId: 1, kind: 1, bucket: 1, objectKey: 1, sourceBucket: 1, sourceKey: 1, uploadId: 1, multipartUploadId: 1, multipartSize: 1 },
 		schemaInstance,
 		collectionName,
 		{ readPreference: 'primary' },
 	)
 	const asset = assets.result?.[0]
-	if (!assets.success || !asset || !asset.bucket || !asset.objectKey || (asset.kind !== 'video' && asset.kind !== 'cover')) {
+	if (!assets.success || !asset || !asset.kind) {
 		return { success: false, message: '找不到可确认的素材' }
 	}
-	const region = process.env.VIDEO_COS_REGION
-	if (!region) {
-		return { success: false, message: '未配置视频存储地域' }
-	}
-	const cos = buildCosClient()
-	let head: COS.HeadObjectResult
-	try {
-		head = await new Promise<COS.HeadObjectResult>((resolve, reject) => {
-			cos.headObject({ Bucket: asset.bucket!, Region: region, Key: asset.objectKey!, VersionId: versionId } as COS.HeadObjectParams & { VersionId: string }, (error, result) => {
-				if (error) {
-					reject(error)
+	if (asset.kind === 'video') {
+		const { uploadId, sourceKey, multipartUploadId } = asset
+		const plan = planR2MultipartUpload(asset.multipartSize)
+		const parts = plan && parseR2UploadParts(body.parts, plan.partCount)
+		if (!uploadId || body.uploadId !== uploadId || !sourceKey || !multipartUploadId || !plan || body.size !== plan.size || !parts) {
+			return { success: false, message: 'R2 分片上传确认参数无效，请检查上传会话、文件大小和分片清单' }
+		}
+		try {
+			if (asset.sourceBucket !== r2SourceBucket()) {
+				return { success: false, message: '找不到可确认的 R2 分片上传会话' }
+			}
+			const head = await completeR2MultipartUpload(sourceKey, multipartUploadId, parts, plan.size)
+			const now = Date.now()
+			await withMongoDBTransaction(async session => {
+				// R2 已合并但调用方尚未收到响应时，重复确认只返回原有任务。
+				const confirmed = await selectDataFromMongoDB<Asset>(
+					{ assetId, ownerUUID: uuid, kind: 'video', uploadId, sourceSize: head.size, sourceEtag: head.etag },
+					{ assetId: 1 },
+					schemaInstance,
+					collectionName,
+					{ session },
+				)
+				if (!confirmed.success) {
+					throw new Error('读取 R2 确认状态失败')
+				}
+				if (confirmed.result?.length) {
 					return
 				}
-				resolve(result)
+				const updated = await findOneAndUpdateWithOperators4MongoDB<Asset>(
+					{ assetId, ownerUUID: uuid, kind: 'video', state: 'uploading', uploadId, multipartUploadId },
+					{ $set: { state: 'queued', sourceSize: head.size, sourceEtag: head.etag, attempt: uploadId, manifestPrefix: `dash/${assetId}/${uploadId}/`, dispatchAttempts: 1, 'tiers.480p': { state: 'queued', updatedAt: now }, 'tiers.720p': { state: 'queued', updatedAt: now }, 'tiers.1080p': { state: 'queued', updatedAt: now } } },
+					schemaInstance,
+					collectionName,
+					{ session, preserveError: true },
+				)
+				if (!updated.success) {
+					throw new Error('R2 素材状态已被其他请求改变')
+				}
+				await enqueueVideoJobs(asset, uploadId, sourceKey, head.size, head.etag, session)
 			})
-		})
-	} catch {
-		return { success: false, message: '找不到指定的 COS 对象版本' }
-	}
-	const returnedVersion = head.VersionId || head.headers?.['x-cos-version-id'] || head.headers?.['x-cos-versionid']
-	const sourceSize = Number(head.headers?.['content-length'])
-	if (!returnedVersion || returnedVersion !== versionId || !Number.isSafeInteger(sourceSize) || sourceSize <= 0) {
-		return { success: false, message: 'COS 对象版本或文件大小校验失败' }
-	}
-
-	if (asset.sourceVersion === versionId && asset.attempt) {
-		if (asset.kind === 'cover') {
-			if (asset.state === 'queued' || asset.state === 'failed') {
-				void dispatchVideoAssetJob({ assetId, attempt: asset.attempt, sourceVersion: versionId, sourceSize, kind: 'cover' })
-					.catch(error => logging('ERROR', '重试投递封面任务失败', error, undefined, { recordingLogs: false }))
-			}
-			return { success: true, message: '素材版本已确认', queued: true, attempt: asset.attempt }
+			return { success: true, message: 'R2 素材已确认并加入转码队列', queued: true, attempt: uploadId }
+		} catch (error) {
+			logging('ERROR', '确认 R2 视频失败', undefined, { assetId, reason: error instanceof Error ? error.name : 'unknown' }, { recordingLogs: false })
+			return { success: false, message: '确认 R2 视频失败，请重试' }
 		}
-
-		const tiersToRetry = VIDEO_TIERS.filter(tier => {
-			const tierState = asset.tiers?.[tier]?.state
-			if (!tierState) {
-				return asset.state !== 'ready'
-			}
-			return tierState === 'queued' || tierState === 'failed'
-		})
-		if (tiersToRetry.length > 0) {
-			const now = Date.now()
-			const tierResetSets: Record<string, string | number> = {
-				dispatchAttempts: (asset.dispatchAttempts || 0) + 1,
-			}
-			for (const tier of tiersToRetry) {
-				tierResetSets[`tiers.${tier}.state`] = 'queued'
-				tierResetSets[`tiers.${tier}.updatedAt`] = now
-			}
-			await findOneAndUpdateWithOperators4MongoDB<Asset>({
-				assetId,
-				ownerUUID: uuid,
-				sourceVersion: versionId,
-				attempt: asset.attempt,
-			}, { $set: tierResetSets }, schemaInstance, collectionName)
-			void dispatchVideoTiersInParallel({
-				assetId,
-				attempt: asset.attempt,
-				sourceVersion: versionId,
-				sourceSize,
-				tiers: tiersToRetry,
-			})
-		}
-		return { success: true, message: '素材版本已确认', queued: true, attempt: asset.attempt }
 	}
-
-	const attempt = randomBytes(16).toString('hex')
-	const now = Date.now()
-	let session: ClientSession | undefined
+	if (typeof body.versionId !== 'string' || !body.versionId || !asset.bucket || !asset.objectKey) {
+		return { success: false, message: '封面版本无效' }
+	}
+	const region = process.env.VIDEO_COS_REGION
+	if (!region) { return { success: false, message: '未配置封面存储地域' } }
 	try {
-		session = await createAndStartSession()
-		const nextUpdate: Record<string, unknown> = {
-			state: 'queued',
-			sourceVersion: versionId,
-			sourceSize,
-			attempt,
-			dispatchAttempts: (asset.dispatchAttempts || 0) + 1,
-		}
-		if (asset.kind === 'video') {
-			nextUpdate.tiers = {
-				'480p': { state: 'queued', updatedAt: now },
-				'720p': { state: 'queued', updatedAt: now },
-				'1080p': { state: 'queued', updatedAt: now },
-			}
-		}
-		const updated = await findOneAndUpdateWithOperators4MongoDB<Asset>({
-			assetId,
-			ownerUUID: uuid,
-			state: { $in: ['uploading', 'queued', 'failed'] },
-		}, { $set: nextUpdate }, schemaInstance, collectionName, { session, preserveError: true })
-		if (!updated.success) {
-			await abortAndEndSession(session)
-			session = undefined
-			return { success: false, message: '素材已经被其他任务确认' }
-		}
-		await commitAndEndSession(session)
-		session = undefined
-
-		if (asset.kind === 'cover') {
-			void dispatchVideoAssetJob({ assetId, attempt, sourceVersion: versionId, sourceSize, kind: 'cover' })
-				.catch(error => logging('ERROR', '异步投递封面任务失败，可重试确认接口', error, undefined, { recordingLogs: false }))
-		} else {
-			void dispatchVideoTiersInParallel({
-				assetId,
-				attempt,
-				sourceVersion: versionId,
-				sourceSize,
-				tiers: VIDEO_TIERS,
-			})
-		}
-		return { success: true, message: '素材版本已确认并加入转码队列', queued: true, attempt }
-	} catch (error) {
-		logging('ERROR', '确认素材版本失败', error, undefined, { recordingLogs: false })
-		return { success: false, message: '确认素材版本失败，请重试' }
-	} finally {
-		if (session) {
-			if (session.inTransaction()) {
-				await abortAndEndSession(session).catch(err => logging('ERROR', '回滚素材确认事务失败', err, undefined, { recordingLogs: false }))
-			} else {
-				await session.endSession().catch(err => logging('ERROR', '关闭素材确认会话失败', err, undefined, { recordingLogs: false }))
-			}
-		}
+		const cos = buildCosClient()
+		await new Promise<void>((resolve, reject) => cos.headObject({ Bucket: asset.bucket!, Region: region, Key: asset.objectKey!, VersionId: body.versionId } as COS.HeadObjectParams & { VersionId: string }, error => error ? reject(error) : resolve()))
+		await findOneAndUpdateWithOperators4MongoDB<Asset>(
+			{ assetId, ownerUUID: uuid, kind: 'cover', state: 'uploading' },
+			{ $set: { state: 'ready', sourceVersion: body.versionId } },
+			schemaInstance,
+			collectionName,
+		)
+		return { success: true, message: '封面已确认', queued: true, attempt: asset.uploadId }
+	} catch {
+		return { success: false, message: '找不到指定的封面对象版本' }
 	}
 }
 
-/**
- * 在投稿事务中验证所有视频分 P 和自定义封面的 COS 素材归属。
- * @param submission 本次投稿
- * @param uuid 已验证的投稿人 UUID
- * @param session 投稿事务
- * @returns 素材能否用于本次投稿
- */
 export const validateVideoAssetsService = async (submission: UploadVideoRequestDto, uuid: string, session: ClientSession): Promise<boolean> => {
 	const ids = submission.videoPart.map(part => part.assetId)
 	if (!ids.length || ids.some(id => typeof id !== 'string' || !ID_PATTERN.test(id))) {
@@ -533,7 +471,7 @@ export const validateVideoAssetsService = async (submission: UploadVideoRequestD
 
 /**
  * 在投稿或编辑事务中将视频素材原子绑定到稿件，防止同一素材被多个稿件使用
- * @param assetIds 本次需要绑定的 COS 视频素材 ID
+ * @param assetIds 本次需要绑定的 R2 视频素材 ID
  * @param uuid 已验证的投稿人 UUID
  * @param videoId 目标稿件的 KVID
  * @param session 投稿或编辑事务
@@ -608,7 +546,7 @@ export const bindVideoAssetsService = async (assetIds: readonly string[], uuid: 
 }
 
 /**
- * 将可见分 P 转换为播放地址，包含已可播放素材仍在处理的分辨率档位，并沿用历史稿件已保存的链接。
+ * 为已发布 R2 清单的可见分 P 生成播放地址，并标记仍在处理的分辨率档位。
  * @param parts 稿件分 P 列表
  * @returns 保留顺序的播放器数据
  */
@@ -618,7 +556,7 @@ export const getVideoPartLinksService = async (parts: StoredVideoPart[]): Promis
 	if (ids.length) {
 		const assets = await selectDataFromMongoDB<Asset>(
 			{ assetId: { $in: ids }, state: 'ready', kind: 'video' },
-			{ assetId: 1, manifestKey: 1, tiers: 1 },
+			{ assetId: 1, publishedManifestKey: 1, tiers: 1 },
 			schemaInstance,
 			collectionName,
 			{ readPreference: 'primary' },
@@ -626,18 +564,14 @@ export const getVideoPartLinksService = async (parts: StoredVideoPart[]): Promis
 		if (!assets.success) {
 			throw new Error('读取播放素材失败')
 		}
-		const secret = process.env.VIDEO_PLAYBACK_SECRET
-		if (!secret || Buffer.byteLength(secret) < 32) {
-			throw new Error('未配置视频播放密钥')
-		}
-		const expires = Math.floor(Date.now() / 1000) + 3600
 		for (const asset of assets.result ?? []) {
-			const scope = asset.manifestKey?.match(/^dash\/([a-f0-9]{32}\/[a-f0-9]{32})\/manifest\.mpd$/)?.[1]
-			if (!scope || !scope.startsWith(`${asset.assetId}/`)) {
-				throw new Error('素材清单路径无效')
+			if (!asset.publishedManifestKey?.startsWith(`dash/${asset.assetId}/`)) {
+				continue
 			}
-			const signature = createHmac('sha256', secret).update(`${expires}/${scope}`).digest('hex')
-			const link = `${mediaOrigin(process.env.VIDEO_MANIFEST_ORIGIN || '')}/p/${expires}.${signature}/${scope}/manifest.mpd`
+			const expires = Math.floor(Date.now() / 1000) + getTencentCdnUrlTtlSeconds()
+			const token = createManifestGatewayToken(asset.assetId, expires)
+			const origin = mediaOrigin(process.env.VIDEO_MANIFEST_ORIGIN || '')
+			const link = `${origin}/video/asset/${asset.assetId}/manifest?e=${expires}&token=${token}`
 			const pendingTiers = VIDEO_TIERS.filter(tier => {
 				const state = asset.tiers?.[tier]?.state
 				return state === 'queued' || state === 'processing'
@@ -645,16 +579,37 @@ export const getVideoPartLinksService = async (parts: StoredVideoPart[]): Promis
 			readyAssets.set(asset.assetId, { link, pendingTiers })
 		}
 	}
-	return parts.map(({ id, videoPartTitle, link, assetId }) => {
+	return parts.map(({ id, videoPartTitle, assetId }) => {
 		const asset = assetId ? readyAssets.get(assetId) : undefined
 		const pendingTiers = asset?.pendingTiers
 		return {
 			id,
 			videoPartTitle,
-			link: assetId ? asset?.link || '' : link || '',
+			link: asset?.link || '',
 			...(pendingTiers?.length ? { pendingTiers } : {}),
 		}
 	})
+}
+
+/**
+ * 读取已发布主清单并生成带腾讯云 CDN Type D 分片签名的播放清单。
+ * @param assetId 视频素材 ID
+ * @param expires 清单网关过期时间
+ * @param token 清单网关令牌
+ * @returns 可播放 MPD 文本，不存在或鉴权失败时返回 undefined
+ */
+export const getSignedManifestService = async (assetId: string, expires: number, token: string): Promise<string | undefined> => {
+	if (!ID_PATTERN.test(assetId) || !verifyManifestGatewayToken(assetId, expires, token)) { return undefined }
+	const assets = await selectDataFromMongoDB<Asset>({ assetId, kind: 'video', state: 'ready' }, { publishedManifestKey: 1 }, schemaInstance, collectionName, { readPreference: 'primary' })
+	const key = assets.result?.[0]?.publishedManifestKey
+	if (!key?.startsWith(`dash/${assetId}/`)) { return undefined }
+	const basePath = `/${key.slice(0, key.lastIndexOf('/') + 1)}`
+	// 腾讯云 CDN Type D 使用十进制签发时刻 t，由 CDN 节点按控制台配置的 TTL 计算过期时间；
+	// 用 expires - ttl 反推签发时刻并限制不超过当前时间，避免重复请求同一清单延长分片授权。
+	const now = Math.floor(Date.now() / 1000)
+	const issuedAt = Math.min(now, expires - getTencentCdnUrlTtlSeconds())
+	if (issuedAt <= 0) { return undefined }
+	return renderSignedManifest(await readR2Text(key), issuedAt, basePath)
 }
 
 /**
@@ -708,7 +663,7 @@ export const summarizeCreatorVideoStatusService = async (
 		let hasInProgress = false
 		let hdPending = false
 		let readyPartCount = 0
-		const cosPartReadyTiersList: VideoTierName[][] = []
+		const r2PartReadyTiersList: VideoTierName[][] = []
 
 		const partStatuses: SelfVideoPartStatusDto[] = video.videoPart.map(part => {
 			if (!part.assetId) {
@@ -748,7 +703,7 @@ export const summarizeCreatorVideoStatusService = async (
 				}
 			}
 			if (readyTiers.length > 0) {
-				cosPartReadyTiersList.push(readyTiers)
+				r2PartReadyTiersList.push(readyTiers)
 			}
 
 			return {
@@ -781,8 +736,8 @@ export const summarizeCreatorVideoStatusService = async (
 			}
 		}
 
-		const readyTiers = cosPartReadyTiersList.length > 0
-			? VIDEO_TIERS.filter(tier => cosPartReadyTiersList.every(list => list.includes(tier)))
+		const readyTiers = r2PartReadyTiersList.length > 0
+			? VIDEO_TIERS.filter(tier => r2PartReadyTiersList.every(list => list.includes(tier)))
 			: []
 
 		return {
@@ -795,158 +750,4 @@ export const summarizeCreatorVideoStatusService = async (
 			pendingPartCount: video.pendingReview ? 0 : partStatuses.filter(part => part.pendingReview === true).length,
 		}
 	})
-}
-
-/**
- * 原子领取素材任务或确认本次执行结果；支持多分辨率分档并发汇报并渐进式合成主清单。
- * @param bearer 云函数回调凭证
- * @param body 经过 HTTPS 传输的任务状态载荷
- * @returns HTTP 状态码（200 生效，204 表示幂等跳过或已被其他实例领取，400/403 表示参数或鉴权异常）
- */
-export const updateVideoAssetJobService = async (bearer: string, body: unknown): Promise<number> => {
-	const secret = process.env.VIDEO_WORKER_SECRET
-	const digest = (value: string) => createHash('sha256').update(value).digest()
-	if (!secret || secret.length < 32 || !timingSafeEqual(digest(bearer), digest(`Bearer ${secret}`))) {
-		return 403
-	}
-	if (!body || typeof body !== 'object') {
-		return 400
-	}
-	const { assetId, sourceVersion, attempt, action, kind, tier } = body as Record<string, unknown>
-	if (typeof assetId !== 'string' || !ID_PATTERN.test(assetId) || typeof attempt !== 'string' || !ID_PATTERN.test(attempt) || typeof sourceVersion !== 'string' || !sourceVersion.length || sourceVersion.length > 1024 || (kind !== 'video' && kind !== 'cover')) {
-		return 400
-	}
-
-	const now = Date.now()
-	if (kind === 'cover') {
-		if (action === 'claim') {
-			const result = await findOneAndUpdateWithOperators4MongoDB<Asset>({
-				assetId,
-				kind,
-				$or: [
-					{ state: 'queued', sourceVersion },
-					{ state: 'failed', sourceVersion },
-					{ state: 'processing', sourceVersion, startedAt: { $lt: now - STALE_PROCESSING_MS } },
-				],
-			}, { $set: { state: 'processing', sourceVersion, attempt, startedAt: now } }, schemaInstance, collectionName)
-			return result.success ? 200 : 204
-		}
-		if (action !== 'ready' && action !== 'failed') {
-			return 400
-		}
-		const result = await findOneAndUpdateWithOperators4MongoDB<Asset>(
-			{ assetId, kind, sourceVersion, attempt, state: 'processing' },
-			{ $set: { state: action } },
-			schemaInstance,
-			collectionName,
-		)
-		return result.success ? 200 : 204
-	}
-
-	if (!isVideoTier(tier)) {
-		return 400
-	}
-
-	if (action === 'claim') {
-		const claimResult = await findOneAndUpdateWithOperators4MongoDB<Asset>({
-			assetId,
-			kind: 'video',
-			sourceVersion,
-			attempt,
-			$or: [
-				{ [`tiers.${tier}.state`]: 'queued' },
-				{ [`tiers.${tier}.state`]: 'failed' },
-				{ [`tiers.${tier}.state`]: 'processing', [`tiers.${tier}.startedAt`]: { $lt: now - STALE_PROCESSING_MS } },
-			],
-		}, {
-			$set: {
-				[`tiers.${tier}.state`]: 'processing',
-				[`tiers.${tier}.startedAt`]: now,
-				[`tiers.${tier}.updatedAt`]: now,
-			},
-		}, schemaInstance, collectionName)
-		if (!claimResult.success || !claimResult.result) {
-			return 204
-		}
-		if (claimResult.result.state === 'queued' || claimResult.result.state === 'failed') {
-			await findOneAndUpdateWithOperators4MongoDB<Asset>({
-				assetId,
-				kind: 'video',
-				sourceVersion,
-				attempt,
-				state: { $in: ['queued', 'failed'] },
-			}, { $set: { state: 'processing', startedAt: now } }, schemaInstance, collectionName)
-		}
-		return 200
-	}
-
-	if (action !== 'ready' && action !== 'skipped' && action !== 'failed') {
-		return 400
-	}
-	if (action === 'skipped' && tier === '480p') {
-		return 400
-	}
-
-	const durationMs = 'durationMs' in body ? body.durationMs : undefined
-	if (action === 'ready' && (typeof durationMs !== 'number' || !Number.isSafeInteger(durationMs) || durationMs <= 0)) {
-		return 400
-	}
-
-	const setFields: Record<string, unknown> = {
-		[`tiers.${tier}.state`]: action,
-		[`tiers.${tier}.updatedAt`]: now,
-	}
-	if (action === 'ready' && tier === '480p') {
-		setFields.durationMs = durationMs
-		setFields.manifestKey = `dash/${assetId}/${attempt}/manifest.mpd`
-	}
-
-	const tierUpdated = await findOneAndUpdateWithOperators4MongoDB<Asset>({
-		assetId,
-		kind: 'video',
-		sourceVersion,
-		attempt,
-		[`tiers.${tier}.state`]: 'processing',
-	}, {
-		$set: setFields,
-		$inc: { manifestRevision: 1 },
-	}, schemaInstance, collectionName)
-
-	if (!tierUpdated.success || !tierUpdated.result) {
-		if (action === 'ready') {
-			const existingQuery = await selectDataFromMongoDB<Asset>(
-				{ assetId, kind: 'video', sourceVersion, attempt, [`tiers.${tier}.state`]: 'ready' },
-				{ assetId: 1, bucket: 1, state: 1, sourceVersion: 1, attempt: 1, manifestKey: 1, durationMs: 1, manifestRevision: 1, manifestSyncedRevision: 1, tiers: 1 },
-				schemaInstance,
-				collectionName,
-				{ readPreference: 'primary' },
-			)
-			const existing = existingQuery.result?.[0]
-			if (existing && existing.tiers?.['480p']?.state === 'ready' && (existing.manifestSyncedRevision ?? 0) < (existing.manifestRevision ?? 0)) {
-				const synced = await syncProgressiveManifest(assetId, sourceVersion, attempt, existing)
-				return synced ? 200 : 500
-			}
-		}
-		return 204
-	}
-
-	if (action === 'failed' && tier === '480p') {
-		await findOneAndUpdateWithOperators4MongoDB<Asset>({
-			assetId,
-			kind: 'video',
-			sourceVersion,
-			attempt,
-			state: { $in: ['queued', 'processing'] },
-		}, { $set: { state: 'failed' } }, schemaInstance, collectionName)
-		return 200
-	}
-
-	if (action === 'ready') {
-		const synced = await syncProgressiveManifest(assetId, sourceVersion, attempt, tierUpdated.result)
-		if (!synced) {
-			return 500
-		}
-	}
-
-	return 200
 }

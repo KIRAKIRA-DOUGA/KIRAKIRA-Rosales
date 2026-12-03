@@ -42,7 +42,7 @@ import {
 	getUserBootstrapDataByHintController,
 } from '../controller/UserController.js'
 import { adminDeleteVideoCommentController, cancelVideoCommentDownvoteController, cancelVideoCommentUpvoteController, deleteSelfVideoCommentController, emitVideoCommentController, emitVideoCommentDownvoteController, emitVideoCommentUpvoteController, getVideoCommentListByKvidController } from '../controller/VideoCommentController.js'
-import { approvePendingReviewVideoController, checkVideoExistController, completeVideoAssetController, deleteSelfVideoController, deleteVideoByKvidController, editVideoController, getPendingReviewVideoController, getSelfVideosController, getThumbVideoController, getVideoByKvidController, getVideoByUidController, issueVideoAssetUploadController, searchVideoByKeywordController, searchVideoByVideoTagIdController, updateVideoAssetJobController, uploadVideoController, uploaderGetVideoByKvidController } from '../controller/VideoController.js'
+import { approvePendingReviewVideoController, checkVideoExistController, completeVideoAssetController, deleteSelfVideoController, deleteVideoByKvidController, editVideoController, getPendingReviewVideoController, getSelfVideosController, getThumbVideoController, getVideoAssetUploadPartController, getVideoByKvidController, getVideoByUidController, getVideoManifestController, issueVideoAssetUploadController, searchVideoByKeywordController, searchVideoByVideoTagIdController, updateVideoAssetJobController, uploadVideoController, uploaderGetVideoByKvidController } from '../controller/VideoController.js'
 import { createVideoTagController, getVideoTagByTagIdController, searchVideoTagController } from '../controller/VideoTagController.js'
 import { emitVideoUpvoteController, cancelVideoUpvoteController, emitVideoDownvoteController, cancelVideoDownvoteController } from '../controller/VideoVoteController.js'
 import { adminGetUserRolesByUidController, adminUpdateUserRoleController, createRbacApiPathController, createRbacRoleController, deleteRbacApiPathController, deleteRbacRoleController, getRbacApiPathController, getRbacRoleController, updateApiPathPermissionsForRoleController } from '../controller/RbacController.js'
@@ -459,9 +459,10 @@ router.get('/video/uploaderGetVideoByKvid', uploaderGetVideoByKvidController) //
 router.get('/video/user', getVideoByUidController) // 根据 UID 获取该用户上传的视频
 // https://localhost:30000/video/user?uid=2
 
-router.get('/video/self', getSelfVideosController) // 获取当前登录创作者名下全部稿件及其转码/审核状态
-// https://localhost:30000/video/self
+router.get('/video/self', getSelfVideosController) // 分页获取当前登录创作者名下的稿件及其转码/审核状态
+// https://localhost:30000/video/self?page=1&pageSize=20
 // cookie: uuid, token
+// page 从 1 开始，默认 1；pageSize 默认 20，最大 100
 
 router.get('/video/search', searchVideoByKeywordController) // 根据关键字搜索视频
 // https://localhost:30000/video/search?keyword=fate
@@ -472,9 +473,13 @@ router.post('/video/search/tag', searchVideoByVideoTagIdController) // 根据 TA
 // 	"tagId": [1, 2]
 // }
 
-router.post('/video/asset/upload', issueVideoAssetUploadController) // 获取 COS 素材上传凭证
-router.post('/video/asset/:assetId/complete', completeVideoAssetController) // 确认 COS 素材版本并触发异步多容器转码
-router.post('/video/asset/job', updateVideoAssetJobController) // 接收 SCF 转码函数分档回调
+router.post('/video/asset/upload', issueVideoAssetUploadController) // 获取 R2 视频或 COS 封面上传凭证
+router.post('/video/asset/:assetId/part', getVideoAssetUploadPartController) // 签发 R2 单个原片分片的上传地址
+router.get('/video/asset/:assetId/manifest', getVideoManifestController) // 获取带腾讯云 CDN Type D 分片签名的主 MPD
+router.post('/video/asset/:assetId/complete', completeVideoAssetController) // 确认素材上传并加入转码队列
+router.post('/video/asset/carbon/jobs/claim', updateVideoAssetJobController) // Carbon 领取 R2 视频分档任务
+router.post('/video/asset/carbon/jobs/renew', updateVideoAssetJobController) // Carbon 续租
+router.post('/video/asset/carbon/jobs/result', updateVideoAssetJobController) // Carbon 回报分档结果
 
 router.delete('/video/delete', deleteVideoByKvidController) // 根据视频 ID 删除视频 // WARN: 仅限管理员
 router.delete('/video/deleteSelf', deleteSelfVideoController) // 删除当前登录用户自己上传的视频
