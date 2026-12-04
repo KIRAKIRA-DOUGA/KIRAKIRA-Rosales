@@ -4,12 +4,18 @@ import { Schema } from 'mongoose'
  * 分P 视频的数据
  */
 const VideoPartSchema = {
+	/** 分 P 的稳定标识，重排时保留 */
+	_id: { type: Schema.Types.ObjectId, auto: true },
 	/** 分P 视频的顺序 - 非空 */
 	id: { type: Number, required: true },
 	/** 每 P 视频的标题 - 非空 */
 	videoPartTitle: { type: String, required: true },
-	/** 每 P 视频的链接 - 非空 */
-	link: { type: String, required: true },
+	/** 每 P 视频的链接，历史分 P 使用 */
+	link: String,
+	/** R2 素材标识，新投稿分 P 使用 */
+	assetId: String,
+	/** 分 P 是否待审核，历史记录缺省时视为已过审 */
+	pendingReview: Boolean,
 	/** 系统专用字段-最后编辑时间 - 非空 */
 	editDateTime: { type: Number, required: true },
 }
@@ -59,6 +65,8 @@ class VideoSchemaFactory {
 		videoPart: { type: [VideoPartSchema], required: true },
 		/** 封面图链接 - 非空 */
 		image: { type: String, required: true },
+		/** 新投稿上传的封面素材，默认封面与历史稿件省略 */
+		coverAssetId: String,
 		/** 视频上传的日期，时间戳格式 - 非空 */
 		uploadDate: { type: Number, required: true },
 		/** 视频播放量 - 非空 */

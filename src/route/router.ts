@@ -42,7 +42,7 @@ import {
 	getUserBootstrapDataByHintController,
 } from '../controller/UserController.js'
 import { adminDeleteVideoCommentController, cancelVideoCommentDownvoteController, cancelVideoCommentUpvoteController, deleteSelfVideoCommentController, emitVideoCommentController, emitVideoCommentDownvoteController, emitVideoCommentUpvoteController, getVideoCommentListByKvidController } from '../controller/VideoCommentController.js'
-import { approvePendingReviewVideoController, checkVideoExistController, deleteVideoByKvidController, getPendingReviewVideoController, getThumbVideoController, getVideoByKvidController, getVideoByUidController, getVideoCoverUploadSignedUrlController, getVideoFileTusEndpointController, searchVideoByKeywordController, searchVideoByVideoTagIdController, updateVideoController } from '../controller/VideoController.js'
+import { approvePendingReviewVideoController, checkVideoExistController, completeVideoAssetController, deleteSelfVideoController, deleteVideoByKvidController, editVideoController, getPendingReviewVideoController, getSelfVideosController, getThumbVideoController, getVideoAssetUploadPartController, getVideoByKvidController, getVideoByUidController, getVideoManifestController, issueVideoAssetUploadController, searchVideoByKeywordController, searchVideoByVideoTagIdController, updateVideoAssetJobController, uploadVideoController, uploaderGetVideoByKvidController } from '../controller/VideoController.js'
 import { createVideoTagController, getVideoTagByTagIdController, searchVideoTagController } from '../controller/VideoTagController.js'
 import { emitVideoUpvoteController, cancelVideoUpvoteController, emitVideoDownvoteController, cancelVideoDownvoteController } from '../controller/VideoVoteController.js'
 import { adminGetUserRolesByUidController, adminUpdateUserRoleController, createRbacApiPathController, createRbacRoleController, deleteRbacApiPathController, deleteRbacRoleController, getRbacApiPathController, getRbacRoleController, updateApiPathPermissionsForRoleController } from '../controller/RbacController.js'
@@ -401,21 +401,44 @@ router.get('/block/list', getBlockListController) // 获取用户的黑名单列
 
 
 
-router.post('/video/upload', updateVideoController) // 上传视频
+router.post('/video/upload', uploadVideoController) // 上传视频
 // https://localhost:30000/video/upload
 // {
 // 	"videoPart": [
 // 		{
-// 			"id": "0",
+// 			"id": 0,
 // 			"videoPartTitle": "2953-day1",
-// 			"link": "https://xxx.xxx.xxx/xxx.mp4"
+// 			"assetId": "0123456789abcdef0123456789abcdef"
 // 		}
 // 	],
 // 	"title": "[博物馆奇妙夜] 2953 公民控 VRC 虚拟观赏会（第一天）",
-// 	"image": "https://xxx.xxx.xxx/xxx.png",
-// 	"uploader": "cfdxkk@kirakira.moe",
-// 	"uploaderId": "123",
-// 	"duration": "19573",
+// 	"image": "default",
+// 	"uploaderId": 123,
+// 	"duration": 19573,
+// 	"videoCategory": "anime",
+// 	"copyright": "original",
+// 	"pushToFeed": true,
+// 	"ensureOriginal": true,
+// 	"videoTagList": [],
+// 	"description": "和群里的朋友一起熬夜从凌晨两点看到早上八点。不得不说今年的公民控是真的很精彩。"
+// }
+
+router.post('/video/edit', editVideoController) // 编辑视频信息，可同时更新分 P 列表
+// https://localhost:30000/video/edit
+// cookie: uuid, token
+// {
+// 	"videoId": 1,
+// 	"title": "[博物馆奇妙夜] 2953 公民控 VRC 虚拟观赏会（第一天）",
+// 	"image": "default",
+// 	"videoPart": [
+// 		{ "assetId": "0123456789abcdef0123456789abcdef", "videoPartTitle": "2953-day1" },
+// 		{ "assetId": "fedcba9876543210fedcba9876543210", "videoPartTitle": "2953-day2" }
+// 	],
+// 	"videoCategory": "anime",
+// 	"copyright": "original",
+// 	"pushToFeed": true,
+// 	"ensureOriginal": true,
+// 	"videoTagList": [],
 // 	"description": "和群里的朋友一起熬夜从凌晨两点看到早上八点。不得不说今年的公民控是真的很精彩。"
 // }
 
@@ -429,8 +452,17 @@ router.get('/video', getVideoByKvidController) // 根据视频 ID (KVID) 获取�
 // https://localhost:30000/video?videoId=1
 // cookie: uid, token (optional, if have it will try to record the video browsing history)
 
+router.get('/video/uploaderGetVideoByKvid', uploaderGetVideoByKvidController) // 视频发布者根据 kvid 获取视频详细信息
+// https://localhost:30000/video/uploaderGetVideoByKvid?videoId=1
+// cookie: uuid, token
+
 router.get('/video/user', getVideoByUidController) // 根据 UID 获取该用户上传的视频
 // https://localhost:30000/video/user?uid=2
+
+router.get('/video/self', getSelfVideosController) // 分页获取当前登录创作者名下的稿件及其转码/审核状态
+// https://localhost:30000/video/self?page=1&pageSize=20
+// cookie: uuid, token
+// page 从 1 开始，默认 1；pageSize 默认 20，最大 100
 
 router.get('/video/search', searchVideoByKeywordController) // 根据关键字搜索视频
 // https://localhost:30000/video/search?keyword=fate
@@ -441,26 +473,27 @@ router.post('/video/search/tag', searchVideoByVideoTagIdController) // 根据 TA
 // 	"tagId": [1, 2]
 // }
 
-router.post('/video/tus', getVideoFileTusEndpointController) // 获取 TUS 上传 Endpoint
-// https://localhost:30000/video/tus
-// cookie: uid, token
-
-router.get('/video/cover/preUpload', getVideoCoverUploadSignedUrlController) // 获取用于上传视频封面图的预签名 URL
-// https://localhost:30000/video/cover/preUpload
-// cookie: uid, token
+router.post('/video/asset/upload', issueVideoAssetUploadController) // 获取 R2 视频或 COS 封面上传凭证
+router.post('/video/asset/:assetId/part', getVideoAssetUploadPartController) // 签发 R2 单个原片分片的上传地址
+router.get('/video/asset/:assetId/manifest', getVideoManifestController) // 获取带腾讯云 CDN Type D 分片签名的主 MPD
+router.post('/video/asset/:assetId/complete', completeVideoAssetController) // 确认视频后入队，或生成封面 JPEG
+router.post('/video/asset/carbon/jobs/claim', updateVideoAssetJobController) // Carbon 领取 R2 视频分档任务
+router.post('/video/asset/carbon/jobs/renew', updateVideoAssetJobController) // Carbon 续租
+router.post('/video/asset/carbon/jobs/result', updateVideoAssetJobController) // Carbon 回报分档结果
 
 router.delete('/video/delete', deleteVideoByKvidController) // 根据视频 ID 删除视频 // WARN: 仅限管理员
+router.delete('/video/deleteSelf', deleteSelfVideoController) // 删除当前登录用户自己上传的视频
 // https://localhost:30000/video/delete
 // cookie: uid, token
 // {
 // 	"videoId": XXX
 // }
 
-router.get('/video/pending', getPendingReviewVideoController) // 获取待审核视频列表 // WARN: 仅限管理员
+router.get('/video/pending', getPendingReviewVideoController) // 获取待审核稿件及包含待审核分 P 的已发布稿件 // WARN: 仅限管理员
 // https://localhost:30000/video/pending
 // cookie: uid, token
 
-router.post('/video/pending/approved', approvePendingReviewVideoController) // 通过一个待审核视频 // WARN: 仅限管理员
+router.post('/video/pending/approved', approvePendingReviewVideoController) // 通过待审核稿件或新增分 P // WARN: 仅限管理员
 // https://localhost:30000/video/pending/approved
 // cookie: uid, token
 
@@ -503,16 +536,17 @@ router.post('/video/danmaku/emit', emitDanmakuController) // 发送弹幕的接�
 // cookie: uid, token, uuid
 // {
 // 	"videoId": 10,
+// 	"partId": "507f1f77bcf86cd799439011",
 // 	"time": 5,
 // 	"text": "这是一条测试弹幕",
-// 	"color": "#66CCFF",
-// 	"fontSIze": "medium",
+// 	"color": "66CCFF",
+// 	"fontSize": "medium",
 // 	"mode": "rtl",
 // 	"enableRainbow": false
 // }
 
-router.get('/video/danmaku', getDanmakuListByKvidController) // 根据视频 ID 获取弹幕
-// https://localhost:30000/video/danmaku?videoId=10
+router.get('/video/danmaku', getDanmakuListByKvidController) // 根据视频 ID 和分 P ID 获取弹幕
+// https://localhost:30000/video/danmaku?videoId=10&partId=507f1f77bcf86cd799439011
 
 
 

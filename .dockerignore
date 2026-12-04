@@ -11,13 +11,16 @@
 .vscode
 
 crowdin.yml
+deploy-package.tgz
 dist
+build
 Dockerfile
 local
 node_modules
 npm-debug.log
 pr_body.txt
 README.md
+tests
 
 *.log
 *.out

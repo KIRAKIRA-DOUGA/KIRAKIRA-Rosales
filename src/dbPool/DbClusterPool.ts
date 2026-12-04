@@ -3,6 +3,7 @@ import mongoose, { AnyKeys, ClientSession, FilterQuery, InferSchemaType, Model, 
 import { DbPoolResultsType, DbPoolResultType, OrderByType, QueryType, SelectType, UpdateResultType, UpdateType } from './DbClusterPoolTypes.js'
 import { SequenceValueSchema } from './schema/SequenceSchema.js'
 import { UserInfoSchema, UserTotpAuthenticatorSchema } from './schema/UserSchema.js'
+import { VideoAssetSchema } from './schema/VideoAssetSchema.js'
 import { logging } from '../service/loggingService.js'
 
 /**
@@ -126,6 +127,8 @@ export const connectMongoDBCluster = async (): Promise<void> => {
 			mongoose.model(UserInfoSchema.collectionName, UserInfoSchema.schemaInstance)
 			// 用户 TOTP 认证集合需要提前注册，否则执行事务时会出错。
 			mongoose.model(UserTotpAuthenticatorSchema.collectionName, UserTotpAuthenticatorSchema.schemaInstance)
+			// 视频素材集合需要保证 assetId 唯一索引在启动时创建完成。
+			await mongoose.model(VideoAssetSchema.collectionName, VideoAssetSchema.schemaInstance).createIndexes()
 
 			console.info('MongoDB Cluster Connect successfully!\n')
 		} catch (error) {
@@ -333,9 +336,10 @@ export const selectDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(wher
  * @param schema MongoDB Schema 对象
  * @param collectionName 查询数据时使用的 MongoDB 集合的名字（输入单数名词会自动创建该名词的复数形式的集合名）
  * @param props 聚合查询的步骤
+ * @param options 可选读偏好
  * @returns 查询状态和结果
  */
-export const selectDataByAggregateFromMongoDB = async <T>(schema: Schema<T>, collectionName: string, props: PipelineStage[]): Promise< DbPoolResultsType<T> > => {
+export const selectDataByAggregateFromMongoDB = async <T>(schema: Schema<T>, collectionName: string, props: PipelineStage[], options?: Pick<BaseDbPoolOptions, 'readPreference'>): Promise< DbPoolResultsType<T> > => {
 	try {
 		let mongoModel: Model<T>
 		// 检查模型是否已存在
@@ -346,7 +350,7 @@ export const selectDataByAggregateFromMongoDB = async <T>(schema: Schema<T>, col
 		}
 
 		try {
-			const result = (await mongoModel.aggregate(props)) as T[]
+			const result = await mongoModel.aggregate<T>(props, options)
 			return { success: true, message: '数据聚合查询成功', result }
 		} catch (error) {
 			logging('ERROR', '数据聚合查询失败：', error, undefined, { recordingLogs: false })

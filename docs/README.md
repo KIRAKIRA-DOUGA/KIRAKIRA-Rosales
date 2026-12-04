@@ -20,7 +20,7 @@ KIRAKIRA-Rosales 由 TypeScript 编写。因为 TypeScript 的类型检查能够
 后端的生产环境部署在 AWS 的 EKS 集群中。
 后端依赖于一个 MongoDB 数据库集群和一个 Elasticsearch 搜索引擎集群，它们同样部署在 AWS EKS 中。
 
-对于存储，MongoDB 和 Elasticsearch 产生的数据被存储在挂载在 AWS EKS 上的 AWS EBS(Elastic Block Store) 块存储中，图片和视频文件则由 Cloudflare 的 R2、Images 和 Stream 存储。
+MongoDB 和 Elasticsearch 使用挂载在 AWS EKS 上的 AWS EBS（Elastic Block Store）块存储。新投稿使用两个 Cloudflare R2 桶分别保存原片和 DASH 产物，Rosales 负责任务状态与主 MPD，worker 按 `scripts/video/dash.py` 的规则压制，腾讯云 CDN 使用 Type D 鉴权直接回源 DASH 桶分发视频。腾讯云 COS 仅保存图片和封面，头像和动态分组封面使用 Cloudflare Images。
 
 [![](https://img.shields.io/badge/-JavaScript-F7DF1E?style=flat-square&logo=javascript&logoColor=black)](https://tc39.es)
 [![](https://img.shields.io/badge/-TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
@@ -92,7 +92,7 @@ npm run dev-hot
 ├ docs - 存放说明文档（本文档就存放于该目录下）
 ├ src - 存放源代码
 │  ├ assets - 存放静态资源，打包时该文件夹下的文件会原封不动复制到打包目标文件夹下
-│  ├ cloudflare - 存放了 Cloudflare 相关代码
+│  ├ cloudflare - 生成头像和动态分组封面的 Cloudflare Images 上传链接
 │  ├ common - 存放了通用函数
 │  ├ controller - controller 层，处理请求载荷/响应，鉴权。也存放了接口数据类型定义文件
 │  ├ dbPool - 存放了 MongoDB 相关的共通代码

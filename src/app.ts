@@ -8,9 +8,11 @@ import { connectMongoDBCluster } from './dbPool/DbClusterPool.js'
 import elasticsearchMiddleware from './middleware/elasticsearchMiddleware.js'
 import router from './route/router.js'
 import { parseInteger } from './common/ValidTool.js'
+import { startCarbonFlyScheduler } from './service/CarbonFlyScheduler.js'
 import { logging } from './service/loggingService.js'
 
 const SERVER_PORT = process.env.SERVER_PORT ? parseInteger(process.env.SERVER_PORT) : 30000 // 从环境变量中获取端口号，如果没获取到，则使用 30000
+const SERVER_LISTEN_HOST = process.env.SERVER_LISTEN_HOST || undefined
 const SERVER_ENV = process.env.SERVER_ENV
 
 const app = new Koa()
@@ -34,18 +36,15 @@ await connectMongoDBCluster().catch(error => {
 const logLevel = process.env.LOG_LEVEL
 console.info(`Set log level to: '${logLevel}'`)
 
-// 配置证书
-if (SERVER_ENV && SERVER_ENV !== 'dev') { // dev 环境，使用自签名证书，非开发环境，从环境变量中读取证书
-	const SSL_KEY = process.env.SSL_KEY || ''
-	const SSL_CERT = process.env.SSL_CERT || ''
-	https.createServer({
-		key: SSL_KEY,
-		cert: SSL_CERT,
-	}, app.callback()).listen(SERVER_PORT)
-} else { // 开发环境，使用自签名证书
-	https.createServer({
+// 开发环境从文件读取自签名证书，其他环境从环境变量读取证书。
+const tlsOptions = SERVER_ENV && SERVER_ENV !== 'dev'
+	? { key: process.env.SSL_KEY || '', cert: process.env.SSL_CERT || '' }
+	: {
 		key: fs.readFileSync('src/ssl/key.pem', 'utf8'),
 		cert: fs.readFileSync('src/ssl/cert.pem', 'utf8'),
-	}, app.callback()).listen(SERVER_PORT)
-}
+	}
+const server = https.createServer(tlsOptions, app.callback())
+const stopCarbonFlyScheduler = startCarbonFlyScheduler()
+server.once('close', stopCarbonFlyScheduler)
+server.listen(SERVER_PORT, SERVER_LISTEN_HOST)
 console.info(`KIRAKIRA-Rosales is running at https://localhost:${SERVER_PORT} \n`)

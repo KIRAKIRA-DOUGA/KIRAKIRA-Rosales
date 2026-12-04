@@ -173,6 +173,7 @@ export default [
 			'local/**',
 			'node_modules/**',
 			'docs/**',
+			'tests/**',
 		],
 	},
 ]
