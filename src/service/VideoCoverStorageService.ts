@@ -47,7 +47,8 @@ const runCoverCosRequest = async <Result>(operation: string, request: () => Prom
 	}
 }
 
-const normalizeEtag = (value: string): string => value.replace(/^"|"$/g, '')
+// 数据万象 XML 可能保留引号前的反斜杠，COS HEAD 返回的是普通引号。
+const normalizeEtag = (value: string): string => value.replace(/^\\?"|\\?"$/g, '')
 
 const getPublishedCoverSize = (object: COS.HeadObjectResult): number | undefined =>
 	object.headers?.['content-type'] === 'image/jpeg' ? readPositiveInteger(object.headers['content-length']) : undefined

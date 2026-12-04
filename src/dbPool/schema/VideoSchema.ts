@@ -4,6 +4,8 @@ import { Schema } from 'mongoose'
  * 分P 视频的数据
  */
 const VideoPartSchema = {
+	/** 分 P 的稳定标识，重排时保留 */
+	_id: { type: Schema.Types.ObjectId, auto: true },
 	/** 分P 视频的顺序 - 非空 */
 	id: { type: Number, required: true },
 	/** 每 P 视频的标题 - 非空 */

@@ -7,8 +7,10 @@ export type { VideoTierName } from '../common/VideoTier.js'
  * 单个视频分 P 数据参数
  */
 export type VideoPartDto = {
-	/** 分 P ID */
+	/** 分 P 顺序 */
 	id: number;
+	/** 分 P 的稳定标识，用于读取和发送弹幕 */
+	partId?: string;
 	/** 视频分 P 标题 */
 	videoPartTitle: string;
 	/** 视频直链 */

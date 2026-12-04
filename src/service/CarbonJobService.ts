@@ -1,5 +1,6 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { InferSchemaType } from 'mongoose'
+import { safeEqualString } from '../common/HashTool.js'
 import { BASE_VIDEO_TIER, CURRENT_VIDEO_TIERS, CurrentVideoTierName, isCurrentVideoTier, LEGACY_BASE_VIDEO_TIER } from '../common/VideoTier.js'
 import { findOneAndUpdateWithOperators4MongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { VideoAssetJobSchema } from '../dbPool/schema/VideoAssetJobSchema.js'
@@ -43,9 +44,7 @@ const authMatches = (value: string): boolean => {
 	if (!secret || secret.length < 32) {
 		return false
 	}
-	const expected = Buffer.from(`Bearer ${secret}`)
-	const actual = Buffer.from(value)
-	return actual.length === expected.length && timingSafeEqual(actual, expected)
+	return safeEqualString(value, `Bearer ${secret}`)
 }
 
 const digest = (body: Record<string, unknown>): string => createHash('sha256').update(JSON.stringify(body)).digest('hex')

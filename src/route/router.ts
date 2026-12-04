@@ -536,16 +536,17 @@ router.post('/video/danmaku/emit', emitDanmakuController) // 发送弹幕的接�
 // cookie: uid, token, uuid
 // {
 // 	"videoId": 10,
+// 	"partId": "507f1f77bcf86cd799439011",
 // 	"time": 5,
 // 	"text": "这是一条测试弹幕",
-// 	"color": "#66CCFF",
-// 	"fontSIze": "medium",
+// 	"color": "66CCFF",
+// 	"fontSize": "medium",
 // 	"mode": "rtl",
 // 	"enableRainbow": false
 // }
 
-router.get('/video/danmaku', getDanmakuListByKvidController) // 根据视频 ID 获取弹幕
-// https://localhost:30000/video/danmaku?videoId=10
+router.get('/video/danmaku', getDanmakuListByKvidController) // 根据视频 ID 和分 P ID 获取弹幕
+// https://localhost:30000/video/danmaku?videoId=10&partId=507f1f77bcf86cd799439011
 
 
 

@@ -286,6 +286,7 @@ export const editVideoService = async (editVideoRequest: EditVideoRequestDto, up
 					const moved = currentParts.indexOf(matched.existing) !== index
 					const renamed = matched.existing.videoPartTitle !== videoPartTitle
 					return {
+						_id: matched.existing._id,
 						id: index,
 						videoPartTitle,
 						...(matched.existing.link ? { link: matched.existing.link } : {}),

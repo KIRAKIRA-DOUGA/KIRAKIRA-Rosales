@@ -1,30 +1,33 @@
-import { randomBytes } from 'node:crypto'
+import { createHmac, randomBytes } from 'node:crypto'
 import { ClientSession, InferSchemaType } from 'mongoose'
 import { sts } from 'tencentcloud-sdk-nodejs-sts'
 import { CompleteVideoAssetResponseDto, SelfVideoPartStatusDto, SelfVideoPublishStatus, UploadVideoRequestDto, VideoAssetUploadPartDto, VideoAssetUploadPartResponseDto, VideoAssetUploadResponseDto, VideoPartDto, VideoTierName, VideoTierState } from '../controller/VideoControllerDto.js'
+import { safeEqualString } from '../common/HashTool.js'
 import { withMongoDBTransaction } from '../common/MongoDBSessionTool.js'
+import { abortR2MultipartUpload, completeR2MultipartUpload, createR2MultipartUpload, getR2ObjectText, putR2ObjectText, R2ObjectLocation, requireEnvironmentVariable, signR2UploadPartUrl } from '../common/R2StorageTool.js'
+import { getTencentCdnUrlTtlSeconds, signTencentCdnUrl } from '../common/TencentCdnTool.js'
 import { CURRENT_VIDEO_TIERS, getVideoBaseTier, LEGACY_BASE_VIDEO_TIER, VIDEO_TIERS } from '../common/VideoTier.js'
 import { countDataFromMongoDB, findOneAndUpdateWithOperators4MongoDB, insertData2MongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
 import { VideoAssetJobSchema } from '../dbPool/schema/VideoAssetJobSchema.js'
 import { VideoSchema } from '../dbPool/schema/VideoSchema.js'
-import { abortR2MultipartUpload, completeR2MultipartUpload, planR2MultipartUpload, readR2Text, r2SourceBucket, signR2UploadPart, startR2MultipartUpload, writeR2Text } from './R2StorageService.js'
-import { createManifestGatewayToken, getTencentCdnUrlTtlSeconds, renderSignedManifest, verifyManifestGatewayToken } from './TencentCdnPlaybackService.js'
 import { logging } from './loggingService.js'
 import { checkUserTokenByUuidService } from './UserService.js'
 import { getCoverSourceVersion, hasPublishedCover, publishCover } from './VideoCoverStorageService.js'
 
 const { schemaInstance, collectionName } = VideoAssetSchema
 type Asset = InferSchemaType<typeof schemaInstance>
-type StoredVideoPart = Pick<
-	InferSchemaType<typeof VideoSchema.schemaInstance>['videoPart'][number],
-	'id' | 'videoPartTitle' | 'assetId' | 'pendingReview'
->
+type VideoPart = InferSchemaType<typeof VideoSchema.schemaInstance>['videoPart'][number]
+type StoredVideoPart = Pick<VideoPart, 'id' | 'videoPartTitle' | 'assetId' | 'pendingReview'> & Partial<Pick<VideoPart, '_id'>>
 
 const ID_PATTERN = /^[a-f0-9]{32}$/
 const MANIFEST_TIER_ORDER: readonly VideoTierName[] = [...VIDEO_TIERS].reverse()
 const MAX_MANIFEST_SYNC_ROUNDS = 5
 const COVER_PROCESSING_LEASE_MS = 5 * 60 * 1000
+const MULTIPART_PART_SIZE = 16 * 1024 * 1024
+const MULTIPART_MAX_BYTES = 8 * 1024 ** 3
+const SOURCE_KEY_PREFIX = 'source/'
+const DASH_KEY_PREFIX = 'dash/'
 
 const mediaOrigin = (origin = process.env.VIDEO_MEDIA_ORIGIN || ''): string => {
 	const url = new URL(origin)
@@ -32,6 +35,121 @@ const mediaOrigin = (origin = process.env.VIDEO_MEDIA_ORIGIN || ''): string => {
 		throw new Error('视频播放域名必须使用 HTTPS')
 	}
 	return url.origin
+}
+
+const videoBuckets = (): { source: string; dash: string } => {
+	const source = requireEnvironmentVariable('VIDEO_R2_SOURCE_BUCKET')
+	const dash = requireEnvironmentVariable('VIDEO_R2_DASH_BUCKET')
+	if (source === dash) {
+		throw new Error('原片和 DASH 必须使用不同的 R2 桶')
+	}
+	return { source, dash }
+}
+
+const r2SourceBucket = (): string => videoBuckets().source
+
+const sourceObject = (key: string): R2ObjectLocation => ({ bucket: r2SourceBucket(), key, allowedPrefix: SOURCE_KEY_PREFIX })
+
+const dashObject = (key: string): R2ObjectLocation => ({ bucket: videoBuckets().dash, key, allowedPrefix: DASH_KEY_PREFIX })
+
+/**
+ * 根据原片大小计算分片数与分片大小。
+ * @param size 原片字节数
+ * @returns 有效上传的分片规划
+ */
+const planR2MultipartUpload = (size: unknown): { size: number; partSize: number; partCount: number } | undefined => {
+	if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 1 || size > MULTIPART_MAX_BYTES) {
+		return undefined
+	}
+	return { size, partSize: MULTIPART_PART_SIZE, partCount: Math.ceil(size / MULTIPART_PART_SIZE) }
+}
+
+const manifestSecret = (): Buffer => {
+	const value = process.env.VIDEO_MANIFEST_SECRET || ''
+	if (Buffer.byteLength(value) < 32) {
+		throw new Error('未配置视频清单网关密钥')
+	}
+	return Buffer.from(value)
+}
+
+/**
+ * 为清单网关生成 HMAC-SHA256 访问令牌。
+ * @param assetId 视频素材 ID
+ * @param expires 令牌过期时间戳（Unix 秒）
+ * @returns 十六进制 HMAC 令牌
+ */
+const createManifestGatewayToken = (assetId: string, expires: number): string => createHmac('sha256', manifestSecret()).update(`${assetId}/${expires}`).digest('hex')
+
+/**
+ * 校验清单网关访问令牌的有效性与过期时间。
+ * @param assetId 视频素材 ID
+ * @param expires 令牌过期时间戳（Unix 秒）
+ * @param token 请求携带的十六进制 HMAC 令牌
+ * @returns 是否通过校验
+ */
+const verifyManifestGatewayToken = (assetId: string, expires: number, token: string): boolean => {
+	if (!Number.isSafeInteger(expires) || expires <= Math.floor(Date.now() / 1000) || !/^[a-f0-9]{64}$/.test(token)) {
+		return false
+	}
+	return safeEqualString(token, createManifestGatewayToken(assetId, expires))
+}
+
+const expandSegmentTemplate = (pattern: string, id: string, number: number, time: number, bandwidth: string): string => pattern
+	.replaceAll('$RepresentationID$', id)
+	.replaceAll('$Time$', String(time))
+	.replaceAll('$Bandwidth$', bandwidth)
+	.replace(/\$Number(?:%0(\d{1,2})d)?\$/g, (_match, width: string | undefined) => String(number).padStart(Number(width || 0), '0'))
+
+/**
+ * 将 DASH SegmentTemplate 展开为带腾讯云 CDN Type D 签名的 SegmentList。
+ * @param manifest R2 中的分档或主 MPD
+ * @param issuedAt 签发时间戳（Unix 秒）
+ * @param basePath 主 MPD 所在的 CDN 路径前缀
+ * @returns 可直接播放的带签名 MPD
+ */
+const renderSignedManifest = (manifest: string, issuedAt: number, basePath = '/'): string => {
+	if (!basePath.startsWith('/') || !basePath.endsWith('/') || basePath.includes('..') || basePath.includes('\\')) {
+		throw new Error('腾讯云 CDN 清单基路径无效')
+	}
+	return manifest.replace(/<Representation\b([^>]*)>([\s\S]*?)<\/Representation>/g, (_full, attrs: string, content: string) => {
+		const id = attrs.match(/\bid="([^"]+)"/)?.[1] || ''
+		const bandwidth = attrs.match(/\bbandwidth="([^"]+)"/)?.[1] || ''
+		const rendered = content.replace(/<SegmentTemplate\b([^>]*)>([\s\S]*?)<\/SegmentTemplate>/g, (_template, templateAttrs: string, templateContent: string) => {
+			const initialization = templateAttrs.match(/\binitialization="([^"]+)"/)?.[1]
+			const media = templateAttrs.match(/\bmedia="([^"]+)"/)?.[1]
+			const startNumber = Number(templateAttrs.match(/\bstartNumber="(\d+)"/)?.[1] || 1)
+			const timeline = templateContent.match(/<SegmentTimeline\b[^>]*>[\s\S]*?<\/SegmentTimeline>/)?.[0]
+			if (!initialization || !media || !timeline) {
+				return _template
+			}
+			// URL 的 & 在 XML 属性中需要转义，播放器解析后仍使用原始的腾讯云 CDN Type D 签名参数。
+			const initUrl = signTencentCdnUrl(`${basePath}${expandSegmentTemplate(initialization, id, startNumber, 0, bandwidth)}`, issuedAt).replaceAll('&', '&amp;')
+			const segments: string[] = []
+			let number = startNumber
+			let time = 0
+			for (const entry of timeline.matchAll(/<S\b([^>]*)\/?>(?:<\/S>)?/g)) {
+				const s = entry[1]
+				const duration = Number(s.match(/\bd="(\d+)"/)?.[1] || 0)
+				const repeat = Number(s.match(/\br="(-?\d+)"/)?.[1] || 0)
+				const explicit = s.match(/\bt="(\d+)"/)?.[1]
+				if (explicit) {
+					time = Number(explicit)
+				}
+				if (!duration || repeat < 0) {
+					return _template
+				}
+				for (let index = 0; index <= repeat; index += 1) {
+					const segmentUrl = signTencentCdnUrl(`${basePath}${expandSegmentTemplate(media, id, number, time, bandwidth)}`, issuedAt).replaceAll('&', '&amp;')
+					segments.push(`<SegmentURL media="${segmentUrl}"/>`)
+					number += 1
+					time += duration
+				}
+			}
+			const attrsWithoutTemplate = templateAttrs.replace(/\s+(?:initialization|media)="[^"]*"/g, '')
+			return `<SegmentList${attrsWithoutTemplate}><Initialization sourceURL="${initUrl}"/>${timeline}${segments.join('')}</SegmentList>`
+		})
+		return `<Representation${attrs}>${rendered}</Representation>`
+	})
 }
 
 /**
@@ -152,11 +270,11 @@ export const syncProgressiveManifest = async (assetId: string, uploadId: string,
 					const job = jobs.result?.[0]
 					if (!job?.manifestKey || !job.outputPrefix) { throw new Error(`缺少 ${tier} 产物清单`) }
 					const prefix = job.outputPrefix.replace(`dash/${assetId}/${uploadId}/`, '')
-					tierManifests[tier] = prefixTierManifest(await readR2Text(job.manifestKey), prefix)
+					tierManifests[tier] = prefixTierManifest(await getR2ObjectText(dashObject(job.manifestKey)), prefix)
 				}),
 			)
 			const mergedXml = mergeDashManifests(tierManifests)
-			await writeR2Text(manifestKey, mergedXml)
+			await putR2ObjectText(dashObject(manifestKey), mergedXml, { contentType: 'application/dash+xml', cacheControl: 'public, max-age=60' })
 
 			// 基础档已就绪且主清单写入 R2 后，再将顶层素材状态推进至 ready 并记录已同步版本。
 			await findOneAndUpdateWithOperators4MongoDB<Asset>({
@@ -227,7 +345,7 @@ const issueR2VideoUpload = async (uuid: string, assetId: string, resume: boolean
 
 	const uploadId = randomBytes(16).toString('hex')
 	const key = `source/${assetId}/${uploadId}/input`
-	const multipartUploadId = await startR2MultipartUpload(key)
+	const multipartUploadId = await createR2MultipartUpload(sourceObject(key))
 	try {
 		const inserted = await insertData2MongoDB<Asset>({
 			assetId, ownerUUID: uuid, kind: 'video', state: 'uploading', sourceBucket, sourceKey: key, uploadId,
@@ -238,7 +356,7 @@ const issueR2VideoUpload = async (uuid: string, assetId: string, resume: boolean
 			throw new Error('登记 R2 素材失败')
 		}
 	} catch (error) {
-		await abortR2MultipartUpload(key, multipartUploadId).catch(abortError => {
+		await abortR2MultipartUpload(sourceObject(key), multipartUploadId).catch(abortError => {
 			logging('ERROR', '取消未登记的 R2 分片上传失败', undefined, { assetId, reason: abortError instanceof Error ? abortError.name : 'unknown' }, { recordingLogs: false })
 		})
 		throw error
@@ -344,7 +462,7 @@ export const getVideoAssetUploadPartService = async (assetId: string, input: unk
 			return { success: false, message: '找不到可上传的分片' }
 		}
 		const size = Math.min(plan.partSize, plan.size - (partNumber - 1) * plan.partSize)
-		return { success: true, uploadUrl: await signR2UploadPart(asset.sourceKey, asset.multipartUploadId, partNumber, size) }
+		return { success: true, uploadUrl: await signR2UploadPartUrl(sourceObject(asset.sourceKey), asset.multipartUploadId, partNumber, size) }
 	} catch (error) {
 		logging('ERROR', '签发 R2 分片上传地址失败', undefined, { assetId, partNumber, reason: error instanceof Error ? error.name : 'unknown' })
 		return { success: false, message: '签发分片上传地址失败，请重试' }
@@ -470,7 +588,7 @@ export const completeVideoAssetService = async (
 			if (asset.sourceBucket !== r2SourceBucket()) {
 				return { success: false, message: '找不到可确认的 R2 分片上传会话' }
 			}
-			const head = await completeR2MultipartUpload(sourceKey, multipartUploadId, parts, plan.size)
+			const head = await completeR2MultipartUpload(sourceObject(sourceKey), multipartUploadId, parts, plan.size)
 			const now = Date.now()
 			await withMongoDBTransaction(async session => {
 				// R2 已合并但调用方尚未收到响应时，重复确认只返回原有任务。
@@ -650,11 +768,12 @@ export const getVideoPartLinksService = async (parts: StoredVideoPart[]): Promis
 			readyAssets.set(asset.assetId, { link, pendingTiers })
 		}
 	}
-	return parts.map(({ id, videoPartTitle, assetId }) => {
+	return parts.map(({ _id, id, videoPartTitle, assetId }) => {
 		const asset = assetId ? readyAssets.get(assetId) : undefined
 		const pendingTiers = asset?.pendingTiers
 		return {
 			id,
+			...(_id ? { partId: _id.toHexString() } : {}),
 			videoPartTitle,
 			link: asset?.link || '',
 			...(pendingTiers?.length ? { pendingTiers } : {}),
@@ -680,7 +799,7 @@ export const getSignedManifestService = async (assetId: string, expires: number,
 	const now = Math.floor(Date.now() / 1000)
 	const issuedAt = Math.min(now, expires - getTencentCdnUrlTtlSeconds())
 	if (issuedAt <= 0) { return undefined }
-	return renderSignedManifest(await readR2Text(key), issuedAt, basePath)
+	return renderSignedManifest(await getR2ObjectText(dashObject(key)), issuedAt, basePath)
 }
 
 /**
