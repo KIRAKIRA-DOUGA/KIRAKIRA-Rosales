@@ -1,4 +1,7 @@
 import { VideoTag } from './VideoTagControllerDto.js'
+import type { VideoTierName } from '../common/VideoTier.js'
+
+export type { VideoTierName } from '../common/VideoTier.js'
 
 /**
  * 单个视频分 P 数据参数
@@ -357,11 +360,6 @@ export type PendingReviewVideoResponseDto = Omit<ThumbVideoResponseDto, 'videos'
 		pendingReview: boolean;
 	})[];
 }
-
-/**
- * 视频转码分辨率档位
- */
-export type VideoTierName = '480p' | '720p' | '1080p'
 
 /**
  * 单个视频分档的处理状态

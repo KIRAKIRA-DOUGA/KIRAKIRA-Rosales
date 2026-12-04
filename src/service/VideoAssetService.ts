@@ -4,6 +4,7 @@ import COS from 'cos-nodejs-sdk-v5'
 import { sts } from 'tencentcloud-sdk-nodejs-sts'
 import { CompleteVideoAssetResponseDto, SelfVideoPartStatusDto, SelfVideoPublishStatus, UploadVideoRequestDto, VideoAssetUploadPartDto, VideoAssetUploadPartResponseDto, VideoAssetUploadResponseDto, VideoPartDto, VideoTierName, VideoTierState } from '../controller/VideoControllerDto.js'
 import { withMongoDBTransaction } from '../common/MongoDBSessionTool.js'
+import { CURRENT_VIDEO_TIERS, getVideoBaseTier, LEGACY_BASE_VIDEO_TIER, VIDEO_TIERS } from '../common/VideoTier.js'
 import { countDataFromMongoDB, findOneAndUpdateWithOperators4MongoDB, insertData2MongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
 import { VideoAssetJobSchema } from '../dbPool/schema/VideoAssetJobSchema.js'
@@ -21,8 +22,7 @@ type StoredVideoPart = Pick<
 >
 
 const ID_PATTERN = /^[a-f0-9]{32}$/
-const VIDEO_TIERS: readonly VideoTierName[] = ['480p', '720p', '1080p']
-const MANIFEST_TIER_ORDER: readonly VideoTierName[] = ['1080p', '720p', '480p']
+const MANIFEST_TIER_ORDER: readonly VideoTierName[] = [...VIDEO_TIERS].reverse()
 const MAX_MANIFEST_SYNC_ROUNDS = 5
 
 const mediaOrigin = (origin = process.env.VIDEO_MEDIA_ORIGIN || ''): string => {
@@ -41,13 +41,14 @@ const buildCosClient = (): COS =>
 
 /**
  * 将多个单档子清单（manifest-<tier>.mpd）按从高到低画质顺序合成为一份主 MPD 清单。
- * @param tierManifests 各已就绪档位对应的 MPD 文本（必须包含 480p 基础档）
+ * @param tierManifests 各已就绪档位对应的 MPD 文本（必须包含基础档）
  * @returns 合并后的 MPEG-DASH 主清单 XML
  */
 const mergeDashManifests = (tierManifests: Partial<Record<VideoTierName, string>>): string => {
-	const baseManifest = tierManifests['480p']
+	const baseTier = getVideoBaseTier(tierManifests)
+	const baseManifest = tierManifests[baseTier]
 	if (!baseManifest) {
-		throw new Error('缺少 480p 基础档清单，无法合成主清单')
+		throw new Error(`缺少 ${baseTier} 基础档清单，无法合成主清单`)
 	}
 	const representations: string[] = []
 	let maxWidth = 0
@@ -107,7 +108,7 @@ const prefixTierManifest = (xml: string, prefix: string): string => xml
 
 const enqueueVideoJobs = async (asset: Asset, uploadId: string, sourceKey: string, sourceSize: number, sourceEtag: string, session?: ClientSession): Promise<void> => {
 	const now = Date.now()
-	for (const tier of VIDEO_TIERS) {
+	for (const tier of CURRENT_VIDEO_TIERS) {
 		const inserted = await insertData2MongoDB({
 			jobId: randomBytes(16).toString('hex'),
 			assetId: asset.assetId,
@@ -126,6 +127,13 @@ const enqueueVideoJobs = async (asset: Asset, uploadId: string, sourceKey: strin
 	}
 }
 
+/**
+ * 合并本次上传中已就绪的各档产物，并发布最新主清单。
+ * @param assetId 素材 ID
+ * @param uploadId R2 上传代次
+ * @param initialAsset 本次结果提交后的素材记录
+ * @returns 当前清单是否已同步或仍在等待基础档
+ */
 export const syncProgressiveManifest = async (assetId: string, uploadId: string, initialAsset: Asset): Promise<boolean> => {
 	let current: Asset | undefined = initialAsset
 
@@ -134,12 +142,14 @@ export const syncProgressiveManifest = async (assetId: string, uploadId: string,
 			if (!current || current.uploadId !== uploadId || current.sourceBucket !== r2SourceBucket()) {
 				return false
 			}
-			if (current.tiers?.['480p']?.state !== 'ready') {
+			const baseTier = getVideoBaseTier(current.tiers)
+			if (current.tiers?.[baseTier]?.state !== 'ready') {
 				return true
 			}
 			const targetRevision = current.manifestRevision ?? 0
 			const manifestKey = `dash/${assetId}/${uploadId}/manifest-${targetRevision}.mpd`
-			const readyTiers = MANIFEST_TIER_ORDER.filter(tier => current?.tiers?.[tier]?.state === 'ready')
+			const readyTiers = MANIFEST_TIER_ORDER.filter(tier => current?.tiers?.[tier]?.state === 'ready'
+				&& (tier !== LEGACY_BASE_VIDEO_TIER || tier === baseTier))
 			const tierManifests: Partial<Record<VideoTierName, string>> = {}
 			await Promise.all(
 				readyTiers.map(async tier => {
@@ -407,9 +417,10 @@ export const completeVideoAssetService = async (
 				if (confirmed.result?.length) {
 					return
 				}
+				const tiers = Object.fromEntries(CURRENT_VIDEO_TIERS.map(tier => [`tiers.${tier}`, { state: 'queued', updatedAt: now }]))
 				const updated = await findOneAndUpdateWithOperators4MongoDB<Asset>(
 					{ assetId, ownerUUID: uuid, kind: 'video', state: 'uploading', uploadId, multipartUploadId },
-					{ $set: { state: 'queued', sourceSize: head.size, sourceEtag: head.etag, attempt: uploadId, manifestPrefix: `dash/${assetId}/${uploadId}/`, dispatchAttempts: 1, 'tiers.480p': { state: 'queued', updatedAt: now }, 'tiers.720p': { state: 'queued', updatedAt: now }, 'tiers.1080p': { state: 'queued', updatedAt: now } } },
+					{ $set: { state: 'queued', sourceSize: head.size, sourceEtag: head.etag, attempt: uploadId, manifestPrefix: `dash/${assetId}/${uploadId}/`, dispatchAttempts: 1, ...tiers } },
 					schemaInstance,
 					collectionName,
 					{ session, preserveError: true },
@@ -689,6 +700,7 @@ export const summarizeCreatorVideoStatusService = async (
 			const tiersObj: Partial<Record<VideoTierName, VideoTierState>> = {}
 			const readyTiers: VideoTierName[] = []
 			if (asset?.tiers) {
+				const baseTier = getVideoBaseTier(asset.tiers)
 				for (const tier of VIDEO_TIERS) {
 					const tierState = asset.tiers[tier]?.state as VideoTierState | undefined
 					if (tierState) {
@@ -696,7 +708,7 @@ export const summarizeCreatorVideoStatusService = async (
 						if (tierState === 'ready') {
 							readyTiers.push(tier)
 						}
-						if (partState === 'ready' && tier !== '480p' && (tierState === 'queued' || tierState === 'processing')) {
+						if (partState === 'ready' && tier !== baseTier && (tierState === 'queued' || tierState === 'processing')) {
 							hdPending = true
 						}
 					}

@@ -420,7 +420,7 @@ export const completeVideoAssetController = async (ctx: koaCtx, next: koaNext): 
  */
 export const updateVideoAssetJobController = async (ctx: koaCtx, next: koaNext): Promise<void> => {
 	const action = ctx.path.endsWith('/claim') ? 'claim' : ctx.path.endsWith('/renew') ? 'renew' : ctx.path.endsWith('/result') ? 'result' : ''
-	const response = await updateCarbonJobService(ctx.get('Authorization'), action, ctx.request.body)
+	const response = await updateCarbonJobService(ctx.get('Authorization'), action, ctx.request.body, ctx.get('X-Carbon-Tier'))
 	ctx.status = response.status
 	if (response.body) {
 		ctx.body = response.body

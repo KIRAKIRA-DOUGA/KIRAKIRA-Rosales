@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { InferSchemaType } from 'mongoose'
+import { BASE_VIDEO_TIER, CURRENT_VIDEO_TIERS, CurrentVideoTierName, isCurrentVideoTier, LEGACY_BASE_VIDEO_TIER } from '../common/VideoTier.js'
 import { findOneAndUpdateWithOperators4MongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { VideoAssetJobSchema } from '../dbPool/schema/VideoAssetJobSchema.js'
 import { VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
@@ -19,15 +20,22 @@ const claimableJobs = (now: number) => ({
 })
 
 /**
- * 从主节点检查是否存在可以领取或回收的 Carbon 任务。
- * @returns 当前是否有待执行任务
+ * 从主节点检查现行档位是否有可以领取或回收的 Carbon 任务。
+ * @returns 有可领取任务的档位，基础档优先
  */
-export const hasClaimableCarbonJobService = async (): Promise<boolean> => {
-	const jobs = await selectDataFromMongoDB<Job>(
-		claimableJobs(Date.now()), { jobId: 1 }, schemaInstance, collectionName,
-		{ readPreference: 'primary' }, undefined, { page: 1, pageSize: 1 },
-	)
-	return Boolean(jobs.result?.length)
+export const listClaimableCarbonTiersService = async (): Promise<CurrentVideoTierName[]> => {
+	const now = Date.now()
+	const claimable = await Promise.all(CURRENT_VIDEO_TIERS.map(async tier => {
+		const jobs = await selectDataFromMongoDB<Job>(
+			{ ...claimableJobs(now), tier }, { jobId: 1 }, schemaInstance, collectionName,
+			{ readPreference: 'primary' }, undefined, { page: 1, pageSize: 1 },
+		)
+		if (!jobs.success) {
+			throw new Error(`查询 ${tier} 可领取任务失败`)
+		}
+		return Boolean(jobs.result?.length)
+	}))
+	return CURRENT_VIDEO_TIERS.filter((_tier, index) => claimable[index])
 }
 
 const authMatches = (value: string): boolean => {
@@ -58,10 +66,11 @@ const leasePayload = (job: Job): Record<string, unknown> => ({
 	outputPrefix: job.outputPrefix,
 })
 
-const tryClaimCarbonJob = async (preferredSourceKey?: string): Promise<Job | undefined> => {
+const tryClaimCarbonJob = async (tier?: CurrentVideoTierName, preferredSourceKey?: string): Promise<Job | undefined> => {
 	const now = Date.now()
+	const eligibility = { ...claimableJobs(now), ...(tier ? { tier } : {}) }
 	const candidates = await selectDataFromMongoDB<Job>(
-		{ ...claimableJobs(now), ...(preferredSourceKey ? { sourceKey: preferredSourceKey } : {}) },
+		{ ...eligibility, ...(preferredSourceKey ? { sourceKey: preferredSourceKey } : {}) },
 		{ jobId: 1, assetId: 1, uploadId: 1, tier: 1 },
 		schemaInstance,
 		collectionName,
@@ -75,7 +84,7 @@ const tryClaimCarbonJob = async (preferredSourceKey?: string): Promise<Job | und
 		const updated = await findOneAndUpdateWithOperators4MongoDB<Job>(
 			{
 				jobId: candidate.jobId,
-				...claimableJobs(now),
+				...eligibility,
 			},
 			{
 				$set: { state: 'processing', leaseId, leaseUntil, outputPrefix, startedAt: now, updatedAt: now },
@@ -102,9 +111,14 @@ const tryClaimCarbonJob = async (preferredSourceKey?: string): Promise<Job | und
 /**
  * 领取一个 R2 视频分档任务并写入独占租约，优先使用 worker 已下载的原片。
  * @param body 可选的原片键提示 sourceKey
+ * @param tierHint 可选的 X-Carbon-Tier 请求头值
  * @returns 200 和任务对象、204 或错误状态码
  */
-export const claimCarbonJobService = async (body?: unknown): Promise<{ status: number; body?: Record<string, unknown> }> => {
+export const claimCarbonJobService = async (body?: unknown, tierHint = ''): Promise<{ status: number; body?: Record<string, unknown> }> => {
+	const tier = isCurrentVideoTier(tierHint) ? tierHint : undefined
+	if (tierHint && !tier) {
+		return { status: 400 }
+	}
 	const request = resultBody(body)
 	const preferredSourceKeyValue = request?.sourceKey
 	const preferredSourceKey = typeof preferredSourceKeyValue === 'string' ? preferredSourceKeyValue : undefined
@@ -116,8 +130,8 @@ export const claimCarbonJobService = async (body?: unknown): Promise<{ status: n
 		return { status: 400 }
 	}
 	// 原片提示只改变领取顺序。没有符合条件的同源任务时，继续领取队列中的其他任务。
-	const preferred = preferredSourceKey ? await tryClaimCarbonJob(preferredSourceKey) : undefined
-	const claimed = preferred ?? await tryClaimCarbonJob()
+	const preferred = preferredSourceKey ? await tryClaimCarbonJob(tier, preferredSourceKey) : undefined
+	const claimed = preferred ?? await tryClaimCarbonJob(tier)
 	return claimed ? { status: 200, body: leasePayload(claimed) } : { status: 204 }
 }
 
@@ -160,6 +174,7 @@ export const reportCarbonJobService = async (body: unknown): Promise<{ status: n
 	if (!job) {
 		return { status: 409 }
 	}
+	const isBaseTier = job.tier === BASE_VIDEO_TIER || job.tier === LEGACY_BASE_VIDEO_TIER
 	const requestDigest = digest(value)
 	if (job.resultDigest === requestDigest) {
 		return { status: 204 }
@@ -178,7 +193,7 @@ export const reportCarbonJobService = async (body: unknown): Promise<{ status: n
 		update.manifestKey = value.manifestKey
 		update.objectKeys = value.objectKeys
 	} else if (status === 'skipped') {
-		if (job.tier === '480p' || value.reason !== 'source_resolution') {
+		if (isBaseTier || value.reason !== 'source_resolution') {
 			return { status: 400 }
 		}
 		update.error = { code: 'source_resolution', retryable: false }
@@ -204,7 +219,9 @@ export const reportCarbonJobService = async (body: unknown): Promise<{ status: n
 		[`tiers.${tier}.state`]: tierState,
 		[`tiers.${tier}.updatedAt`]: Date.now(),
 	}
-	if (status === 'ready' && typeof value.durationMs === 'number' && tier === '480p') { assetUpdate.durationMs = value.durationMs }
+	if (status === 'ready' && typeof value.durationMs === 'number' && isBaseTier) {
+		assetUpdate.durationMs = value.durationMs
+	}
 	const assetResult = await findOneAndUpdateWithOperators4MongoDB<InferSchemaType<typeof VideoAssetSchema.schemaInstance>>(
 		{ assetId: job.assetId, kind: 'video', uploadId: job.uploadId },
 		{ $set: assetUpdate, $inc: { manifestRevision: 1 } },
@@ -222,14 +239,15 @@ export const reportCarbonJobService = async (body: unknown): Promise<{ status: n
  * @param bearer Authorization 请求头
  * @param action claim、renew 或 result
  * @param body 请求体
+ * @param tierHint 领取时可选的 X-Carbon-Tier 请求头值
  * @returns HTTP 状态码及可选响应体
  */
-export const updateCarbonJobService = async (bearer: string, action: string, body: unknown): Promise<{ status: number; body?: Record<string, unknown> }> => {
+export const updateCarbonJobService = async (bearer: string, action: string, body: unknown, tierHint = ''): Promise<{ status: number; body?: Record<string, unknown> }> => {
 	if (!authMatches(bearer)) {
 		return { status: 403 }
 	}
 	if (action === 'claim') {
-		return claimCarbonJobService(body)
+		return claimCarbonJobService(body, tierHint)
 	}
 	if (action === 'renew') {
 		return renewCarbonJobService(body)

@@ -457,10 +457,10 @@ docker buildx build --platform linux/amd64,linux/arm64 -t <username>/<repo-name>
 #### R2 视频投稿与腾讯云 CDN 播放
 
 1. 配置两个 R2 桶。私有原片桶存放 `source/`，通过 R2 S3 API 上传及读取，上传 CORS 允许投稿站点发起 PUT 并暴露 `ETag`。独立 DASH 桶存放 `dash/`，绑定 HTTPS 自定义域名供腾讯云 CDN 直接回源。腾讯云 CDN 的 Type D 鉴权在加速域名生效，CDN 回源请求加入 `x-auth-origin`，Cloudflare WAF 仅允许携带匹配请求头的源站请求。COS 继续处理封面。
-2. 使用 [`scripts/video/dash.py`](../scripts/video/dash.py) 作为唯一编码规则来源，部署 Carbon 或 Rosales 内部 worker，通过 `/video/asset/carbon/jobs/{claim,renew,result}` 领取、续租和回报分档任务。`claim` 接受空对象或携带已缓存原片的 `sourceKey`，优先领取该原片余下的档位，再继续读取队列。原片缓存限定在本次 Machine 运行内，跨 Machine 重试时重新下载。
+2. Carbon 通过 `/video/asset/carbon/jobs/{claim,renew,result}` 领取、续租和回报分档任务。新任务为 `540p`、`720p`、`1080p`，历史素材继续使用已有的 `480p` 基础档。调度器启动的 Worker 通过 `X-Carbon-Tier` 请求头限定领取档位。`claim` 接受空对象或携带已缓存原片的 `sourceKey`，优先领取该原片的可领任务。原片缓存限定在本次 Machine 运行内，跨 Machine 重试时重新下载。
 3. 按 [`.env.template`](../.env.template) 配置 `VIDEO_R2_SOURCE_BUCKET`、`VIDEO_R2_DASH_BUCKET`、R2 S3 凭证、腾讯云 CDN（`VIDEO_CDN_ORIGIN`、`VIDEO_CDN_KEY`、`VIDEO_CDN_TTL_SECONDS`）、封面 COS 和 worker Bearer 凭证。两个桶使用同一 R2 账户端点，Rosales 凭证需能在原片桶进行分片上传和确认，并能在 DASH 桶读写 MPD。
 4. 将 `VIDEO_MANIFEST_ORIGIN` 配置为 Rosales API 的对外 HTTPS 域名。该域名下的 `/video/asset/:assetId/manifest` 从 R2 读取已发布主 MPD，将 `SegmentTemplate` 展开为 `SegmentList`，为初始化文件和媒体分片生成腾讯云 CDN Type D 签名 URL（`sign = md5(key + path + t)`，十进制签发时间戳 `t`）。腾讯云 CDN 控制台配置的 Type D 有效时长须与 `VIDEO_CDN_TTL_SECONDS` 一致，避免分片提前过期或超出清单有效期。播放素材使用已发布的 R2 主清单。
-5. 要启用后台按需压制，配置 `FLY_APP_NAME`、`FLY_API_TOKEN`、`FLY_IMAGE_REF` 和可选的 `FLY_REGION`（默认 `sin`）。Fly App 需先保存 Carbon 的双桶 Secrets，镜像需使用支持双桶的版本。Rosales 默认每 15 秒检查待处理、退避到期或租约过期的任务。有任务时通过 Fly Machines API 创建名为 `carbon-transcode` 的临时实例，队列清空后由 Fly 自动销毁。Rosales 会继续检查已知实例，清理停止超过 60 秒的遗留实例。App 无任务且无已知实例时，每 5 分钟检查一次 Fly。 [Fly Machines API](https://docs.fly.io/machines/api/machines-resource)
+5. 要启用后台按需压制，配置 `FLY_APP_NAME`、`FLY_API_TOKEN`、`FLY_IMAGE_REF` 和可选的 `FLY_REGION`（默认 `sin`）。Fly App 需先保存 Carbon 的双桶 Secrets。上线前让旧 Worker 处理完队列中待执行的 `480p` 任务，再用支持 `540p`、`CARBON_TIER` 和 `CARBON_MAX_JOBS` 的新镜像启动 Rosales 调度。Rosales 每 15 秒检查待处理、退避到期或租约过期的任务，按 Fly Machines API 返回的实际实例数量为各有任务的档位补足机器。每档最多一台，总数上限 `FLY_MAX_MACHINES` 默认为 3，可设为 1 到 3。每台使用 8 个共享 vCPU 和 4 GB 内存，运行一个任务后退出并由 Fly 自动销毁。Rosales 会清理停止超过 60 秒的遗留实例。App 无任务且无已知实例时，每 5 分钟检查一次 Fly。 [Fly Machines API](https://docs.fly.io/machines/api/machines-resource)
 
 ## 六、开源与安全
 * 本项目采用 [GNU Affero General Public License v3.0 only（AGPL-3.0）](../LICENSE)。

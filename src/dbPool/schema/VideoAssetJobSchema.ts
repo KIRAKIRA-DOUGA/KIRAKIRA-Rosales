@@ -1,4 +1,5 @@
 import { Schema } from 'mongoose'
+import { VIDEO_TIERS } from '../../common/VideoTier.js'
 
 /**
  * Carbon 或 Rosales 内部 worker 的单档任务与租约。
@@ -11,7 +12,7 @@ const schema = {
 	/** R2 原片上传代次 */
 	uploadId: { type: String, required: true },
 	/** 视频分辨率档位 */
-	tier: { type: String, enum: ['480p', '720p', '1080p'], required: true },
+	tier: { type: String, enum: [...VIDEO_TIERS], required: true },
 	/** R2 原片对象键 */
 	sourceKey: { type: String, required: true },
 	/** 原片字节数 */

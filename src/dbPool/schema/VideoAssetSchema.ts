@@ -1,4 +1,5 @@
 import { Schema } from 'mongoose'
+import { BASE_VIDEO_TIER, LEGACY_BASE_VIDEO_TIER } from '../../common/VideoTier.js'
 
 /**
  * 单个视频分档转码状态
@@ -16,8 +17,10 @@ const VideoAssetTierSchema = new Schema({
  * 视频与封面上传素材各分辨率分档状态集合
  */
 const VideoAssetTiersSchema = new Schema({
-	/** 480p 基础档（含音轨或低分辨率兜底） */
-	'480p': VideoAssetTierSchema,
+	/** 历史素材的 480p 基础档 */
+	[LEGACY_BASE_VIDEO_TIER]: VideoAssetTierSchema,
+	/** 新素材的 540p 基础档（含音轨或低分辨率兜底） */
+	[BASE_VIDEO_TIER]: VideoAssetTierSchema,
 	/** 720p 高清档 */
 	'720p': VideoAssetTierSchema,
 	/** 1080p 全高清档 */
