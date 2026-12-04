@@ -456,11 +456,28 @@ docker buildx build --platform linux/amd64,linux/arm64 -t <username>/<repo-name>
 
 #### R2 视频投稿与腾讯云 CDN 播放
 
-1. 配置两个 R2 桶。私有原片桶存放 `source/`，通过 R2 S3 API 上传及读取，上传 CORS 允许投稿站点发起 PUT 并暴露 `ETag`。独立 DASH 桶存放 `dash/`，绑定 HTTPS 自定义域名供腾讯云 CDN 直接回源。腾讯云 CDN 的 Type D 鉴权在加速域名生效，CDN 回源请求加入 `x-auth-origin`，Cloudflare WAF 仅允许携带匹配请求头的源站请求。COS 继续处理封面。
+1. 配置两个 R2 桶。私有原片桶存放 `source/`，通过 R2 S3 API 上传及读取，上传 CORS 允许投稿站点发起 PUT 并暴露 `ETag`。独立 DASH 桶存放 `dash/`，绑定 HTTPS 自定义域名供腾讯云 CDN 直接回源。腾讯云 CDN 的 Type D 鉴权在加速域名生效，CDN 回源请求加入 `x-auth-origin`，Cloudflare WAF 仅允许携带匹配请求头的源站请求。封面使用下文的 COS 独立流程。
 2. Carbon 通过 `/video/asset/carbon/jobs/{claim,renew,result}` 领取、续租和回报分档任务。新任务为 `540p`、`720p`、`1080p`，历史素材继续使用已有的 `480p` 基础档。调度器启动的 Worker 通过 `X-Carbon-Tier` 请求头限定领取档位。`claim` 接受空对象或携带已缓存原片的 `sourceKey`，优先领取该原片的可领任务。原片缓存限定在本次 Machine 运行内，跨 Machine 重试时重新下载。
 3. 按 [`.env.template`](../.env.template) 配置 `VIDEO_R2_SOURCE_BUCKET`、`VIDEO_R2_DASH_BUCKET`、R2 S3 凭证、腾讯云 CDN（`VIDEO_CDN_ORIGIN`、`VIDEO_CDN_KEY`、`VIDEO_CDN_TTL_SECONDS`）、封面 COS 和 worker Bearer 凭证。两个桶使用同一 R2 账户端点，Rosales 凭证需能在原片桶进行分片上传和确认，并能在 DASH 桶读写 MPD。
 4. 将 `VIDEO_MANIFEST_ORIGIN` 配置为 Rosales API 的对外 HTTPS 域名。该域名下的 `/video/asset/:assetId/manifest` 从 R2 读取已发布主 MPD，将 `SegmentTemplate` 展开为 `SegmentList`，为初始化文件和媒体分片生成腾讯云 CDN Type D 签名 URL（`sign = md5(key + path + t)`，十进制签发时间戳 `t`）。腾讯云 CDN 控制台配置的 Type D 有效时长须与 `VIDEO_CDN_TTL_SECONDS` 一致，避免分片提前过期或超出清单有效期。播放素材使用已发布的 R2 主清单。
 5. 要启用后台按需压制，配置 `FLY_APP_NAME`、`FLY_API_TOKEN`、`FLY_IMAGE_REF` 和可选的 `FLY_REGION`（默认 `sin`）。Fly App 需先保存 Carbon 的双桶 Secrets。上线前让旧 Worker 处理完队列中待执行的 `480p` 任务，再用支持 `540p`、`CARBON_TIER` 和 `CARBON_MAX_JOBS` 的新镜像启动 Rosales 调度。Rosales 每 15 秒检查待处理、退避到期或租约过期的任务，按 Fly Machines API 返回的实际实例数量为各有任务的档位补足机器。每档最多一台，总数上限 `FLY_MAX_MACHINES` 默认为 3，可设为 1 到 3。每台使用 8 个共享 vCPU 和 4 GB 内存，运行一个任务后退出并由 Fly 自动销毁。Rosales 会清理停止超过 60 秒的遗留实例。App 无任务且无已知实例时，每 5 分钟检查一次 Fly。 [Fly Machines API](https://docs.fly.io/machines/api/machines-resource)
+
+#### COS 封面持久化处理
+
+1. 沿用 `VIDEO_COS_BUCKET`、`VIDEO_COS_REGION`、`VIDEO_STS_SECRET_ID`、`VIDEO_STS_SECRET_KEY` 和 `VIDEO_MEDIA_ORIGIN`。在封面桶开启版本控制，确认该桶可使用数据万象基础图片处理。COS CORS 应允许投稿站点直传，并向浏览器暴露上传响应头 `x-cos-version-id`。保持 `source/cover/` 和 `source/cover-processing/` 私有，封面 CDN 只分发 `covers/`。私有桶通过回源鉴权向 CDN 提供成品。 [CDN 回源鉴权](https://cloud.tencent.com/document/product/436/18670)
+2. 浏览器的 STS 凭证仍限定到分配的单个 `source/cover/<assetId>` 对象。素材所有者调用 `POST /video/asset/:assetId/complete`，在请求体提交 `{ "versionId": "上传返回的版本 ID" }`。Rosales 校验该版本，将它在 COS 内复制到 `source/cover-processing/` 下的唯一临时键，然后调用数据万象 `image_process` 同步生成 `covers/<assetId>.jpg`。成品校验通过后才将素材标为 `ready`。失败后可用同一 `versionId` 重试，R2 视频继续使用独立的分片确认和转码队列。
+3. 在原有 STS 签发和直传权限基础上，按前缀为服务端 CAM 子账号授权。对象资源格式为 `qcs::cos:<Region>:uid/<APPID>:<BucketName-APPID>/<对象前缀>/*`。 [COS API 授权策略](https://cloud.tencent.com/document/product/436/31923)
+
+   | 对象资源 | CAM action | 用途 |
+   | --- | --- | --- |
+   | `source/cover/*` | `name/cos:HeadObject`、`name/cos:GetObject` | 校验版本和读取复制源 |
+   | `source/cover-processing/*` | `name/cos:PutObject`、`name/cos:DeleteObject` | 写入临时副本并按版本清理 |
+   | `covers/*` | `name/cos:PutObject`、`name/cos:HeadObject` | 数据万象写入和 Rosales 校验成品 |
+
+   [HEAD Object](https://cloud.tencent.com/document/product/436/7745) · [PUT Object - Copy](https://cloud.tencent.com/document/product/436/10881) · [数据万象格式转换](https://cloud.tencent.com/document/product/436/113299) · [DELETE Object](https://cloud.tencent.com/document/product/436/7743)
+
+4. Rosales 使用临时副本的版本 ID 清理该版本。可单独为 `source/cover-processing/` 配置生命周期规则，清理异常中断遗留的当前版本、历史版本和删除标记。保留 `source/cover/` 下仍需用于重试和修复的原图版本。 [COS 生命周期规则](https://cloud.tencent.com/document/product/436/17031)
+5. 旧素材若已标为 `ready` 但 COS 中缺少 JPEG，且 MongoDB 中记录的 `sourceVersion` 仍对应可读取的原图版本，素材所有者可以把该 `sourceVersion` 作为 `versionId` 再次提交确认接口，补生成品。若封面 CDN 缓存了旧的 404，在 CDN 控制台刷新原封面 URL 后重新验证响应。 [CDN 缓存刷新](https://cloud.tencent.com/document/api/228/6299)
 
 ## 六、开源与安全
 * 本项目采用 [GNU Affero General Public License v3.0 only（AGPL-3.0）](../LICENSE)。

@@ -542,7 +542,7 @@ export type CompleteVideoAssetResponseDto = {
 	success: boolean;
 	/** 附加的文本消息 */
 	message: string;
-	/** 素材版本是否已经生成转码任务 */
+	/** 视频是否已加入转码队列，封面处理成功时为兼容现有客户端也返回 true */
 	queued?: boolean;
 	/** 转码任务标识 */
 	attempt?: string;

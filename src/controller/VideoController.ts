@@ -387,7 +387,7 @@ export const getVideoAssetUploadPartController = async (ctx: koaCtx, next: koaNe
 }
 
 /**
- * 确认 R2 视频或 COS 封面素材并加入转码队列
+ * 确认 R2 视频后加入转码队列，或生成 COS 封面 JPEG
  * @param ctx 含素材 ID、R2 分片清单或 COS 版本 ID 和登录会话的请求
  * @param next 后续中间件
  * @returns 写入素材确认结果

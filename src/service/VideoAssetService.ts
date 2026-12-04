@@ -1,6 +1,5 @@
 import { randomBytes } from 'node:crypto'
 import { ClientSession, InferSchemaType } from 'mongoose'
-import COS from 'cos-nodejs-sdk-v5'
 import { sts } from 'tencentcloud-sdk-nodejs-sts'
 import { CompleteVideoAssetResponseDto, SelfVideoPartStatusDto, SelfVideoPublishStatus, UploadVideoRequestDto, VideoAssetUploadPartDto, VideoAssetUploadPartResponseDto, VideoAssetUploadResponseDto, VideoPartDto, VideoTierName, VideoTierState } from '../controller/VideoControllerDto.js'
 import { withMongoDBTransaction } from '../common/MongoDBSessionTool.js'
@@ -13,6 +12,7 @@ import { abortR2MultipartUpload, completeR2MultipartUpload, planR2MultipartUploa
 import { createManifestGatewayToken, getTencentCdnUrlTtlSeconds, renderSignedManifest, verifyManifestGatewayToken } from './TencentCdnPlaybackService.js'
 import { logging } from './loggingService.js'
 import { checkUserTokenByUuidService } from './UserService.js'
+import { getCoverSourceVersion, hasPublishedCover, publishCover } from './VideoCoverStorageService.js'
 
 const { schemaInstance, collectionName } = VideoAssetSchema
 type Asset = InferSchemaType<typeof schemaInstance>
@@ -24,6 +24,7 @@ type StoredVideoPart = Pick<
 const ID_PATTERN = /^[a-f0-9]{32}$/
 const MANIFEST_TIER_ORDER: readonly VideoTierName[] = [...VIDEO_TIERS].reverse()
 const MAX_MANIFEST_SYNC_ROUNDS = 5
+const COVER_PROCESSING_LEASE_MS = 5 * 60 * 1000
 
 const mediaOrigin = (origin = process.env.VIDEO_MEDIA_ORIGIN || ''): string => {
 	const url = new URL(origin)
@@ -32,12 +33,6 @@ const mediaOrigin = (origin = process.env.VIDEO_MEDIA_ORIGIN || ''): string => {
 	}
 	return url.origin
 }
-
-const buildCosClient = (): COS =>
-	new COS({
-		SecretId: process.env.VIDEO_STS_SECRET_ID || '',
-		SecretKey: process.env.VIDEO_STS_SECRET_KEY || '',
-	})
 
 /**
  * 将多个单档子清单（manifest-<tier>.mpd）按从高到低画质顺序合成为一份主 MPD 清单。
@@ -281,6 +276,27 @@ export const issueVideoAssetUploadService = async (uuid: string, token: string, 
 	const key = `source/cover/${assetId}`
 	try {
 		if (!region || !bucket || !appId || !secretId || !secretKey) { throw new Error('未配置封面 COS') }
+		const image = `${mediaOrigin()}/covers/${assetId}.jpg`
+		if (previousId) {
+			const previous = await selectDataFromMongoDB<Asset>(
+				{ assetId, ownerUUID: uuid, kind: 'cover', bucket, objectKey: key },
+				{ state: 1, sourceVersion: 1 },
+				schemaInstance,
+				collectionName,
+				{ readPreference: 'primary' },
+			)
+			const asset = previous.result?.[0]
+			if (!previous.success || !asset) {
+				return { success: false, message: '无法续签该封面' }
+			}
+			if (asset.sourceVersion) {
+				return { success: true, provider: 'cos', assetId, uploaded: true, versionId: asset.sourceVersion, image }
+			}
+			if (asset.state !== 'uploading') {
+				return { success: false, message: '封面上传会话已结束' }
+			}
+		}
+
 		const client = new sts.v20180813.Client({ credential: { secretId, secretKey }, region })
 		const resource = `qcs::cos:${region}:uid/${appId}:${bucket}/${key}`
 		const action = ['HeadObject', 'PutObject', 'PostObject', 'InitiateMultipartUpload', 'ListMultipartUploads', 'ListParts', 'UploadPart', 'CompleteMultipartUpload', 'AbortMultipartUpload'].map(name => `name/cos:${name}`)
@@ -292,7 +308,7 @@ export const issueVideoAssetUploadService = async (uuid: string, token: string, 
 			const inserted = await insertData2MongoDB({ assetId, ownerUUID: uuid, kind, state: 'uploading', bucket, objectKey: key, dispatchAttempts: 0 }, schemaInstance, collectionName)
 			if (!inserted.success) { throw new Error('登记封面失败') }
 		}
-		return { success: true, provider: 'cos', assetId, region, bucket, key, image: `${mediaOrigin()}/covers/${assetId}.jpg`, authorization: { TmpSecretId: Credentials.TmpSecretId, TmpSecretKey: Credentials.TmpSecretKey, SecurityToken: Credentials.Token, StartTime: startTime, ExpiredTime } }
+		return { success: true, provider: 'cos', assetId, region, bucket, key, image, authorization: { TmpSecretId: Credentials.TmpSecretId, TmpSecretKey: Credentials.TmpSecretKey, SecurityToken: Credentials.Token, StartTime: startTime, ExpiredTime } }
 	} catch (error) {
 		logging('ERROR', '获取封面上传凭证失败', undefined, { assetId, reason: error instanceof Error ? error.name : 'unknown' })
 		return { success: false, message: '获取封面上传凭证失败' }
@@ -357,13 +373,67 @@ const parseR2UploadParts = (input: unknown, count: number): VideoAssetUploadPart
 	return [...parts].sort(([first], [second]) => first - second).map(([partNumber, etag]) => ({ partNumber, etag }))
 }
 
+const completeCoverUpload = async (asset: Asset, versionId: unknown, ownerUUID: string): Promise<CompleteVideoAssetResponseDto> => {
+	const { assetId, bucket, objectKey, sourceVersion, state } = asset
+	if (typeof versionId !== 'string' || !versionId || versionId.length > 1024 || versionId === 'null' || !bucket || !objectKey) {
+		return { success: false, message: '封面版本无效' }
+	}
+	if (sourceVersion && sourceVersion !== versionId) {
+		return { success: false, message: '封面已绑定其他上传版本' }
+	}
+
+	// 固定的公开地址只允许同一原图版本写入，重复确认用处理标识竞争，过期时可用同一版本恢复。
+	const identity = { assetId, ownerUUID, kind: 'cover' as const }
+	const attempt = randomBytes(16).toString('hex')
+	const activeCover = { ...identity, sourceVersion: versionId, state: 'processing', attempt }
+	const completed = { success: true, message: '封面已确认', queued: true }
+	try {
+		// 旧部署可能提前写入 ready，只有 COS 上确有 JPEG 才直接返回成功。
+		if (state === 'ready' && sourceVersion === versionId && await hasPublishedCover(bucket, assetId)) {
+			return completed
+		}
+		if (state === 'processing' && asset.startedAt && Date.now() - asset.startedAt < COVER_PROCESSING_LEASE_MS) {
+			return { success: false, message: '封面正在处理，请稍后重试确认' }
+		}
+		await getCoverSourceVersion(bucket, objectKey, versionId)
+		const claim = await findOneAndUpdateWithOperators4MongoDB<Asset>(
+			{ ...identity, state, sourceVersion: sourceVersion ?? null, attempt: asset.attempt ?? null },
+			{ $set: { sourceVersion: versionId, state: 'processing', attempt, startedAt: Date.now() } },
+			schemaInstance,
+			collectionName,
+		)
+		if (!claim.success) {
+			return { success: false, message: '封面状态已更新，请重试确认' }
+		}
+
+		try {
+			await publishCover(bucket, objectKey, assetId, versionId)
+		} catch (error) {
+			// 只回写当前处理的失败状态，防止已过期的请求覆盖后续重试。
+			await findOneAndUpdateWithOperators4MongoDB<Asset>(activeCover, { $set: { state: 'failed' } }, schemaInstance, collectionName)
+			throw error
+		}
+
+		const ready = await findOneAndUpdateWithOperators4MongoDB<Asset>(
+			activeCover,
+			{ $set: { state: 'ready' }, $unset: { startedAt: 1 } },
+			schemaInstance,
+			collectionName,
+		)
+		return ready.success ? completed : { success: false, message: '封面状态已更新，请重试确认' }
+	} catch (error) {
+		logging('ERROR', '确认 COS 封面失败', undefined, { assetId, reason: error instanceof Error ? error.message : 'unknown' }, { recordingLogs: false })
+		return { success: false, message: '封面处理失败，请重试确认' }
+	}
+}
+
 /**
- * 确认 R2 视频或 COS 封面对象，校验对象后写入转码任务。
+ * 确认 R2 视频后加入转码队列，或生成 COS 封面 JPEG 并记录就绪状态。
  * @param assetId 素材 ID
  * @param input R2 的上传代次、大小和分片清单，或封面的 COS 版本 ID
  * @param uuid 当前用户 UUID
  * @param token 当前用户会话凭证
- * @returns 素材确认和任务入队结果
+ * @returns 视频入队或封面处理结果
  */
 export const completeVideoAssetService = async (
 	assetId: string,
@@ -380,7 +450,7 @@ export const completeVideoAssetService = async (
 	const body = input as { versionId?: unknown; uploadId?: unknown; parts?: unknown; size?: unknown }
 	const assets = await selectDataFromMongoDB<Asset>(
 		{ assetId, ownerUUID: uuid },
-		{ assetId: 1, kind: 1, bucket: 1, objectKey: 1, sourceBucket: 1, sourceKey: 1, uploadId: 1, multipartUploadId: 1, multipartSize: 1 },
+		{ assetId: 1, kind: 1, state: 1, bucket: 1, objectKey: 1, sourceVersion: 1, attempt: 1, startedAt: 1, sourceBucket: 1, sourceKey: 1, uploadId: 1, multipartUploadId: 1, multipartSize: 1 },
 		schemaInstance,
 		collectionName,
 		{ readPreference: 'primary' },
@@ -436,26 +506,16 @@ export const completeVideoAssetService = async (
 			return { success: false, message: '确认 R2 视频失败，请重试' }
 		}
 	}
-	if (typeof body.versionId !== 'string' || !body.versionId || !asset.bucket || !asset.objectKey) {
-		return { success: false, message: '封面版本无效' }
-	}
-	const region = process.env.VIDEO_COS_REGION
-	if (!region) { return { success: false, message: '未配置封面存储地域' } }
-	try {
-		const cos = buildCosClient()
-		await new Promise<void>((resolve, reject) => cos.headObject({ Bucket: asset.bucket!, Region: region, Key: asset.objectKey!, VersionId: body.versionId } as COS.HeadObjectParams & { VersionId: string }, error => error ? reject(error) : resolve()))
-		await findOneAndUpdateWithOperators4MongoDB<Asset>(
-			{ assetId, ownerUUID: uuid, kind: 'cover', state: 'uploading' },
-			{ $set: { state: 'ready', sourceVersion: body.versionId } },
-			schemaInstance,
-			collectionName,
-		)
-		return { success: true, message: '封面已确认', queued: true, attempt: asset.uploadId }
-	} catch {
-		return { success: false, message: '找不到指定的封面对象版本' }
-	}
+	return await completeCoverUpload(asset, body.versionId, uuid)
 }
 
+/**
+ * 检查投稿引用的 R2 素材归属，以及 COS 封面是否已生成。
+ * @param submission 视频投稿请求
+ * @param uuid 当前投稿人 UUID
+ * @param session 与投稿记录使用同一个数据库事务
+ * @returns 所有素材满足投稿条件时返回 true
+ */
 export const validateVideoAssetsService = async (submission: UploadVideoRequestDto, uuid: string, session: ClientSession): Promise<boolean> => {
 	const ids = submission.videoPart.map(part => part.assetId)
 	if (!ids.length || ids.some(id => typeof id !== 'string' || !ID_PATTERN.test(id))) {
@@ -476,7 +536,7 @@ export const validateVideoAssetsService = async (submission: UploadVideoRequestD
 	if (!ID_PATTERN.test(coverId) || submission.image !== `${coverPrefix}${coverId}.jpg`) {
 		return false
 	}
-	const cover = await selectDataFromMongoDB<Asset>({ assetId: coverId, kind: 'cover', ownerUUID: uuid }, { assetId: 1 }, schemaInstance, collectionName, { session })
+	const cover = await selectDataFromMongoDB<Asset>({ assetId: coverId, kind: 'cover', ownerUUID: uuid, state: 'ready' }, { assetId: 1 }, schemaInstance, collectionName, { session })
 	return cover.success && cover.result?.length === 1
 }
 
