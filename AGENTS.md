@@ -64,11 +64,11 @@ Correctness is a prerequisite. When writing new code, modifying existing code, o
 
 ## Comments and Documentation
 
-- Every exported business function must have Chinese JSDoc describing its purpose, parameters (`@param`), and return value (`@returns`). Update its documentation when behavior changes.
+- Unless explicitly specified otherwise, place a Chinese JSDoc comment directly above each function, including private helpers. Describe its purpose, add one `@param` for each parameter, and add `@returns` when the function returns a value. Update the comment when the behavior changes.
 - Document DTO fields in Chinese, following existing inline JSDoc conventions. Keep identifiers and established technical terms in their original form.
 - Place each index comment directly above its `.index()` call, inside the constructor body when the index is declared there.
 - Add Chinese comments for complex logic to explain why it exists, especially concurrency, transaction boundaries, compatibility behavior, and unusual validation. Avoid comments that merely restate an obvious statement.
-- Preserve useful existing Chinese comments and user-facing terminology. Private helpers do not need boilerplate JSDoc when their names and implementation are self-explanatory.
+- Preserve useful existing Chinese comments and user-facing terminology.
 
 Example of the expected function formatting and documentation (illustrative only):
 

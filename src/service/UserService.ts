@@ -3254,7 +3254,7 @@ export const adminGetUserInfoService = async (adminGetUserInfoRequest: AdminGetU
 export const approveUserInfoService = async (approveUserInfoRequest: ApproveUserInfoRequestDto, adminUUID: string, adminToken: string): Promise<ApproveUserInfoResponseDto> => {
 	try {
 		const { uid, uuid } = approveUserInfoRequest
-		if (!isValidAdminUserInfoTarget(uid, uuid)) {
+		if (!checkAdminUserInfoTargetIds(uid, uuid)) {
 			logging('ERROR', '管理员通过用户信息审核失败，参数不合法')
 			return { success: false, message: '管理员通过用户信息审核失败，参数不合法' }
 		}
@@ -3303,7 +3303,7 @@ export const approveUserInfoService = async (approveUserInfoRequest: ApproveUser
 export const adminClearUserInfoService = async (adminClearUserInfoRequest: AdminClearUserInfoRequestDto, adminUUID: string, adminToken: string): Promise<AdminClearUserInfoResponseDto> => {
 	try {
 		const { uid, uuid } = adminClearUserInfoRequest
-		if (!isValidAdminUserInfoTarget(uid, uuid)) {
+		if (!checkAdminUserInfoTargetIds(uid, uuid)) {
 			logging('ERROR', '管理员清空某个用户的信息失败，参数不合法')
 			return { success: false, message: '管理员清空某个用户的信息失败，参数不合法' }
 		}
@@ -4486,8 +4486,13 @@ const checkAdminGetUserInfoRequest = (adminGetUserInfoRequest: AdminGetUserInfoR
 	)
 }
 
-/** 检查管理员操作目标账号所需的 UID 和 UUID 格式。 */
-const isValidAdminUserInfoTarget = (uid: number, uuid: string): boolean => {
+/**
+ * 检查管理员审核、编辑或清空用户资料时传入的目标账号标识
+ * @param uid 目标用户的公开 UID
+ * @param uuid 目标用户的私有 UUID
+ * @returns UID 为非负安全整数且 UUID 为含有非空白字符的字符串时返回 true，否则返回 false
+ */
+const checkAdminUserInfoTargetIds = (uid: number, uuid: string): boolean => {
 	return Number.isSafeInteger(uid) && uid >= 0 && typeof uuid === 'string' && uuid.trim().length > 0
 }
 
@@ -4528,7 +4533,7 @@ const checkDeleteUserEmailAuthenticatorRequest = (deleteUserEmailAuthenticatorRe
  */
 const checkAdminEditUserInfoRequest = (adminEditUserInfoRequest: AdminEditUserInfoRequestDto): boolean => {
 	const { uid, uuid, userInfo } = adminEditUserInfoRequest
-	if (!isValidAdminUserInfoTarget(uid, uuid) || !userInfo) {
+	if (!checkAdminUserInfoTargetIds(uid, uuid) || !userInfo) {
 		return false
 	}
 	const fields = Object.entries(userInfo).filter(([, value]) => value !== undefined)
