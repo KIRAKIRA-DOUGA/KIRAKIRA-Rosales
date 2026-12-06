@@ -1,5 +1,5 @@
 import { Client } from '@elastic/elasticsearch'
-import mongoose, { InferSchemaType, PipelineStage } from 'mongoose'
+import { InferSchemaType, PipelineStage } from 'mongoose'
 import { createCloudflareImageUploadSignedUrl } from '../cloudflare/index.js'
 import { isEmptyObject } from '../common/ObjectTool.js'
 import { abortAndEndSession, commitAndEndSession, createAndStartSession } from '../common/MongoDBSessionTool.js'
@@ -44,27 +44,28 @@ const videoTagLookupStages: PipelineStage[] = [
  * @returns 上传视频的结果
  */
 export const updateVideoService = async (uploadVideoRequest: UploadVideoRequestDto, uuid: string, token: string): Promise<UploadVideoResponseDto> => {
-	let session: mongoose.ClientSession | false = false
-	try {
-		if (!checkUploadVideoRequest(uploadVideoRequest)) {
-			return { success: false, message: '上传视频失败，请求参数不正确' }
-		}
-		if (!(await checkUserTokenByUuidService(uuid, token)).success) {
-			return { success: false, message: '上传视频失败，用户校验未通过' }
-		}
-		const uploaderId = await getUserUid(uuid)
-		if (!uploaderId) {
-			return { success: false, message: '上传视频失败，找不到上传者账号' }
-		}
+	if (!checkUploadVideoRequest(uploadVideoRequest)) {
+		return { success: false, message: '上传视频失败，请求参数不正确' }
+	}
+	if (!(await checkUserTokenByUuidService(uuid, token)).success) {
+		return { success: false, message: '上传视频失败，用户校验未通过' }
+	}
+	const uploaderId = await getUserUid(uuid)
+	if (!uploaderId) {
+		return { success: false, message: '上传视频失败，找不到上传者账号' }
+	}
 
-		session = await createAndStartSession()
-		if (!session) {
-			return { success: false, message: '上传视频失败，无法启动事务' }
-		}
+	const session = await createAndStartSession()
+	if (!session) {
+		return { success: false, message: '上传视频失败，无法启动事务' }
+	}
+
+	try {
 		const videoTagIds = uploadVideoRequest.videoTagList.map(tag => tag.tagId)
 		if (videoTagIds.length) {
 			const tags = await countDataFromMongoDB({ tagId: { $in: videoTagIds } }, VideoTagSchema.schemaInstance, VideoTagSchema.collectionName, { session })
 			if (!tags.success || tags.result !== new Set(videoTagIds).size) {
+				await abortAndEndSession(session)
 				return { success: false, message: '上传视频失败，所选标签不存在' }
 			}
 		}
@@ -73,6 +74,7 @@ export const updateVideoService = async (uploadVideoRequest: UploadVideoRequestD
 		const sequence = await getNextSequenceValueEjectService('video', __VIDEO_SEQUENCE_EJECT__, 1, 1, session)
 		const videoId = sequence.sequenceValue
 		if (!sequence.success || videoId === null || videoId === undefined) {
+			await abortAndEndSession(session)
 			return { success: false, message: '上传视频失败，获取视频 ID 失败' }
 		}
 
@@ -106,17 +108,15 @@ export const updateVideoService = async (uploadVideoRequest: UploadVideoRequestD
 		// 待审核视频只保存到数据库，审核通过后才写入搜索索引。
 		const inserted = await insertData2MongoDB(video, schemaInstance, collectionName, { session })
 		if (!inserted.success) {
+			await abortAndEndSession(session)
 			return { success: false, message: '上传视频失败，无法保存视频信息' }
 		}
 		await commitAndEndSession(session)
 		return { success: true, videoId, message: '视频上传成功' }
 	} catch (error) {
 		logging('ERROR', '上传视频失败', error)
+		await abortAndEndSession(session).catch(abortError => logging('ERROR', '上传视频后回滚事务失败', abortError))
 		return { success: false, message: '视频上传失败' }
-	} finally {
-		if (session && !session.hasEnded) {
-			await abortAndEndSession(session).catch(error => logging('ERROR', '上传视频后回滚事务失败', error))
-		}
 	}
 }
 
@@ -810,23 +810,23 @@ export const searchVideoByVideoTagIdService = async (searchVideoByVideoTagIdRequ
  * @returns 删除一个视频的请求响应
  */
 export const deleteVideoByKvidService = async (deleteVideoRequest: DeleteVideoRequestDto, adminUuid: string, adminToken: string, esClient: Client): Promise<DeleteVideoResponseDto> => {
-	let session: mongoose.ClientSession | false = false
-	try {
-		if (!checkDeleteVideoRequest(deleteVideoRequest) || !esClient || isEmptyObject(esClient)) {
-			return { success: false, message: '删除视频失败，参数不合法' }
-		}
-		if (!(await checkUserTokenByUuidService(adminUuid, adminToken)).success) {
-			return { success: false, message: '删除视频失败，用户校验未通过' }
-		}
-		const adminUid = await getUserUid(adminUuid)
-		if (!adminUid) {
-			return { success: false, message: '删除视频失败，未找到管理员 UID' }
-		}
-		session = await createAndStartSession()
-		if (!session) {
-			return { success: false, message: '删除视频失败，无法启动事务' }
-		}
+	if (!checkDeleteVideoRequest(deleteVideoRequest) || !esClient || isEmptyObject(esClient)) {
+		return { success: false, message: '删除视频失败，参数不合法' }
+	}
+	if (!(await checkUserTokenByUuidService(adminUuid, adminToken)).success) {
+		return { success: false, message: '删除视频失败，用户校验未通过' }
+	}
+	const adminUid = await getUserUid(adminUuid)
+	if (!adminUid) {
+		return { success: false, message: '删除视频失败，未找到管理员 UID' }
+	}
 
+	const session = await createAndStartSession()
+	if (!session) {
+		return { success: false, message: '删除视频失败，无法启动事务' }
+	}
+
+	try {
 		const videoId = deleteVideoRequest.videoId
 		const where = { videoId, pendingReview: false }
 		const options = { session }
@@ -835,33 +835,32 @@ export const deleteVideoByKvidService = async (deleteVideoRequest: DeleteVideoRe
 		const selected = await selectDataFromMongoDB<Video>(where, archiveVideoSelect, VideoSchema.schemaInstance, VideoSchema.collectionName, options)
 		const original = selected.result?.[0]
 		if (!selected.success || !original) {
+			await abortAndEndSession(session)
 			return { success: false, message: '删除视频失败，未找到视频' }
 		}
 		// 归档读取原始记录，保留详情接口未返回的字段及分 P 数据。
 		const archive = { ...original, _operatorUUID_: adminUuid, _operatorUid_: adminUid, editDateTime: Date.now() }
 		const saved = await insertData2MongoDB(archive, RemovedVideoSchema.schemaInstance, RemovedVideoSchema.collectionName, options)
 		if (!saved.success) {
+			await abortAndEndSession(session)
 			return { success: false, message: '删除视频失败，保存副本失败' }
 		}
 		const deleted = await deleteOneDataFromMongoDB(where, VideoSchema.schemaInstance, VideoSchema.collectionName, options)
 		if (!deleted.success || deleted.result?.deletedCount !== 1) {
+			await abortAndEndSession(session)
 			return { success: false, message: '删除视频失败' }
 		}
 		const removedFromIndex = await deleteDataFromElasticsearchCluster(esClient, VideoDocument.indexName, { kvid: videoId })
 		if (!removedFromIndex) {
+			await abortAndEndSession(session)
 			return { success: false, message: '删除视频搜索索引失败' }
 		}
-		const sessionToCommit = session
-		session = false // 提交函数负责在成功或失败后关闭会话。
-		await commitAndEndSession(sessionToCommit)
+		await commitAndEndSession(session)
 		return { success: true, message: '删除视频成功' }
 	} catch (error) {
 		logging('ERROR', '删除视频失败', error)
+		await abortAndEndSession(session).catch(abortError => logging('ERROR', '删除视频后回滚事务失败', abortError))
 		return { success: false, message: '删除视频失败' }
-	} finally {
-		if (session) {
-			await abortAndEndSession(session).catch(error => logging('ERROR', '删除视频后回滚事务失败', error))
-		}
 	}
 }
 
@@ -1062,7 +1061,7 @@ const checkUploadVideoRequest = (uploadVideoRequest: UploadVideoRequestDto) => {
 
 	const VIDEO_CATEGORY = ['anime', 'music', 'otomad', 'tech', 'design', 'game', 'misc']
 	return (
-		uploadVideoRequest.videoPart && uploadVideoRequest.videoPart?.length > 0 && uploadVideoRequest.videoPart.every(checkVideoPartData)
+		Array.isArray(uploadVideoRequest?.videoPart) && uploadVideoRequest.videoPart.length > 0 && uploadVideoRequest.videoPart.every(checkVideoPartData)
 		&& Array.isArray(uploadVideoRequest.videoTagList) && uploadVideoRequest.videoTagList.every(tag => Number.isSafeInteger(tag?.tagId))
 		&& uploadVideoRequest.title
 		&& uploadVideoRequest.image
@@ -1081,7 +1080,7 @@ const checkUploadVideoRequest = (uploadVideoRequest: UploadVideoRequestDto) => {
  */
 const checkVideoPartData = (videoPartDate: VideoPartDto) => {
 	return (
-		videoPartDate.id !== null && videoPartDate.id !== undefined
+		videoPartDate?.id !== undefined && videoPartDate.id !== null
 		&& videoPartDate.link
 		&& videoPartDate.videoPartTitle
 	)
@@ -1130,7 +1129,7 @@ const checkSearchVideoByVideoTagIdRequest = (searchVideoByVideoTagIdRequest: Sea
  * @returns 检查结果，合法返回 true，不合法返回 false
  */
 const checkDeleteVideoRequest = (deleteVideoRequest: DeleteVideoRequestDto): boolean => {
-	return (!!deleteVideoRequest.videoId && typeof deleteVideoRequest.videoId === 'number' && deleteVideoRequest.videoId >= 0)
+	return (!!deleteVideoRequest?.videoId && typeof deleteVideoRequest.videoId === 'number' && deleteVideoRequest.videoId >= 0)
 }
 
 /**

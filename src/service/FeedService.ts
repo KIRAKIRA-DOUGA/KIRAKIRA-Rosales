@@ -1,4 +1,4 @@
-import { ClientSession, InferSchemaType, PipelineStage } from 'mongoose'
+import { InferSchemaType, PipelineStage } from 'mongoose'
 import { AddNewUid2FeedGroupRequestDto, AddNewUid2FeedGroupResponseDto, AdministratorDeleteFeedGroupRequestDto, AdministratorDeleteFeedGroupResponseDto, CreateFeedGroupRequestDto, CreateFeedGroupResponseDto, CreateOrEditFeedGroupInfoRequestDto, CreateOrEditFeedGroupInfoResponseDto, DeleteFeedGroupRequestDto, DeleteFeedGroupResponseDto, FOLLOWING_TYPE, type FeedGroup as PublicFeedGroup, FollowingUploaderRequestDto, FollowingUploaderResponseDto, GetFeedContentRequestDto, GetFeedContentResponseDto, GetFeedGroupCoverUploadSignedUrlResponseDto, UpdateFeedGroupCoverRequestDto, UpdateFeedGroupCoverResponseDto, GetFeedGroupListResponseDto, GetFollowListRequestDto, GetFollowListResponseDto, GetFollowStatsRequestDto, GetFollowStatsResponseDto, RemoveUidFromFeedGroupRequestDto, RemoveUidFromFeedGroupResponseDto, UnfollowingUploaderRequestDto, UnfollowingUploaderResponseDto } from '../controller/FeedControllerDto.js'
 import { FeedGroupSchema, FollowingSchema, UnfollowingSchema } from '../dbPool/schema/FeedSchema.js'
 import { UserAuthSchema, UserSettingsSchema } from '../dbPool/schema/UserSchema.js'
@@ -307,7 +307,7 @@ export const createFeedGroupService = async (createFeedGroupRequest: CreateFeedG
  * @returns 更新后的分组资料，包含创建者和成员的公开 UID。
  */
 export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: AddNewUid2FeedGroupRequestDto, uuid: string, token: string): Promise<AddNewUid2FeedGroupResponseDto> => {
-	let session: ClientSession | false = false
+	const members = new Map<number, string>()
 	try {
 		if (!checkAddNewUser2FeedGroupRequest(addNewUser2FeedGroupRequest)) {
 			logging('ERROR', '向一个动态分组中添加新的 UID 失败，参数不合法。')
@@ -319,7 +319,7 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
 			return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，非法用户' }
 		}
 
-		const { feedGroupUuid, uidList } = addNewUser2FeedGroupRequest
+		const { uidList } = addNewUser2FeedGroupRequest
 
 		if (uidList.length > 50) {
 			logging('ERROR', '向一个动态分组中添加新的 UID 失败，一次性添加的 UID 太多了')
@@ -336,12 +336,25 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
 			accounts = memberAccountResult.result ?? []
 		}
 		const uuidByUid = new Map(accounts.map(account => [account.uid, account.UUID]))
-		const members = new Map(requestedUids.map(uid => [uid, uuidByUid.get(uid)]))
-		if ([...members.values()].some(uuid => !uuid)) {
-			logging('ERROR', '向一个动态分组中添加新的 UID 失败，成员 UID 列表不合法。')
-			return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，成员 UID 列表不合法' }
+		for (const uid of requestedUids) {
+			const memberUuid = uuidByUid.get(uid)
+			if (!memberUuid) {
+				logging('ERROR', '向一个动态分组中添加新的 UID 失败，成员 UID 列表不合法。')
+				return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，成员 UID 列表不合法' }
+			}
+			members.set(uid, memberUuid)
 		}
+	} catch (error) {
+		logging('ERROR', '向一个动态分组中添加新的 UID 时出错：未知原因。', error)
+		return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 时出错：未知原因。' }
+	}
 
+	const session = await createAndStartSession()
+	if (!session) {
+		return { success: false, message: '添加动态分组成员失败，请稍后再试', tooManyUidInOnce: false, isOverload: false }
+	}
+
+	try {
 		const { collectionName: feedGroupCollectionName, schemaInstance: feedGroupSchemaInstance } = FeedGroupSchema
 		type FeedGroup = InferSchemaType<typeof feedGroupSchemaInstance>
 
@@ -351,19 +364,15 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
 			uuidList: 1,
 		}
 		const feedGroupWhere: QueryType<FeedGroup> = {
-			feedGroupUuid,
+			feedGroupUuid: addNewUser2FeedGroupRequest.feedGroupUuid,
 			feedGroupCreatorUuid: uuid, // 确保修改的是自己创建的动态分组
-		}
-
-		session = await createAndStartSession()
-		if (!session) {
-			return { success: false, message: '添加动态分组成员失败，请稍后再试', tooManyUidInOnce: false, isOverload: false }
 		}
 
 		const getFeedGroupDataResult = await selectDataFromMongoDB<FeedGroup>(feedGroupWhere, getFeedGroupSelect, feedGroupSchemaInstance, feedGroupCollectionName, { session })
 		const getFeedGroupData = getFeedGroupDataResult.result?.[0]
 
 		if (!getFeedGroupDataResult.success || !getFeedGroupData?.feedGroupUuid) {
+			await abortAndEndSession(session)
 			logging('ERROR', '向一个动态分组中添加新的 UID 失败，更新的动态列表不存在或者不是由当前用户创建')
 			return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，更新的动态列表不存在或者不是由当前用户创建' }
 		}
@@ -375,6 +384,7 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
 			}
 		}
 		if (members.size > 10000) {
+			await abortAndEndSession(session)
 			logging('ERROR', '向一个动态分组中添加新的 UID 失败，动态分组中用户太多了')
 			return { success: false, tooManyUidInOnce: false, isOverload: true, message: '向一个动态分组中添加新的 UID 失败，动态分组中用户太多了' }
 		}
@@ -390,21 +400,17 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
 		const feedGroupResult = findOneAndUpdateFeedGroupDataResult.result
 
 		if (!findOneAndUpdateFeedGroupDataResult.success || !feedGroupResult) {
+			await abortAndEndSession(session)
 			logging('ERROR', '向一个动态分组中添加新的 UID 失败，更新失败')
 			return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，更新失败' }
 		}
 
-		const sessionToCommit = session
-		session = false // 提交函数负责在成功或失败后关闭会话。
-		await commitAndEndSession(sessionToCommit)
+		await commitAndEndSession(session)
 		return { success: true, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 成功', feedGroupResult }
 	} catch (error) {
 		logging('ERROR', '向一个动态分组中添加新的 UID 时出错：未知原因。', error)
+		await abortAndEndSession(session).catch(abortError => logging('ERROR', '添加动态分组成员后回滚事务失败', abortError))
 		return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 时出错：未知原因。' }
-	} finally {
-		if (session) {
-			await abortAndEndSession(session).catch(error => logging('ERROR', '添加动态分组成员后回滚事务失败', error))
-		}
 	}
 }
 

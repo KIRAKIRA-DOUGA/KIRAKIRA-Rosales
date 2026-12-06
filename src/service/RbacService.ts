@@ -639,18 +639,22 @@ export const updateApiPathPermissionsForRoleService = async (updateApiPathPermis
  * @returns 管理员更新用户角色的请求响应
  */
 export const adminUpdateUserRoleService = async (adminUpdateUserRoleRequest: AdminUpdateUserRoleRequestDto, adminUuid: string, adminToken: string): Promise<AdminUpdateUserRoleResponseDto> => {
-	let session: Awaited<ReturnType<typeof createAndStartSession>> = false
+	if (!checkAdminUpdateUserRoleRequest(adminUpdateUserRoleRequest)) {
+		logging('ERROR', '管理员更新用户角色失败，参数不合法')
+		return { success: false, message: '管理员更新用户角色失败，参数不合法' }
+	}
+
+	if (!(await checkUserTokenByUuidService(adminUuid, adminToken)).success) {
+		logging('ERROR', '管理员更新用户角色失败，用户 Token 校验未通过')
+		return { success: false, message: '管理员更新用户角色失败，用户 Token 校验未通过' }
+	}
+
+	const session = await createAndStartSession()
+	if (!session) {
+		return { success: false, message: '更新用户角色失败，请稍后再试' }
+	}
+
 	try {
-		if (!checkAdminUpdateUserRoleRequest(adminUpdateUserRoleRequest)) {
-			logging('ERROR', '管理员更新用户角色失败，参数不合法')
-			return { success: false, message: '管理员更新用户角色失败，参数不合法' }
-		}
-
-		if (!(await checkUserTokenByUuidService(adminUuid, adminToken)).success) {
-			logging('ERROR', '管理员更新用户角色失败，用户 Token 校验未通过')
-			return { success: false, message: '管理员更新用户角色失败，用户 Token 校验未通过' }
-		}
-
 		const { uid, uuid, newRoles } = adminUpdateUserRoleRequest
 		const uniqueNewRoels = [...new Set(newRoles)]
 
@@ -665,19 +669,16 @@ export const adminUpdateUserRoleService = async (adminUpdateUserRoleRequest: Adm
 			roleName: 1,
 		}
 
-		session = await createAndStartSession()
-		if (!session) {
-			return { success: false, message: '更新用户角色失败，请稍后再试' }
-		}
-
 		const checkNewRoelsCountResult = await selectDataFromMongoDB<RbacRole>(checkNewRoelsCountWhere, checkNewRoelsCountSelect, _rbacRoleSchemaInstance, rbacRoleCollectionName, { session })
 
 		if (!checkNewRoelsCountResult.success) {
+			await abortAndEndSession(session)
 			logging('ERROR', '管理员更新用户角色失败，检查 API 路径失败')
 			return { success: false, message: '管理员更新用户角色失败，检查 API 路径失败' }
 		}
 
 		if (checkNewRoelsCountResult.result.length !== uniqueNewRoels.length) {
+			await abortAndEndSession(session)
 			logging('ERROR', '管理员更新用户角色失败，检查角色未通过，可能是因为将一个不存在的角色绑定给用户')
 			return { success: false, message: '管理员更新用户角色失败，检查角色未通过，可能是因为将一个不存在的角色绑定给用户' }
 		}
@@ -699,21 +700,17 @@ export const adminUpdateUserRoleService = async (adminUpdateUserRoleRequest: Adm
 		const updateRoles4UserResult = await findOneAndUpdateData4MongoDB<UserAuth>(targetUser, updateApiPathPermissions4RoleData, userAuthSchemaInstance, userAuthCollectionName, { session }, false)
 
 		if (!updateRoles4UserResult.success) {
+			await abortAndEndSession(session)
 			logging('ERROR', '管理员更新用户角色失败，更新失败')
 			return { success: false, message: '管理员更新用户角色失败，更新失败' }
 		}
 
-		const completedSession = session
-		session = false
-		await commitAndEndSession(completedSession)
+		await commitAndEndSession(session)
 		return { success: true, message: '管理员更新用户角色成功' }
 	} catch (error) {
 		logging('ERROR', '管理员更新用户角色时出错，未知错误：', error)
+		await abortAndEndSession(session).catch(abortError => logging('ERROR', '管理员更新用户角色失败后回滚事务出错', abortError))
 		return { success: false, message: '管理员更新用户角色时出错，未知错误' }
-	} finally {
-		if (session) {
-			await abortAndEndSession(session)
-		}
 	}
 }
 
@@ -876,7 +873,7 @@ const checkUpdateApiPathPermissionsForRoleRequest = (updateApiPathPermissionsFor
  */
 const checkAdminUpdateUserRoleRequest = (adminUpdateUserRoleRequest: AdminUpdateUserRoleRequestDto): boolean => {
 	return (
-		Number.isSafeInteger(adminUpdateUserRoleRequest.uid) && adminUpdateUserRoleRequest.uid >= 0
+		Number.isSafeInteger(adminUpdateUserRoleRequest?.uid) && adminUpdateUserRoleRequest.uid >= 0
 		&& typeof adminUpdateUserRoleRequest.uuid === 'string' && adminUpdateUserRoleRequest.uuid.trim().length > 0
 		&& Array.isArray(adminUpdateUserRoleRequest.newRoles)
 		&& adminUpdateUserRoleRequest.newRoles.every(role => typeof role === 'string' && !!role)
