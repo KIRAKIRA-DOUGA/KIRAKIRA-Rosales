@@ -1,5 +1,7 @@
 /**
  * 判断一个对象是否为空
+ * @param obj 待检查的对象
+ * @returns 如果对象不是数组且没有可枚举的自有字符串属性，则返回 true
  */
 export const isEmptyObject = (obj: object) => typeof obj === 'object' && !(Array.isArray(obj)) && Object.keys(obj).length === 0
 

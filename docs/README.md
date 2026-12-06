@@ -293,8 +293,9 @@ await next() // 假设已经是最后一个中间件
 在程序初始化时，会立即执行 `src\dbPool\DbClusterPool.ts` 文件中的 `connectMongoDBCluster` 函数，该函数首先会读取环境变量中的连接字符串和数据库账号密码等数据，然后创建数据库连接池。创建的连接池是在 Mongoose 内部维护的，Mongoose 暴露一个 `mongoose` 实例用来执行数据库增删改查操作，用户无需关心连接池的具体实现及负载均衡问题。
 
 > [!IMPORTANT]
-> 对于副本集，写操作总是向主分片提交，随后再由主分片同步至副本分片。
-> 而读操作偏好则由用户设置，本程序默认的数据库读偏好为优先从副本中读取，但在某些情况下会覆盖这个设置，比如说使用事务时会优先从主读取。
+> 在副本集中，写入由主节点处理，再复制到副本节点。
+> 普通读取默认使用 `secondaryPreferred`，优先从副本节点读取。调用共通 CRUD 时，`session` 和 `readPreference` 都可以省略，同时传入会产生 TypeScript 类型错误。
+> `createAndStartSession()` 在启动事务时指定 `primary`，事务内的操作只需传 `{ session }`。
 
 使用 Mongoose 暴露的 `mongoose` 实例，用户可以直接执行增删改查操作，本项目在 `src\dbPool\DbClusterPool.ts` 文件中也封装了带有类型约束的便捷函数来执行这些操作。
 

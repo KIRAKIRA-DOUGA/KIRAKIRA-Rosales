@@ -8,6 +8,10 @@ dist/
 # ignore some local file
 local/
 
+# Codex 本地测试，保留目录说明
+/tests/codex/*
+!/tests/codex/README.md
+
 # ignore environment variable files
 .env
 .envrc

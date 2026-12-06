@@ -1,33 +1,27 @@
 import { limitPageSize, parseInteger } from '../common/ValidTool.js'
-import { addNewUid2FeedGroupService, administratorApproveFeedGroupInfoChangeService, administratorDeleteFeedGroupService, createFeedGroupService, createOrEditFeedGroupInfoService, deleteFeedGroupService, followingUploaderService, getFeedContentService, getFeedGroupCoverUploadSignedUrlService, getFeedGroupListService, getFollowerListService, getFollowingListService, getFollowStatsService, removeUidFromFeedGroupService, unfollowingUploaderService } from '../service/FeedService.js'
+import { addNewUid2FeedGroupService, administratorDeleteFeedGroupService, createFeedGroupService, createOrEditFeedGroupInfoService, deleteFeedGroupService, followingUploaderService, getFeedContentService, getFeedGroupCoverUploadSignedUrlService, updateFeedGroupCoverService, getFeedGroupListService, getFollowerListService, getFollowingListService, getFollowStatsService, removeUidFromFeedGroupService, unfollowingUploaderService } from '../service/FeedService.js'
 import { isPassRbacCheck } from '../service/RbacService.js'
 import { koaCtx, koaNext } from '../type/koaTypes.js'
-import { AddNewUid2FeedGroupRequestDto, AdministratorApproveFeedGroupInfoChangeRequestDto, AdministratorDeleteFeedGroupRequestDto, CreateFeedGroupRequestDto, CreateOrEditFeedGroupInfoRequestDto, DeleteFeedGroupRequestDto, FollowingUploaderRequestDto, GetFeedContentRequestDto, GetFollowListRequestDto, GetFollowStatsRequestDto, RemoveUidFromFeedGroupRequestDto, UnfollowingUploaderRequestDto } from './FeedControllerDto.js'
+import { AddNewUid2FeedGroupRequestDto, AdministratorDeleteFeedGroupRequestDto, CreateFeedGroupRequestDto, CreateOrEditFeedGroupInfoRequestDto, DeleteFeedGroupRequestDto, FollowingUploaderRequestDto, GetFeedContentRequestDto, GetFollowListRequestDto, GetFollowStatsRequestDto, RemoveUidFromFeedGroupRequestDto, UpdateFeedGroupCoverRequestDto, UnfollowingUploaderRequestDto } from './FeedControllerDto.js'
 
 /**
  * 用户关注一个创作者
  * @param ctx context
- * @param next context
- * @return 用户关注一个创作者的请求响应
+ * @param next 后续中间件
+ * @returns 用户关注一个创作者的请求响应
  */
 export const followingUploaderController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
 	const data = ctx.request.body as Partial<FollowingUploaderRequestDto>
-	const { followingUid } = data
 
 	// RBAC 权限验证
 	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path }, ctx)) {
 		return
 	}
 
-	// RBAC 权限验证，对于关注目标用户
-	if (!await isPassRbacCheck({ uid: followingUid, apiPath: ctx.path }, ctx)) {
-		return
-	}
-
 	const feedingUploaderRequest: FollowingUploaderRequestDto = {
-		followingUid: data.followingUid ?? -1,
+		followingUid: data?.followingUid,
 	}
 
 	const feedingUploaderResult = await followingUploaderService(feedingUploaderRequest, uuid, token)
@@ -38,8 +32,8 @@ export const followingUploaderController = async (ctx: koaCtx, next: koaNext) =>
 /**
  * 用户取消关注一个创作者
  * @param ctx context
- * @param next context
- * @return 用户取消关注一个创作者的请求响应
+ * @param next 后续中间件
+ * @returns 用户取消关注一个创作者的请求响应
  */
 export const unfollowingUploaderController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -58,8 +52,8 @@ export const unfollowingUploaderController = async (ctx: koaCtx, next: koaNext) 
 /**
  * 创建动态分组
  * @param ctx context
- * @param next context
- * @return 创建动态分组的请求响应
+ * @param next 后续中间件
+ * @returns 创建动态分组的请求响应
  */
 export const createFeedGroupController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -74,7 +68,6 @@ export const createFeedGroupController = async (ctx: koaCtx, next: koaNext) => {
 	const createFeedGroupRequest: CreateFeedGroupRequestDto = {
 		feedGroupName: data.feedGroupName ?? '',
 		withUidList: data.withUidList ?? [],
-		withCustomCoverUrl: data.withCustomCoverUrl ?? '',
 	}
 
 	const feedingUploaderResult = await createFeedGroupService(createFeedGroupRequest, uuid, token)
@@ -85,8 +78,8 @@ export const createFeedGroupController = async (ctx: koaCtx, next: koaNext) => {
 /**
  * 向一个动态分组中添加新的 UID
  * @param ctx context
- * @param next context
- * @return 向一个动态分组中添加新的 UID 的请求响应
+ * @param next 后续中间件
+ * @returns 向一个动态分组中添加新的 UID 的请求响应
  */
 export const addNewUid2FeedGroupController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -111,8 +104,8 @@ export const addNewUid2FeedGroupController = async (ctx: koaCtx, next: koaNext) 
 /**
  * 从一个动态分组中移除 UID
  * @param ctx context
- * @param next context
- * @return 从一个动态分组中移除 UID 的请求响应
+ * @param next 后续中间件
+ * @returns 从一个动态分组中移除 UID 的请求响应
  */
 export const removeUidFromFeedGroupController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -132,8 +125,8 @@ export const removeUidFromFeedGroupController = async (ctx: koaCtx, next: koaNex
 /**
  * 删除动态分组
  * @param ctx context
- * @param next context
- * @return 删除动态分组的请求响应
+ * @param next 后续中间件
+ * @returns 删除动态分组的请求响应
  */
 export const deleteFeedGroupController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -150,10 +143,10 @@ export const deleteFeedGroupController = async (ctx: koaCtx, next: koaNext) => {
 }
 
 /**
- * 获取用于用户上传头像的预签名 URL, 上传限时 60 秒
+ * 获取用于上传动态分组封面的预签名 URL，上传地址有效期 11 分钟
  * @param ctx context
- * @param next context
- * @return 获取用于用户上传头像的预签名 URL 的请求响应
+ * @param next 后续中间件
+ * @returns 获取用于上传动态分组封面的预签名 URL 的请求响应
  */
 export const getFeedGroupCoverUploadSignedUrlController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -163,11 +156,28 @@ export const getFeedGroupCoverUploadSignedUrlController = async (ctx: koaCtx, ne
 }
 
 /**
- * 创建或更新动态分组信息
- * 更新动态分组的名称或者头像 URL 都是这个接口
+ * 更换自己创建的动态分组的封面
  * @param ctx context
  * @param next context
- * @return 创建或更新动态分组信息的请求响应
+ * @returns 修改动态分组封面的请求响应
+ */
+export const updateFeedGroupCoverController = async (ctx: koaCtx, next: koaNext) => {
+	const uuid = ctx.cookies.get('uuid')
+	const token = ctx.cookies.get('token')
+	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path }, ctx)) {
+		return
+	}
+
+	const request = ctx.request.body as UpdateFeedGroupCoverRequestDto
+	ctx.body = await updateFeedGroupCoverService(request, uuid, token)
+	await next()
+}
+
+/**
+ * 更新已有动态分组的名称
+ * @param ctx context
+ * @param next 后续中间件
+ * @returns 更新动态分组信息的请求响应
  */
 export const createOrEditFeedGroupInfoController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -182,7 +192,6 @@ export const createOrEditFeedGroupInfoController = async (ctx: koaCtx, next: koa
 	const createOrEditFeedGroupInfoRequest: CreateOrEditFeedGroupInfoRequestDto = {
 		feedGroupUuid: data.feedGroupUuid ?? '',
 		feedGroupName: data.feedGroupName ?? '',
-		feedGroupCustomCoverUrl: data.feedGroupCustomCoverUrl ?? '',
 	}
 
 	ctx.body = await createOrEditFeedGroupInfoService(createOrEditFeedGroupInfoRequest, uuid, token)
@@ -191,35 +200,10 @@ export const createOrEditFeedGroupInfoController = async (ctx: koaCtx, next: koa
 
 /**
  * // WARN: 仅限管理员
- * 管理员通过动态分组信息更新审核
- * @param ctx context
- * @param next context
- * @return 管理员通过动态分组信息更新审核的请求响应
- */
-export const administratorApproveFeedGroupInfoChangeController = async (ctx: koaCtx, next: koaNext) => {
-	const uuid = ctx.cookies.get('uuid')
-	const token = ctx.cookies.get('token')
-	const data = ctx.request.body as Partial<AdministratorApproveFeedGroupInfoChangeRequestDto>
-
-	// RBAC 权限验证
-	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path }, ctx)) {
-		return
-	}
-
-	const administratorApproveFeedGroupInfoChangeRequest: AdministratorApproveFeedGroupInfoChangeRequestDto = {
-		feedGroupUuid: data.feedGroupUuid ?? '',
-	}
-
-	ctx.body = await administratorApproveFeedGroupInfoChangeService(administratorApproveFeedGroupInfoChangeRequest, uuid, token)
-	await next()
-}
-
-/**
- * // WARN: 仅限管理员
  * 管理员删除动态分组
  * @param ctx context
- * @param next context
- * @return 管理员删除动态分组的请求响应
+ * @param next 后续中间件
+ * @returns 管理员删除动态分组的请求响应
  */
 export const administratorDeleteFeedGroupController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -242,8 +226,8 @@ export const administratorDeleteFeedGroupController = async (ctx: koaCtx, next: 
 /**
  * 获取动态分组
  * @param ctx context
- * @param next context
- * @return 获取动态分组的请求响应
+ * @param next 后续中间件
+ * @returns 获取动态分组的请求响应
  */
 export const getFeedGroupListController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -256,8 +240,8 @@ export const getFeedGroupListController = async (ctx: koaCtx, next: koaNext) => 
 /**
  * 获取动态内容
  * @param ctx context
- * @param next context
- * @return 获取动态内容的请求响应
+ * @param next 后续中间件
+ * @returns 获取动态内容的请求响应
  */
 export const getFeedContentController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -282,28 +266,25 @@ export const getFeedContentController = async (ctx: koaCtx, next: koaNext) => {
 /**
  * 获取用户关注数和粉丝数
  * @param ctx context
- * @param next context
- * @return 获取用户关注数和粉丝数的请求响应
+ * @param next 后续中间件
+ * @returns 获取用户关注数和粉丝数的请求响应
  */
 export const getFollowStatsController = async (ctx: koaCtx, next: koaNext) => {
-	const uuid = ctx.cookies.get('uuid')
-	const token = ctx.cookies.get('token')
-
 	const targetUid = parseInteger(ctx.query.targetUid)
 
 	const getFollowStatsRequest: GetFollowStatsRequestDto = {
 		targetUid: targetUid ?? -1,
 	}
 
-	ctx.body = await getFollowStatsService(getFollowStatsRequest, uuid, token)
+	ctx.body = await getFollowStatsService(getFollowStatsRequest)
 	await next()
 }
 
 /**
  * 获取用户关注列表
  * @param ctx context
- * @param next context
- * @return 获取用户关注列表的请求响应
+ * @param next 后续中间件
+ * @returns 获取用户关注列表的请求响应
  */
 export const getFollowingListController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -329,8 +310,8 @@ export const getFollowingListController = async (ctx: koaCtx, next: koaNext) => 
 /**
  * 获取用户粉丝列表
  * @param ctx context
- * @param next context
- * @return 获取用户粉丝列表的请求响应
+ * @param next 后续中间件
+ * @returns 获取用户粉丝列表的请求响应
  */
 export const getFollowerListController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')

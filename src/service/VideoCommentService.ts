@@ -1,43 +1,43 @@
-import mongoose, { InferSchemaType, PipelineStage } from 'mongoose'
+import { InferSchemaType, PipelineStage } from 'mongoose'
+import { createAndStartSession } from '../common/MongoDBSessionTool.js'
 import { GetUserInfoByUidRequestDto } from '../controller/UserControllerDto.js'
 import { AdminDeleteVideoCommentRequestDto, AdminDeleteVideoCommentResponseDto, CancelVideoCommentDownvoteRequestDto, CancelVideoCommentDownvoteResponseDto, CancelVideoCommentUpvoteRequestDto, CancelVideoCommentUpvoteResponseDto, DeleteSelfVideoCommentRequestDto, DeleteSelfVideoCommentResponseDto, EmitVideoCommentDownvoteRequestDto, EmitVideoCommentDownvoteResponseDto, EmitVideoCommentRequestDto, EmitVideoCommentResponseDto, EmitVideoCommentUpvoteRequestDto, EmitVideoCommentUpvoteResponseDto, GetVideoCommentByKvidRequestDto, GetVideoCommentByKvidResponseDto, VideoCommentResult } from '../controller/VideoCommentControllerDto.js'
-import { insertData2MongoDB, selectDataFromMongoDB, deleteOneDataFromMongoDB, selectDataByAggregateFromMongoDB } from '../dbPool/DbClusterPool.js'
+import { insertData2MongoDB, selectDataFromMongoDB, deleteOneDataFromMongoDB, selectDataByAggregateFromMongoDB, findOneAndUpdateData4MongoDB } from '../dbPool/DbClusterPool.js'
 import { QueryType, SelectType } from '../dbPool/DbClusterPoolTypes.js'
-import { RemovedVideoCommentSchema, VideoCommentSchema } from '../dbPool/schema/VideoCommentSchema.js'
+import { RemovedVideoCommentSchema, VideoCommentSchema, VideoCommentVoteSchema } from '../dbPool/schema/VideoCommentSchema.js'
 import { getNextSequenceValueService } from './SequenceValueService.js'
-import { checkUserTokenByUuidService, checkUserTokenService, getUserInfoByUidService, getUserUid, getUserUuid } from './UserService.js'
+import { checkUserTokenByUuidService, getUserInfoByUidService, getUserUid } from './UserService.js'
 import { buildBlockListMongooseFilter } from './BlockService.js'
 import { checkVideoBlockedByKvidService } from './VideoService.js'
 import { logging } from './loggingService.js'
-import { mutateCommentVote } from './CommentVoteMutation.js'
 
 /**
  * 用户发送视频评论
- * @param emitVideoCommentRequest 用户发送的弹幕数据
- * @param uid cookie 中的用户 ID
+ * @param emitVideoCommentRequest 用户发送的评论数据
+ * @param uuid 当前用户的 UUID
  * @param token cookie 中的用户 token
- * @returns 用户发送弹幕的结果
+ * @returns 用户发送评论的结果
  */
 export const emitVideoCommentService = async (emitVideoCommentRequest: EmitVideoCommentRequestDto, uuid: string, token: string): Promise<EmitVideoCommentResponseDto> => {
 	try {
 		if (!checkEmitVideoCommentRequest(emitVideoCommentRequest)) {
-			logging('ERROR', '视频评论发送失败，弹幕数据校验未通过：', undefined, { videoId: emitVideoCommentRequest.videoId, uuid })
+			logging('ERROR', '视频评论发送失败，弹幕数据校验未通过：', undefined, { videoId: emitVideoCommentRequest.videoId })
 			return { success: false, message: '视频评论发送失败，视频评论数据错误' }
 		}
 
 		if (!(await checkUserTokenByUuidService(uuid, token)).success) {
-			logging('ERROR', '视频评论发送失败，用户校验未通过', undefined, { videoId: emitVideoCommentRequest.videoId, uuid })
+			logging('ERROR', '视频评论发送失败，用户校验未通过', undefined, { videoId: emitVideoCommentRequest.videoId })
 			return { success: false, message: '视频评论发送失败，用户校验未通过' }
 		}
 
 		if (!uuid) {
-			logging('ERROR', '评论发送失败，UUID 不存在', undefined, { videoId: emitVideoCommentRequest.videoId, uuid })
+			logging('ERROR', '评论发送失败，UUID 不存在', undefined, { videoId: emitVideoCommentRequest.videoId })
 			return { success: false, message: '评论发送失败，UUID 不存在' }
 		}
 
 		const uid = await getUserUid(uuid)
 		if (uid === undefined || uid === null || uid < 1) {
-			logging('ERROR', '评论发送失败，获取发送者 UID 失败。', undefined, { videoId: emitVideoCommentRequest.videoId, uuid })
+			logging('ERROR', '评论发送失败，获取发送者 UID 失败。', undefined, { videoId: emitVideoCommentRequest.videoId })
 			return { success: false, message: '评论发送失败，获取发送者 UID 失败。' }
 		}
 
@@ -48,22 +48,24 @@ export const emitVideoCommentService = async (emitVideoCommentRequest: EmitVideo
 
 		const checkVideoBlockedResult = await checkVideoBlockedByKvidService(videoId, selectorUuid, selectorToken)
 		if (!checkVideoBlockedResult.success) {
-			logging('ERROR', '评论发送失败，检查视频是否被屏蔽失败', undefined, { videoId: emitVideoCommentRequest.videoId, uuid })
+			logging('ERROR', '评论发送失败，检查视频是否被屏蔽失败', undefined, { videoId: emitVideoCommentRequest.videoId })
 			return { success: false, message: '评论发送失败，检查视频是否被屏蔽失败' }
 		}
 
 		if (checkVideoBlockedResult.isBlockedByOther) {
-			logging('ERROR', '评论发送失败，用户被其他用户屏蔽', undefined, { videoId: emitVideoCommentRequest.videoId, uuid })
+			logging('ERROR', '评论发送失败，用户被其他用户屏蔽', undefined, { videoId: emitVideoCommentRequest.videoId })
 			return { success: false, message: '评论发送失败，用户被其他用户屏蔽' }
 		}
 		if (checkVideoBlockedResult.isBlocked) {
-			logging('ERROR', '评论发送失败，用户已屏蔽上传者', undefined, { videoId: emitVideoCommentRequest.videoId, uuid })
+			logging('ERROR', '评论发送失败，用户已屏蔽上传者', undefined, { videoId: emitVideoCommentRequest.videoId })
 			return { success: false, message: '评论发送失败，用户已屏蔽上传者' }
 		}
 
 		// 启动事务
-		const session = await mongoose.startSession()
-		session.startTransaction()
+		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, message: '视频评论发送失败，无法启动事务' }
+		}
 
 		const getCommentIndexResult = await getNextSequenceValueService(`KVID-${emitVideoCommentRequest.videoId}`, 1, 1, session) // 以视频 ID 为键，获取下一个值，即评论楼层
 		const commentIndex = getCommentIndexResult.sequenceValue
@@ -80,7 +82,8 @@ export const emitVideoCommentService = async (emitVideoCommentRequest: EmitVideo
 		type VideoComment = InferSchemaType<typeof schemaInstance>
 		const nowDate = new Date().getTime()
 		const videoComment: VideoComment = {
-			...emitVideoCommentRequest,
+			videoId: emitVideoCommentRequest.videoId,
+			text: emitVideoCommentRequest.text,
 			UUID: uuid,
 			uid,
 			commentRoute: `${emitVideoCommentRequest.videoId}.${commentIndex}`,
@@ -119,7 +122,18 @@ export const emitVideoCommentService = async (emitVideoCommentRequest: EmitVideo
 
 				const videoCommentResult: VideoCommentResult = {
 					_id: insertData2MongoDBResult.result?.[0]?._id?.toString(),
-					...videoComment,
+					videoId,
+					commentRoute: videoComment.commentRoute,
+					uid,
+					text: videoComment.text,
+					emitTime: nowDate,
+					commentIndex,
+					editDateTime: nowDate,
+					upvoteCount: 0,
+					downvoteCount: 0,
+					subComments: [],
+					subCommentsCount: 0,
+					isSelf: true,
 					userInfo: {
 						userNickname: videoCommentSenderUserInfoResult.userNickname,
 						username: videoCommentSenderUserInfoResult.username,
@@ -151,7 +165,7 @@ export const emitVideoCommentService = async (emitVideoCommentRequest: EmitVideo
 			return { success: false, message: '视频评论发送失败，存储视频评论数据失败' }
 		}
 	} catch (error) {
-		logging('ERROR', '视频评论发送失败，错误信息：', error, { videoId: emitVideoCommentRequest.videoId, uuid })
+		logging('ERROR', '视频评论发送失败，错误信息：', error, { videoId: emitVideoCommentRequest.videoId })
 		return { success: false, message: '视频评论发送失败，未知错误' }
 	}
 }
@@ -159,9 +173,11 @@ export const emitVideoCommentService = async (emitVideoCommentRequest: EmitVideo
 /**
  * 根据 KVID 获取视频评论列表，并检查当前用户是否对获取到的评论有点赞/点踩，如果有，相应的值会变为 true
  * @param getVideoCommentByKvidRequest 请求视频评论列表的查询参数
+ * @param uuid 登录用户的 UUID，游客可省略
+ * @param token 登录凭据
  * @returns 视频的视频评论列表
  */
-export const getVideoCommentListByKvidService = async (getVideoCommentByKvidRequest: GetVideoCommentByKvidRequestDto, uid: number, uuid: string, token: string): Promise<GetVideoCommentByKvidResponseDto> => {
+export const getVideoCommentListByKvidService = async (getVideoCommentByKvidRequest: GetVideoCommentByKvidRequestDto, uuid: string, token: string): Promise<GetVideoCommentByKvidResponseDto> => {
 	// WARN // TODO 应当添加更多安全验证，防刷！
 	try {
 		if (!checkGetVideoCommentByKvidRequest(getVideoCommentByKvidRequest)) {
@@ -169,7 +185,7 @@ export const getVideoCommentListByKvidService = async (getVideoCommentByKvidRequ
 			return { success: false, message: '获取视频评论列表失败，数据校验失败', videoCommentCount: 0, videoCommentList: [] }
 		}
 
-		if (uuid !== undefined && uuid !== null && token) { // 校验用户，如果校验通过，则获取当前用户对某一视频的点赞/点踩的评论的评论 ID 列表
+		if (uuid !== undefined && uuid !== null && token) { // 校验登录用户，随后按评论路由关联该用户的赞踩状态。
 			if (!(await checkUserTokenByUuidService(uuid, token)).success) {
 				logging('ERROR', '获取视频评论列表失败，用户校验未通过', undefined, { getVideoCommentByKvidRequest })
 				return { success: false, message: '获取视频评论列表失败，用户校验未通过', videoCommentCount: 0, videoCommentList: [] }
@@ -203,7 +219,7 @@ export const getVideoCommentListByKvidService = async (getVideoCommentByKvidRequ
 					category: 'regex',
 				},
 			],
-			{ uid, uuid, token },
+			{ uuid, token },
 		)
 
 		// 获取视频的评论总数的 pipeline
@@ -250,68 +266,39 @@ export const getVideoCommentListByKvidService = async (getVideoCommentByKvidRequ
 			// 4. 分页查询
 			{ $skip: skip }, // 跳过指定数量的文档
 			...(pageSize ? [{ $limit: pageSize }] : []), // 限制返回的文档数量
-			// 5. 关联目标用户的点赞数据
-			{
+			// 游客只读评论上的缓存计数。登录用户用已校验的 UUID 查询一条个人记录。
+			...(uuid && token ? [{
 				$lookup: {
-					from: 'video-comment-upvotes', // 用户视频评论点赞表名 // WARN: 别忘了变复数
-					let: { commentId: { $toString: '$_id' } }, // 当前评论的 _id
+					from: VideoCommentVoteSchema.collectionName,
+					localField: 'commentRoute',
+					foreignField: 'commentRoute',
 					pipeline: [
-						{
-							$match: {
-								$expr: {
-									$and: [
-										{ $eq: ['$commentId', '$$commentId'] }, // 匹配评论 ID
-										{ $eq: ['$UUID', uuid] }, // 匹配用户 UUID
-										{ $eq: ['$invalidFlag', false] }, // 只统计有效点赞
-									],
-								},
-							},
-						},
+						{ $match: { UUID: uuid } },
+						{ $project: { _id: 0, direction: 1 } },
+						{ $limit: 1 },
 					],
-					as: 'userUpvote',
+					as: 'viewerVote',
 				},
-			},
-			// 6. 只关联该用户的点踩数据
+			}] : []),
 			{
-				$lookup: {
-					from: 'video-comment-downvotes', // 用户视频评论点踩表名 // WARN: 别忘了变复数
-					let: { commentId: { $toString: '$_id' } },
-					pipeline: [
-						{
-							$match: {
-								$expr: {
-									$and: [
-										{ $eq: ['$commentId', '$$commentId'] },
-										{ $eq: ['$UUID', uuid] }, // 匹配用户 UUID
-										{ $eq: ['$invalidFlag', false] }, // 只统计有效点踩
-									],
-								},
-							},
-						},
-					],
-					as: 'userDownvote',
+				$set: {
+					isUpvote: { $in: ['upvote', { $ifNull: ['$viewerVote.direction', []] }] },
+					isDownvote: { $in: ['downvote', { $ifNull: ['$viewerVote.direction', []] }] },
 				},
 			},
-			// 7. 判断用户是否点赞或点踩
-			{
-				$addFields: {
-					isUpvote: { $gt: [{ $size: '$userUpvote' }, 0] }, // 是否点赞
-					isDownvote: { $gt: [{ $size: '$userDownvote' }, 0] }, // 是否点踩
-				},
-			},
-			// 8. 清理不必要字段，返回所需数据
+			// 返回评论及作者的信息。
 			{
 				$project: {
-					_id: 1, // 评论的 ID
+					_id: 1, // 保留列表原有的 MongoDB 文档 ID
 					content: 1, // 评论内容
 					commentRoute: 1, // 评论的路由
 					videoId: 1,
-					UUID: 1, // 评论发送者的 UUID
+					isSelf: uuid && token ? { $eq: ['$UUID', { $literal: uuid }] } : { $literal: false },
 					uid: 1, // 评论发送者的 UID
 					emitTime: 1, // 发送评论的时间
 					text: 1, // 评论正文
-					upvoteCount: 1, // 评论点赞数
-					downvoteCount: 1, // 评论点踩数
+					upvoteCount: { $max: [0, '$upvoteCount'] },
+					downvoteCount: { $max: [0, '$downvoteCount'] },
 					commentIndex: 1, // 评论楼层数
 					subCommentsCount: 1, // 该评论的下一级子评论数量
 					editDateTime: 1, // 最后编辑时间
@@ -351,159 +338,156 @@ export const getVideoCommentListByKvidService = async (getVideoCommentByKvidRequ
 }
 
 
-// /**
-//  * 获取某个用户对某个视频的评论的点赞情况
-//  * @param getVideoCommentUpvoteProps 获取某个用户对某个视频的评论的点赞情况的参数
-//  * @returns 某个用户对某个视频的评论的点赞情况
-//  */
-// const getVideoCommentUpvoteByUid = async (getVideoCommentUpvoteProps: GetVideoCommentUpvotePropsDto): Promise<GetVideoCommentUpvoteResultDto> => {
-// 	try {
-// 		if (checkGetVideoCommentUpvoteProps(getVideoCommentUpvoteProps)) {
-// 			const { collectionName, schemaInstance } = VideoCommentUpvoteSchema
-// 			type VideoCommentUpvote = InferSchemaType<typeof schemaInstance>
-// 			const where: QueryType<VideoCommentUpvote> = {
-// 				videoId: getVideoCommentUpvoteProps.videoId,
-// 				uid: getVideoCommentUpvoteProps.uid,
-// 				invalidFlag: false,
-// 			}
+type CommentVoteDirection = 'upvote' | 'downvote'
+type CommentVoteRequest = { videoId: number; commentRoute: string }
 
-// 			const select: SelectType<VideoCommentUpvote> = {
-// 				videoId: 1,
-// 				commentId: 1,
-// 				uid: 1,
-// 				editDateTime: 1,
-// 			}
+/**
+ * 设置用户对评论的赞踩状态，再按实际变化增减评论上的数量。
+ * @param videoId 视频 ID
+ * @param commentRoute 评论的业务唯一标识
+ * @param uuid 当前用户的 UUID
+ * @param direction 点赞或点踩
+ * @param active 是否设置该状态，取消只移除指定方向
+ * @returns 用户的状态是否发生了变化
+ */
+const mutateCommentVote = async (videoId: number, commentRoute: string, uuid: string, direction: CommentVoteDirection, active: boolean): Promise<boolean> => {
+	const comments = VideoCommentSchema
+	type VideoComment = InferSchemaType<typeof comments.schemaInstance>
+	const commentWhere: QueryType<VideoComment> = { commentRoute, videoId }
+	const commentRouteSelect: SelectType<VideoComment> = { commentRoute: 1 }
+	const selected = await selectDataFromMongoDB<VideoComment>(
+		commentWhere, commentRouteSelect, comments.schemaInstance, comments.collectionName, { readPreference: 'primary' },
+	)
+	if (!selected.result?.length) {
+		throw new Error('视频评论不存在')
+	}
 
-// 			try {
-// 				const result = await selectDataFromMongoDB(where, select, schemaInstance, collectionName)
-// 				const videoCommentUpvoteList = result.result
-// 				if (result.success) {
-// 					if (videoCommentUpvoteList && videoCommentUpvoteList.length > 0) {
-// 						return { success: true, message: '获取用户点赞情况成功', videoCommentUpvoteResult: videoCommentUpvoteList }
-// 					} else {
-// 						return { success: true, message: '用户点赞情况为空', videoCommentUpvoteResult: [] }
-// 					}
-// 				} else {
-// 					logging('ERROR', '获取用户点赞情况失败，查询失败或结果为空：', undefined, { getVideoCommentUpvoteProps })
-// 					return { success: false, message: '获取用户点赞情况失败，查询失败', videoCommentUpvoteResult: [] }
-// 				}
-// 			} catch (error) {
-// 				logging('ERROR', '获取用户点赞情况失败，查询失败：', error, { getVideoCommentUpvoteProps })
-// 				return { success: false, message: '获取用户点赞情况失败，查询失败', videoCommentUpvoteResult: [] }
-// 			}
-// 		} else {
-// 			logging('ERROR', '获取用户点赞情况失败，查询参数未通过校验', undefined, { getVideoCommentUpvoteProps })
-// 			return { success: false, message: '获取用户点赞情况失败，必要参数为空', videoCommentUpvoteResult: [] }
-// 		}
-// 	} catch (error) {
-// 		logging('ERROR', '获取用户点赞情况失败，错误信息：', error, { getVideoCommentUpvoteProps })
-// 		return { success: false, message: '获取用户点赞情况失败，未知错误', videoCommentUpvoteResult: [] }
-// 	}
-// }
+	const votes = VideoCommentVoteSchema
+	let before: string | undefined
+	if (active) {
+		// 用唯一键定位记录，同时取得修改前的方向。并发切换时，每次只计算自己实际造成的变化。
+		const previous = await findOneAndUpdateData4MongoDB(
+			{ commentRoute, UUID: uuid }, { direction }, votes.schemaInstance, votes.collectionName, { upsert: true, returnDocument: 'before' },
+		)
+		before = previous.result?.direction
+	} else {
+		const deleted = await deleteOneDataFromMongoDB({ commentRoute, UUID: uuid, direction }, votes.schemaInstance, votes.collectionName)
+		before = deleted.result?.deletedCount ? direction : undefined
+	}
+	const after = active ? direction : undefined
+	if (before === after) {
+		return false
+	}
 
-// /**
-//  * 获取某个用户对某个视频的评论的点踩情况
-//  * @param getVideoCommentDownvoteProps 获取某个用户对某个视频的评论的点踩情况的参数
-//  * @returns 某个用户对某个视频的评论的点踩情况
-//  */
-// const getVideoCommentDownvoteByUid = async (getVideoCommentDownvoteProps: GetVideoCommentDownvotePropsDto): Promise<GetVideoCommentDownvoteResultDto> => {
-// 	try {
-// 		if (checkGetVideoCommentDownvoteProps(getVideoCommentDownvoteProps)) {
-// 			const { collectionName, schemaInstance } = VideoCommentDownvoteSchema
-// 			type VideoCommentDownvote = InferSchemaType<typeof schemaInstance>
-// 			const where: QueryType<VideoCommentDownvote> = {
-// 				videoId: getVideoCommentDownvoteProps.videoId,
-// 				uid: getVideoCommentDownvoteProps.uid,
-// 				invalidFlag: false,
-// 			}
-
-// 			const select: SelectType<VideoCommentDownvote> = {
-// 				videoId: 1,
-// 				commentId: 1,
-// 				uid: 1,
-// 				editDateTime: 1,
-// 			}
-
-// 			try {
-// 				const result = await selectDataFromMongoDB(where, select, schemaInstance, collectionName)
-// 				const videoCommentDownvoteList = result.result
-// 				if (result.success) {
-// 					if (videoCommentDownvoteList && videoCommentDownvoteList.length > 0) {
-// 						return { success: true, message: '获取用户点踩情况成功', videoCommentDownvoteResult: videoCommentDownvoteList }
-// 					} else {
-// 						return { success: true, message: '用户点踩情况为空', videoCommentDownvoteResult: [] }
-// 					}
-// 				} else {
-// 					logging('ERROR', '获取用户点踩情况失败，查询失败或结果为空：', undefined, { getVideoCommentDownvoteProps })
-// 					return { success: false, message: '获取用户点踩情况失败，查询失败', videoCommentDownvoteResult: [] }
-// 				}
-// 			} catch (error) {
-// 				logging('ERROR', '获取用户点踩情况失败，查询失败：', error, { getVideoCommentDownvoteProps })
-// 				return { success: false, message: '获取用户点踩情况失败，查询失败', videoCommentDownvoteResult: [] }
-// 			}
-// 		} else {
-// 			logging('ERROR', '获取用户点踩情况失败，查询参数未通过校验', undefined, { getVideoCommentDownvoteProps })
-// 			return { success: false, message: '获取用户点踩情况失败，必要参数为空', videoCommentDownvoteResult: [] }
-// 		}
-// 	} catch (error) {
-// 		logging('ERROR', '获取用户点踩情况失败，错误信息：', error, { getVideoCommentDownvoteProps })
-// 		return { success: false, message: '获取用户点踩情况失败，未知错误', videoCommentDownvoteResult: [] }
-// 	}
-// }
-
-/** Apply all four comment-vote actions through the same transaction boundary. */
-const changeCommentVoteService = async (request: { videoId: number; id: string }, uid: number, token: string, direction: 'upvote' | 'downvote', active: boolean) => {
+	const countDelta = {
+		upvoteCount: Number(after === 'upvote') - Number(before === 'upvote'),
+		downvoteCount: Number(after === 'downvote') - Number(before === 'downvote'),
+	}
 	try {
-		if (!request || !Number.isSafeInteger(request.videoId) || request.videoId < 1 || typeof request.id !== 'string' || !/^[a-f\d]{24}$/i.test(request.id)) {
-			return { success: false, message: '评论投票失败，参数异常' }
+		// 评论已删除时，计数更新不能重新创建评论。
+		const updated = await findOneAndUpdateData4MongoDB(
+			commentWhere, { $inc: countDelta }, comments.schemaInstance, comments.collectionName,
+		)
+		if (!updated.success) {
+			throw new Error(updated.message)
 		}
-		if (!(await checkUserTokenService(uid, token)).success) { return { success: false, message: '评论投票失败，用户校验未通过' } }
-		const UUID = await getUserUuid(uid)
-		if (!UUID) { return { success: false, message: '评论投票失败，UUID 不存在' } }
-		const changed = await mutateCommentVote(request.videoId, request.id, uid, UUID, direction, active)
-		return { success: changed, message: changed ? '评论投票更新成功' : '评论投票状态未改变' }
 	} catch (error) {
-		logging('ERROR', '评论投票失败，事务未完成', error, { request, uid })
-		return { success: false, message: '评论投票失败，请重试' }
+		// 赞踩明细已保存。计数写入结果不确定时，重试可能会重复加减。
+		logging('ERROR', '更新评论赞踩计数失败', error, { commentRoute })
+	}
+	return true
+}
+
+/**
+ * 校验登录身份后，设置或取消当前用户对评论的赞踩。
+ * @param request 视频 ID 和评论的业务唯一标识
+ * @param uuid 当前用户的 UUID
+ * @param token 当前用户的登录凭据
+ * @param vote 本次赞踩操作
+ * @param vote.direction 要操作的方向，upvote 表示点赞，downvote 表示点踩
+ * @param vote.active true 表示设置该方向，false 表示取消该方向
+ * @returns 操作结果和提示信息。用户的赞踩状态已符合请求时也返回成功
+ */
+const changeCommentVoteService = async (
+	request: CommentVoteRequest,
+	uuid: string,
+	token: string,
+	vote: { direction: CommentVoteDirection; active: boolean },
+) => {
+	try {
+		if (!checkChangeCommentVoteRequest(request)) {
+			return { success: false, message: '评论点赞或点踩失败，参数异常' }
+		}
+		if (!(await checkUserTokenByUuidService(uuid, token)).success) {
+			return { success: false, message: '用户校验未通过' }
+		}
+		const changed = await mutateCommentVote(request.videoId, request.commentRoute, uuid, vote.direction, vote.active)
+		return { success: true, message: changed ? '评论点赞或点踩状态已更新' : '评论点赞或点踩已是所选状态' }
+	} catch (error) {
+		logging('ERROR', '更新评论点赞或点踩状态失败', error, { videoId: request?.videoId, commentRoute: request?.commentRoute })
+		return { success: false, message: '更新评论点赞或点踩状态失败，请重试' }
 	}
 }
 
-export const emitVideoCommentUpvoteService = async (request: EmitVideoCommentUpvoteRequestDto, uid: number, token: string): Promise<EmitVideoCommentUpvoteResponseDto> =>
-	changeCommentVoteService(request, uid, token, 'upvote', true)
+/**
+ * 为视频评论点赞。
+ * @param request 视频和评论 ID
+ * @param uuid 当前用户的 UUID
+ * @param token 登录凭据
+ * @returns 是否已达到请求的点赞或点踩状态
+ */
+export const emitVideoCommentUpvoteService = async (request: EmitVideoCommentUpvoteRequestDto, uuid: string, token: string): Promise<EmitVideoCommentUpvoteResponseDto> =>
+	changeCommentVoteService(request, uuid, token, { direction: 'upvote', active: true })
 
-export const cancelVideoCommentUpvoteService = async (request: CancelVideoCommentUpvoteRequestDto, uid: number, token: string): Promise<CancelVideoCommentUpvoteResponseDto> =>
-	changeCommentVoteService(request, uid, token, 'upvote', false)
+/**
+ * 取消视频评论的点赞。
+ * @param request 视频和评论 ID
+ * @param uuid 当前用户的 UUID
+ * @param token 登录凭据
+ * @returns 是否已达到请求的点赞或点踩状态
+ */
+export const cancelVideoCommentUpvoteService = async (request: CancelVideoCommentUpvoteRequestDto, uuid: string, token: string): Promise<CancelVideoCommentUpvoteResponseDto> =>
+	changeCommentVoteService(request, uuid, token, { direction: 'upvote', active: false })
 
-export const emitVideoCommentDownvoteService = async (request: EmitVideoCommentDownvoteRequestDto, uid: number, token: string): Promise<EmitVideoCommentDownvoteResponseDto> =>
-	changeCommentVoteService(request, uid, token, 'downvote', true)
+/**
+ * 为视频评论点踩。
+ * @param request 视频和评论 ID
+ * @param uuid 当前用户的 UUID
+ * @param token 登录凭据
+ * @returns 是否已达到请求的点赞或点踩状态
+ */
+export const emitVideoCommentDownvoteService = async (request: EmitVideoCommentDownvoteRequestDto, uuid: string, token: string): Promise<EmitVideoCommentDownvoteResponseDto> =>
+	changeCommentVoteService(request, uuid, token, { direction: 'downvote', active: true })
 
-export const cancelVideoCommentDownvoteService = async (request: CancelVideoCommentDownvoteRequestDto, uid: number, token: string): Promise<CancelVideoCommentDownvoteResponseDto> =>
-	changeCommentVoteService(request, uid, token, 'downvote', false)
+/**
+ * 取消视频评论的点踩。
+ * @param request 视频和评论 ID
+ * @param uuid 当前用户的 UUID
+ * @param token 登录凭据
+ * @returns 是否已达到请求的点赞或点踩状态
+ */
+export const cancelVideoCommentDownvoteService = async (request: CancelVideoCommentDownvoteRequestDto, uuid: string, token: string): Promise<CancelVideoCommentDownvoteResponseDto> =>
+	changeCommentVoteService(request, uuid, token, { direction: 'downvote', active: false })
 
 /**
  * 删除一条自己发布的视频评论
  * @param deleteSelfVideoCommentRequest 删除一条自己发布的视频评论请求载荷
- * @param uid 用户 UID
- * @param token 用户 UID 对应的 token
+ * @param uuid 用户 UUID
+ * @param token 登录凭据
  * @returns 删除一条自己发布的视频评论请求响应
  */
-export const deleteSelfVideoCommentService = async (deleteSelfVideoCommentRequest: DeleteSelfVideoCommentRequestDto, uid: number, token: string): Promise<DeleteSelfVideoCommentResponseDto> => {
+export const deleteSelfVideoCommentService = async (deleteSelfVideoCommentRequest: DeleteSelfVideoCommentRequestDto, uuid: string, token: string): Promise<DeleteSelfVideoCommentResponseDto> => {
 	try {
 		if (!checkDeleteSelfVideoCommentRequest(deleteSelfVideoCommentRequest)) {
 			logging('ERROR', '删除视频评论失败，参数不合法')
 			return { success: false, message: '删除视频评论失败，参数不合法' }
 		}
 
-		if (!(await checkUserTokenService(uid, token)).success) {
+		if (!(await checkUserTokenByUuidService(uuid, token)).success) {
 			logging('ERROR', '删除视频评论失败，用户校验未通过')
 			return { success: false, message: '删除视频评论失败，用户校验未通过' }
 		}
 
-		const UUID = await getUserUuid(uid) // FIXME: 这是一个临时解决方法，应该使用 cookie 中的 uuid
-		if (!UUID) {
-			logging('ERROR', '删除一条自己发布的视频评论失败，UUID 不存在', undefined, { uid })
-			return { success: false, message: '删除一条自己发布的视频评论失败，UUID 不存在' }
-		}
 
 		const { commentRoute, videoId } = deleteSelfVideoCommentRequest
 		const now = new Date().getTime()
@@ -542,19 +526,21 @@ export const deleteSelfVideoCommentService = async (deleteSelfVideoCommentReques
 
 			const videoData = deleteSelfVideoCommentSelectResult.result[0]
 
-			if (videoData.uid !== uid) {
+			if (videoData.UUID !== uuid) {
 				logging('ERROR', '删除视频评论失败，只能删除自己的评论')
 				return { success: false, message: '删除视频评论失败，只能删除自己的评论' }
 			}
 
 			// 启动事务
-			const session = await mongoose.startSession()
-			session.startTransaction()
+			const session = await createAndStartSession()
+			if (!session) {
+				return { success: false, message: '删除视频评论失败，无法启动事务' }
+			}
 
 			const removedVideoCommentData: RemovedVideoComment = {
 				...deleteSelfVideoCommentSelectResult.result[0],
-				_operatorUUID_: UUID,
-				_operatorUid_: uid,
+				_operatorUUID_: uuid,
+				_operatorUid_: videoData.uid,
 				editDateTime: now,
 			}
 
@@ -605,26 +591,26 @@ export const deleteSelfVideoCommentService = async (deleteSelfVideoCommentReques
 /**
  * 管理员删除一条视频评论
  * @param adminDeleteVideoCommentRequest 管理员删除一个视频评论的请求载荷
- * @param adminUid 管理员 UID
+ * @param adminUuid 管理员 UUID
  * @param adminToken 管理员 token
  * @returns 管理员删除一个视频评论的请求响应
  */
-export const adminDeleteVideoCommentService = async (adminDeleteVideoCommentRequest: AdminDeleteVideoCommentRequestDto, adminUid: number, adminToken: string): Promise<AdminDeleteVideoCommentResponseDto> => {
+export const adminDeleteVideoCommentService = async (adminDeleteVideoCommentRequest: AdminDeleteVideoCommentRequestDto, adminUuid: string, adminToken: string): Promise<AdminDeleteVideoCommentResponseDto> => {
 	try {
 		if (!checkAdminDeleteVideoCommentRequest(adminDeleteVideoCommentRequest)) {
 			logging('ERROR', '管理员删除视频评论失败，参数不合法')
 			return { success: false, message: '管理员删除视频评论失败，参数不合法' }
 		}
 
-		if (!(await checkUserTokenService(adminUid, adminToken)).success) {
+		if (!(await checkUserTokenByUuidService(adminUuid, adminToken)).success) {
 			logging('ERROR', '管理员删除视频评论失败，用户校验未通过')
 			return { success: false, message: '管理员删除视频评论失败，用户校验未通过' }
 		}
 
-		const adminUUID = await getUserUuid(adminUid) // FIXME: 这是一个临时解决方法，应该使用 cookie 中的 uuid
-		if (!adminUUID) {
-			logging('ERROR', '管理员删除一条视频评论失败，adminUUID 不存在', undefined, { adminUid })
-			return { success: false, message: '管理员删除一条视频评论失败，adminUUID 不存在' }
+		const adminUid = await getUserUid(adminUuid)
+		if (!adminUid) {
+			logging('ERROR', '管理员删除一条视频评论失败，获取管理员公开 UID 失败', undefined, { adminUid })
+			return { success: false, message: '管理员删除一条视频评论失败，获取管理员公开 UID 失败' }
 		}
 
 		const { commentRoute, videoId } = adminDeleteVideoCommentRequest
@@ -663,12 +649,14 @@ export const adminDeleteVideoCommentService = async (adminDeleteVideoCommentRequ
 			}
 
 			// 启动事务
-			const session = await mongoose.startSession()
-			session.startTransaction()
+			const session = await createAndStartSession()
+			if (!session) {
+				return { success: false, message: '管理员删除视频评论失败，无法启动事务' }
+			}
 
 			const adminRemovedVideoCommentData: RemovedVideoComment = {
 				...deleteSelfVideoCommentSelectResult.result[0],
-				_operatorUUID_: adminUUID,
+				_operatorUUID_: adminUuid,
 				_operatorUid_: adminUid,
 				editDateTime: now,
 			}
@@ -717,6 +705,16 @@ export const adminDeleteVideoCommentService = async (adminDeleteVideoCommentRequ
 	}
 }
 
+
+/**
+ * 校验评论赞踩请求中的视频 ID 和评论路由
+ * @param request 要赞踩的视频评论
+ * @returns 视频 ID 为正安全整数且评论路由为非空白字符串时返回 true
+ */
+const checkChangeCommentVoteRequest = (request: CommentVoteRequest): boolean => {
+	return Number.isSafeInteger(request?.videoId) && request.videoId > 0
+		&& typeof request.commentRoute === 'string' && request.commentRoute.trim().length > 0
+}
 
 /**
  * 校验发送视频评论数据是否合法
