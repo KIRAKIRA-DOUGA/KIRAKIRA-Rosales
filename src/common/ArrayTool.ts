@@ -38,11 +38,7 @@ type NestedArray<T> = T | NestedArray<T>[]
  */
 export const removeDuplicateObjectsInDeepArrayStrong = <T>(inputArray: NestedArray<T>): T[] => {
 	try {
-		/**
-		 * 将输入数组扁平化为一维数组
-		 * @param arr 待展开的嵌套数组或单个元素
-		 * @returns 按原顺序排列的一维数组
-		 */
+		// 将输入数组扁平化为一维数组
 		const flattenArray = <T>(arr: NestedArray<T>): T[] => {
 			if (!Array.isArray(arr)) {
 				return [arr]
@@ -53,21 +49,12 @@ export const removeDuplicateObjectsInDeepArrayStrong = <T>(inputArray: NestedArr
 			}, [])
 		}
 
-		/**
-		 * 比较两个值的 JSON 序列化结果
-		 * @param obj1 第一个值
-		 * @param obj2 第二个值
-		 * @returns 两个值的 JSON 表示一致时返回 true
-		 */
+		// 检查两个对象是否相等
 		const isEqual = (obj1: unknown, obj2: unknown): boolean => {
 			return JSON.stringify(obj1) === JSON.stringify(obj2)
 		}
 
-		/**
-		 * 去除重复的对象
-		 * @param arr 待去重的一维数组
-		 * @returns 按原顺序保留每个对象第一次出现的结果
-		 */
+		// 去除重复的对象
 		const removeDuplicates = <T>(arr: T[]): T[] => {
 			return arr.filter((value, index, self) => {
 				return self.findIndex(item => isEqual(item, value)) === index
@@ -126,11 +113,7 @@ const objectsAreEqual = <T>(a: T, b: T): boolean => {
  */
 export const removeDuplicateObjectsInDeepArrayAndDeepObjectStrong = <T>(inputArray: NestedArray<T>): T[] => {
 	try {
-		/**
-		 * 将输入数组扁平化为一维数组
-		 * @param arr 待展开的嵌套数组或单个元素
-		 * @returns 按原顺序排列的一维数组
-		 */
+		// 将输入数组扁平化为一维数组
 		const flattenArray = <T>(arr: NestedArray<T>): T[] => {
 			if (!Array.isArray(arr)) {
 				return [arr]
@@ -141,11 +124,7 @@ export const removeDuplicateObjectsInDeepArrayAndDeepObjectStrong = <T>(inputArr
 			}, [])
 		}
 
-		/**
-		 * 去除重复的对象
-		 * @param arr 待去重的一维数组
-		 * @returns 按原顺序保留每个对象第一次出现的结果
-		 */
+		// 去除重复的对象
 		const removeDuplicates = <T>(arr: T[]): T[] => {
 			return arr.filter((value, index, self) => {
 				return self.findIndex(item => objectsAreEqual<T>(item, value)) === index
