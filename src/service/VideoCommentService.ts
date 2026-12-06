@@ -340,9 +340,6 @@ export const getVideoCommentListByKvidService = async (getVideoCommentByKvidRequ
 
 type CommentVoteDirection = 'upvote' | 'downvote'
 
-const comments = VideoCommentSchema
-const votes = VideoCommentVoteSchema
-
 /**
  * 设置用户对评论的赞踩状态，再按实际变化增减评论上的数量。
  * @param videoId 视频 ID
@@ -353,6 +350,7 @@ const votes = VideoCommentVoteSchema
  * @returns 用户的状态是否发生了变化
  */
 const mutateCommentVote = async (videoId: number, commentRoute: string, uuid: string, direction: CommentVoteDirection, active: boolean): Promise<boolean> => {
+	const comments = VideoCommentSchema
 	type VideoComment = InferSchemaType<typeof comments.schemaInstance>
 	const commentWhere: QueryType<VideoComment> = { commentRoute, videoId }
 	const commentRouteSelect: SelectType<VideoComment> = { commentRoute: 1 }
@@ -363,6 +361,7 @@ const mutateCommentVote = async (videoId: number, commentRoute: string, uuid: st
 		throw new Error('视频评论不存在')
 	}
 
+	const votes = VideoCommentVoteSchema
 	let before: string | undefined
 	if (active) {
 		// 用唯一键定位记录，同时取得修改前的方向。并发切换时，每次只计算自己实际造成的变化。
