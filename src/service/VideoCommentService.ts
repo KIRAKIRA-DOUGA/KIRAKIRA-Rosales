@@ -397,8 +397,22 @@ const mutateCommentVote = async (videoId: number, commentRoute: string, uuid: st
 	return true
 }
 
-/** 四个接口共用鉴权和目标状态的处理。 */
-const changeCommentVoteService = async (request: { videoId: number; commentRoute: string }, uuid: string, token: string, direction: CommentVoteDirection, active: boolean) => {
+/**
+ * 校验登录身份后，设置或取消当前用户对评论的赞踩。
+ * @param request 视频 ID 和评论的业务唯一标识
+ * @param uuid 当前用户的 UUID
+ * @param token 当前用户的登录凭据
+ * @param vote 本次赞踩操作
+ * @param vote.direction 要操作的方向，upvote 表示点赞，downvote 表示点踩
+ * @param vote.active true 表示设置该方向，false 表示取消该方向
+ * @returns 操作结果和提示信息。用户的赞踩状态已符合请求时也返回成功
+ */
+const changeCommentVoteService = async (
+	request: { videoId: number; commentRoute: string },
+	uuid: string,
+	token: string,
+	vote: { direction: CommentVoteDirection; active: boolean },
+) => {
 	try {
 		if (!request || !Number.isSafeInteger(request.videoId) || request.videoId < 1 || typeof request.commentRoute !== 'string' || !request.commentRoute.trim()) {
 			return { success: false, message: '评论点赞或点踩失败，参数异常' }
@@ -406,7 +420,7 @@ const changeCommentVoteService = async (request: { videoId: number; commentRoute
 		if (!(await checkUserTokenByUuidService(uuid, token)).success) {
 			return { success: false, message: '用户校验未通过' }
 		}
-		const changed = await mutateCommentVote(request.videoId, request.commentRoute, uuid, direction, active)
+		const changed = await mutateCommentVote(request.videoId, request.commentRoute, uuid, vote.direction, vote.active)
 		return { success: true, message: changed ? '评论点赞或点踩状态已更新' : '评论点赞或点踩已是所选状态' }
 	} catch (error) {
 		logging('ERROR', '更新评论点赞或点踩状态失败', error, { videoId: request?.videoId, commentRoute: request?.commentRoute })
@@ -422,7 +436,7 @@ const changeCommentVoteService = async (request: { videoId: number; commentRoute
  * @returns 是否已达到请求的点赞或点踩状态
  */
 export const emitVideoCommentUpvoteService = async (request: EmitVideoCommentUpvoteRequestDto, uuid: string, token: string): Promise<EmitVideoCommentUpvoteResponseDto> =>
-	changeCommentVoteService(request, uuid, token, 'upvote', true)
+	changeCommentVoteService(request, uuid, token, { direction: 'upvote', active: true })
 
 /**
  * 取消视频评论的点赞。
@@ -432,7 +446,7 @@ export const emitVideoCommentUpvoteService = async (request: EmitVideoCommentUpv
  * @returns 是否已达到请求的点赞或点踩状态
  */
 export const cancelVideoCommentUpvoteService = async (request: CancelVideoCommentUpvoteRequestDto, uuid: string, token: string): Promise<CancelVideoCommentUpvoteResponseDto> =>
-	changeCommentVoteService(request, uuid, token, 'upvote', false)
+	changeCommentVoteService(request, uuid, token, { direction: 'upvote', active: false })
 
 /**
  * 为视频评论点踩。
@@ -442,7 +456,7 @@ export const cancelVideoCommentUpvoteService = async (request: CancelVideoCommen
  * @returns 是否已达到请求的点赞或点踩状态
  */
 export const emitVideoCommentDownvoteService = async (request: EmitVideoCommentDownvoteRequestDto, uuid: string, token: string): Promise<EmitVideoCommentDownvoteResponseDto> =>
-	changeCommentVoteService(request, uuid, token, 'downvote', true)
+	changeCommentVoteService(request, uuid, token, { direction: 'downvote', active: true })
 
 /**
  * 取消视频评论的点踩。
@@ -452,7 +466,7 @@ export const emitVideoCommentDownvoteService = async (request: EmitVideoCommentD
  * @returns 是否已达到请求的点赞或点踩状态
  */
 export const cancelVideoCommentDownvoteService = async (request: CancelVideoCommentDownvoteRequestDto, uuid: string, token: string): Promise<CancelVideoCommentDownvoteResponseDto> =>
-	changeCommentVoteService(request, uuid, token, 'downvote', false)
+	changeCommentVoteService(request, uuid, token, { direction: 'downvote', active: false })
 
 /**
  * 删除一条自己发布的视频评论
