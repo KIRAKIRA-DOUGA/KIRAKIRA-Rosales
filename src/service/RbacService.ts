@@ -11,54 +11,43 @@ import { koaCtx } from '../type/koaTypes.js'
 import { clearUndefinedItemInObject, isEmptyObject } from '../common/ObjectTool.js'
 import { logging } from './loggingService.js'
 
-async function accountHasPermission(account: { UUID: string; token: string } | { uid: number }, apiPath: string): Promise<boolean> {
-	type UserAuth = InferSchemaType<typeof UserAuthSchema.schemaInstance>
-	const accountRolesSelect: SelectType<UserAuth> = { roles: 1 }
-	// 账号和角色都读主节点，以便登出、撤销角色和修改权限立即生效。
-	const accountResult = await selectDataFromMongoDB<UserAuth>(account, accountRolesSelect, UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, { readPreference: 'primary' })
-	const roles = accountResult.result?.[0]?.roles
-	if (!accountResult.success || !roles?.length) {
-		return false
-	}
-
-	type RbacRole = InferSchemaType<typeof RbacRoleSchema.schemaInstance>
-	const permittedRoleWhere: QueryType<RbacRole> = {
-		roleName: { $in: roles },
-		apiPathPermissions: { $in: [apiPath] },
-	}
-	const roleNameSelect: SelectType<RbacRole> = { roleName: 1 }
-	const permissions = await selectDataFromMongoDB<RbacRole>(
-		permittedRoleWhere, roleNameSelect, RbacRoleSchema.schemaInstance, RbacRoleSchema.collectionName, { readPreference: 'primary' },
-	)
-	return permissions.success && permissions.result?.length > 0
-}
-
 /**
- * 通过 RBAC 检查用户的权限
+ * 通过 RBAC 检查发起人是否有权访问当前接口
  * @param params 通过 RBAC 检查用户的权限的参数
  * @param token 检查发起人时必须提供的登录凭据
  * @returns 通过 RBAC 检查用户的权限的结果
  */
-export const checkUserByRbac = async (params: CheckUserRbacParams, token?: string): Promise<CheckUserRbacResult> => {
+export const checkUserByRbac = async (params: CheckUserRbacParams, token: string | undefined): Promise<CheckUserRbacResult> => {
 	try {
-		let allowed: boolean
-		if ('uuid' in params) {
-			if (!params.uuid || !token) {
-				return { status: 403, message: '请先登录' }
-			}
-			allowed = await accountHasPermission({ UUID: params.uuid, token }, params.apiPath)
-		} else {
-			if (!Number.isSafeInteger(params.uid) || params.uid < 0) {
-				return { status: 403, message: '目标用户无效' }
-			}
-			allowed = await accountHasPermission({ uid: params.uid }, params.apiPath)
+		const { uuid, apiPath } = params
+		if (!uuid || !token) {
+			return { status: 403, message: '请先登录' }
 		}
 
-		if (allowed) {
+		const checkUserRbacPipeline: PipelineStage[] = [
+			{ $match: { UUID: uuid, token } },
+			{
+				$lookup: {
+					from: 'rbac-roles',
+					localField: 'roles',
+					foreignField: 'roleName',
+					as: 'rolesData',
+				},
+			},
+			// 一个账号可以有多个角色，其中任一角色包含当前接口即可放行。
+			{ $unwind: '$rolesData' },
+			{ $unwind: '$rolesData.apiPathPermissions' },
+			{ $match: { 'rolesData.apiPathPermissions': apiPath } },
+			{ $project: { _id: 1 } },
+		]
+		// 鉴权读主节点，以便登出、撤销角色和修改权限立即生效。
+		const permissions = await selectDataByAggregateFromMongoDB(
+			UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, checkUserRbacPipeline, { readPreference: 'primary' },
+		)
+		if (permissions.success && permissions.result?.length > 0) {
 			return { status: 200, message: '有权限访问该接口' }
-		} else {
-			return { status: 403, message: '访问该接口的权限不足' }
 		}
+		return { status: 403, message: '访问该接口的权限不足' }
 	} catch (error) {
 		logging('ERROR', '用户执行 RBAC 鉴权时出现错误，未知错误：', error)
 		return { status: 500, message: '用户执行 RBAC 鉴权时出现错误，未知错误' }
@@ -66,7 +55,7 @@ export const checkUserByRbac = async (params: CheckUserRbacParams, token?: strin
 }
 
 /**
- * 在 Controller 层检查 RBAC 权限。先用 UUID 和登录凭据验证发起人，需要时再按公开 UID 检查被操作用户的角色权限。
+ * 在 Controller 层用 UUID 和登录凭据检查发起人的 RBAC 权限。
  * 该函数是 checkUserByRbac 的二次封装，包含校验失败时 ctx 中状态码和错误信息的补全功能，并返回简单的 boolean 类型结果，该结果用于在 Controller 中判断后续代码是否需要继续执行
  * @param params 通过 RBAC 检查用户的权限的参数
  * @param ctx koa context
