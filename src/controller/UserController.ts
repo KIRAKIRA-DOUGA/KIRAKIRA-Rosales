@@ -166,8 +166,8 @@ export const userLoginController = async (ctx: koaCtx, next: koaNext) => {
 /**
  * 用户创建 TOTP 身份验证器
  * @param ctx context
- * @param next context
- * @return CreateUserTotpAuthenticatorResponseDto 创建结果
+ * @param next 后续中间件
+ * @returns CreateUserTotpAuthenticatorResponseDto 创建结果
  */
 export const createUserTotpAuthenticatorController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -278,8 +278,8 @@ export const checkUserHave2FAByUUIDController = async (ctx: koaCtx, next: koaNex
 /**
  * 检查一个用户是否存在
  * @param ctx context
- * @param next context
- * @return UserEmailExistsCheckResultDto 检查结果，如果用户邮箱已存在或查询失败则 exists: true
+ * @param next 后续中间件
+ * @returns 将 UserEmailExistsCheckResponseDto 写入响应。邮箱已注册时 exists 为 true，查询失败时 success 和 exists 均为 false
  */
 export const userEmailExistsCheckController = async (ctx: koaCtx, next: koaNext) => {
 	const email = ctx.query.email as string
@@ -293,8 +293,8 @@ export const userEmailExistsCheckController = async (ctx: koaCtx, next: koaNext)
 /**
  * 更新用户邮箱
  * @param ctx context
- * @param next context
- * @return UpdateUserEmailResponseDto 更新结果，如果更新成功则 success: true，不成功则 success: false
+ * @param next 后续中间件
+ * @returns UpdateUserEmailResponseDto 更新结果，如果更新成功则 success: true，不成功则 success: false
  */
 export const updateUserEmailController = async (ctx: koaCtx, next: koaNext) => {
 	const data = ctx.request.body as Partial<UpdateUserEmailRequestDto>
@@ -320,8 +320,8 @@ export const updateUserEmailController = async (ctx: koaCtx, next: koaNext) => {
 /**
  * 更新或创建用户信息
  * @param ctx context
- * @param next context
- * @return UpdateOrCreateUserInfoResponseDto 更新或创建后的结果和新的用户信息，如果更新成功则 success: true，不成功则 success: false
+ * @param next 后续中间件
+ * @returns UpdateOrCreateUserInfoResponseDto 更新或创建后的结果和新的用户信息，如果更新成功则 success: true，不成功则 success: false
  */
 export const updateOrCreateUserInfoController = async (ctx: koaCtx, next: koaNext) => {
 	const data = ctx.request.body as Partial<UpdateOrCreateUserInfoRequestDto>
@@ -353,8 +353,8 @@ export const updateOrCreateUserInfoController = async (ctx: koaCtx, next: koaNex
 /**
  * 获取当前登录的用户信息
  * @param ctx context
- * @param next context
- * @return GetSelfUserInfoResponseDto 当前登录的用户信息，如果获取成功则 success: true，不成功则 success: false
+ * @param next 后续中间件
+ * @returns 将 GetSelfUserInfoByUuidResponseDto 写入响应。成功时包含当前登录的用户信息，失败时 success 为 false
  */
 export const getSelfUserInfoController = async (ctx: koaCtx, next: koaNext) => {
 	const data = ctx.request.body as Partial<GetSelfUserInfoByUuidRequestDto>
@@ -407,8 +407,8 @@ export const getUserBootstrapDataByHintController = async (ctx: koaCtx, next: ko
  * 该接口还接受可选的 Cookie 中的 uuid 和 token 数据，一旦传递则可以在请求响应中获取发起请求者是否关注该用户。
  *
  * @param ctx context
- * @param next context
- * @return GetUserInfoByUidResponseDto 通过 uid 获取到的用户信息，如果获取成功则 success: true，不成功则 success: false
+ * @param next 后续中间件
+ * @returns GetUserInfoByUidResponseDto 通过 uid 获取到的用户信息，如果获取成功则 success: true，不成功则 success: false
  */
 export const getUserInfoByUidController = async (ctx: koaCtx, next: koaNext) => {
 	const uid = ctx.query.uid as string
@@ -425,8 +425,8 @@ export const getUserInfoByUidController = async (ctx: koaCtx, next: koaNext) => 
 /**
  * 获取用户是否存在
  * @param ctx context
- * @param next context
- * @return UserExistsCheckResultDto 检查结果
+ * @param next 后续中间件
+ * @returns 将 UserExistsCheckByUIDResponseDto 检查结果写入响应
  */
 export const userExistsCheckByUIDController = async (ctx: koaCtx, next: koaNext) => {
 	const uid = ctx.query.uid as string
@@ -440,8 +440,8 @@ export const userExistsCheckByUIDController = async (ctx: koaCtx, next: koaNext)
 /**
  * 校验用户 token
  * @param ctx context
- * @param next context
- * @return CheckUserTokenResponseDto 通过 cookie 中的 UUID 和 token 校验用户，如果校验成功则 success 和 userTokenOk 的值都为 true，不成功则 success 或 userTokenOk 的值为 false
+ * @param next 后续中间件
+ * @returns CheckUserTokenResponseDto 通过 cookie 中的 UUID 和 token 校验用户，如果校验成功则 success 和 userTokenOk 的值都为 true，不成功则 success 或 userTokenOk 的值为 false
  */
 export const checkUserTokenController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -648,8 +648,8 @@ export const adminGetUserByInvitationCodeController = async (ctx: koaCtx, next: 
 /**
  * 更新用户密码
  * @param ctx context
- * @param next context
- * @return 更新结果，如果更新成功则 success: true，不成功则 success: false
+ * @param next 后续中间件
+ * @returns 更新结果，如果更新成功则 success: true，不成功则 success: false
  */
 export const updateUserPasswordController = async (ctx: koaCtx, next: koaNext) => {
 	const data = ctx.request.body as Partial<UpdateUserPasswordRequestDto>
@@ -669,8 +669,8 @@ export const updateUserPasswordController = async (ctx: koaCtx, next: koaNext) =
 /**
  * 找回密码（更新密码）
  * @param ctx context
- * @param next context
- * @return 更新结果，如果更新成功则 success: true，不成功则 success: false
+ * @param next 后续中间件
+ * @returns 更新结果，如果更新成功则 success: true，不成功则 success: false
  */
 export const forgotPasswordController = async (ctx: koaCtx, next: koaNext) => {
 	const data = ctx.request.body as Partial<ForgotPasswordRequestDto>
@@ -688,8 +688,8 @@ export const forgotPasswordController = async (ctx: koaCtx, next: koaNext) => {
 /**
  * 检查用户名是否可用
  * @param ctx context
- * @param next context
- * @return checkUsernameResponse 检查用户名是否可用的请求响应
+ * @param next 后续中间件
+ * @returns checkUsernameResponse 检查用户名是否可用的请求响应
  */
 export const checkUsernameController = async (ctx: koaCtx, next: koaNext) => {
 	const username = ctx.query.username as string
@@ -705,8 +705,8 @@ export const checkUsernameController = async (ctx: koaCtx, next: koaNext) => {
 /**
  * 获取所有被封禁用户的信息
  * @param ctx context
- * @param next context
- * @return 获取所有被封禁用户的信息的请求响应
+ * @param next 后续中间件
+ * @returns 获取所有被封禁用户的信息的请求响应
  */
 export const getBlockedUserController = async (ctx: koaCtx, next: koaNext) => {
 	const adminUUID = ctx.cookies.get('uuid')
@@ -741,8 +741,8 @@ export const getBlockedUserController = async (ctx: koaCtx, next: koaNext) => {
 /**
  * 管理员获取用户信息
  * @param ctx context
- * @param next context
- * @return 管理员获取用户信息的请求响应
+ * @param next 后续中间件
+ * @returns 管理员获取用户信息的请求响应
  */
 export const adminGetUserInfoController = async (ctx: koaCtx, next: koaNext) => {
 	const adminUUID = ctx.cookies.get('uuid')
@@ -782,8 +782,8 @@ export const adminGetUserInfoController = async (ctx: koaCtx, next: koaNext) => 
 /**
  * 管理员通过用户信息审核
  * @param ctx context
- * @param next context
- * @return 管理员通过用户信息审核的请求响应
+ * @param next 后续中间件
+ * @returns 管理员通过用户信息审核的请求响应
  */
 export const approveUserInfoController = async (ctx: koaCtx, next: koaNext) => {
 	const adminUUID = ctx.cookies.get('uuid')
@@ -809,8 +809,8 @@ export const approveUserInfoController = async (ctx: koaCtx, next: koaNext) => {
 /**
  * 管理员清空某个用户的信息
  * @param ctx context
- * @param next context
- * @return 管理员清空某个用户的信息的请求响应
+ * @param next 后续中间件
+ * @returns 管理员清空某个用户的信息的请求响应
  */
 export const adminClearUserInfoController = async (ctx: koaCtx, next: koaNext) => {
 	const adminUUID = ctx.cookies.get('uuid')
@@ -836,8 +836,8 @@ export const adminClearUserInfoController = async (ctx: koaCtx, next: koaNext) =
 /**
  * 管理员修改用户信息
  * @param ctx context
- * @param next context
- * @return 管理员修改用户信息的请求响应
+ * @param next 后续中间件
+ * @returns 管理员修改用户信息的请求响应
  */
 export const adminEditUserInfoController = async (ctx: koaCtx, next: koaNext) => {
 	const adminUUID = ctx.cookies.get('uuid')
@@ -871,8 +871,8 @@ export const adminEditUserInfoController = async (ctx: koaCtx, next: koaNext) =>
 /**
  * 管理员重置所有用户的 userDataBootstrapHint // DANGER: 请勿调用，除非你知道你自己在做什么！
  * @param ctx context
- * @param next context
- * @return 管理员重置所有用户的 userDataBootstrapHint 的请求响应
+ * @param next 后续中间件
+ * @returns 管理员重置所有用户的 userDataBootstrapHint 的请求响应
  */
 export const adminRotationAllUserDataBootstrapHintController = async (ctx: koaCtx, next: koaNext) => {
 	const adminUUID = ctx.cookies.get('uuid')

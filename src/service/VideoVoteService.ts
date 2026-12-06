@@ -6,6 +6,15 @@ import { checkUserTokenByUuidService } from './UserService.js'
 
 type Direction = 'upvote' | 'downvote'
 
+/**
+ * 按请求设置或取消用户对视频的赞踩，并返回该方向的最新数量。
+ * @param request 包含视频 ID 的赞踩请求
+ * @param uuid 当前用户的 UUID
+ * @param token 登录凭据
+ * @param direction 要操作的方向，upvote 为赞，downvote 为踩
+ * @param active 为 true 时设置该方向，为 false 时取消该方向
+ * @returns 操作结果，读取数量成功时包含对应的赞数或踩数
+ */
 async function setVideoVote(request: VideoVoteRequestDto, uuid: string, token: string, direction: Direction, active: boolean): Promise<VideoUpvoteResponseDto & VideoDownvoteResponseDto> {
 	const label = direction === 'upvote' ? '点赞' : '点踩'
 	const action = active ? label : `取消${label}`

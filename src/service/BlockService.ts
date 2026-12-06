@@ -17,6 +17,7 @@ const MAX_REGEX_LENGTH = 30 // 正则表达式长度限制
  * @param blockUserByUidRequest 屏蔽用户的请求载荷
  * @param uuid 用户 UUID
  * @param token 用户 Token
+ * @returns 屏蔽目标用户的结果
  */
 export const blockUserByUidService = async (blockUserByUidRequest: BlockUserByUidRequestDto, uuid: string, token: string): Promise<BlockUserByUidResponseDto> => {
 	try {
@@ -90,10 +91,10 @@ export const blockUserByUidService = async (blockUserByUidRequest: BlockUserByUi
 
 /**
  * 隐藏用户
- * @param blockTagRequest 屏蔽关键词的请求载荷
+ * @param hideUserByUidRequest 隐藏用户的请求载荷
  * @param uuid 用户 UUID
  * @param token 用户 Token
- * @returns 屏蔽关键词的请求响应
+ * @returns 隐藏目标用户的结果
  */
 export const hideUserByUidService = async (hideUserByUidRequest: HideUserByUidRequestDto, uuid: string, token: string): Promise<HideUserByUidResponseDto> => {
 	try {
@@ -165,7 +166,7 @@ export const hideUserByUidService = async (hideUserByUidRequest: HideUserByUidRe
 
 /**
  * 屏蔽关键词
- * @param blockTagRequest 屏蔽关键词的请求载荷
+ * @param blockKeywordRequest 屏蔽关键词的请求载荷
  * @param uuid 用户 UUID
  * @param token 用户 Token
  * @returns 屏蔽关键词的请求响应
@@ -478,7 +479,7 @@ export const unBlockUserService = async (unblockUserByUidRequest: UnblockUserByU
 
 /**
  * 显示用户
- * @param ShowUserByUidRequestDto 显示用户的请求载荷
+ * @param showUserByUidRequest 显示用户的请求载荷
  * @param uuid 用户 UUID
  * @param token 用户 Token
  * @returns 显示用户的请求响应
@@ -1218,9 +1219,9 @@ export const buildBlockListMongooseFilter = async (attrs: BlockListAttrs, authen
 
 /**
  * 检查用户是否被屏蔽或隐藏
- * @param UUID 用户 uuid
+ * @param checkIsBlockedRequest 包含目标用户 UID 的查询请求
+ * @param uuid 当前用户的 UUID
  * @param token 用户 Token
- * @param targetUid 目标用户 UID
  * @returns 用户是否被屏蔽或隐藏的请求响应
  */
 export const checkBlockUserService = async (checkIsBlockedRequest: CheckUserIsBlockedRequestDto, uuid: string, token: string): Promise<CheckUserIsBlockedResponseDto> => {
@@ -1296,9 +1297,9 @@ export const checkBlockUserService = async (checkIsBlockedRequest: CheckUserIsBl
 
 /**
  * 检测是否被其他用户屏蔽
- * @param UUID 用户 uuid
+ * @param checkIsBlockedByOtherRequest 包含目标用户 UID 的查询请求
+ * @param uuid 当前用户的 UUID
  * @param token 用户 Token
- * @param targetUid 目标用户 UID
  * @returns 是否被其他用户屏蔽的请求响应
  */
 export const checkIsBlockedByOtherUserService = async (checkIsBlockedByOtherRequest: CheckIsBlockedByOtherUserRequestDto, uuid: string, token: string): Promise<CheckIsBlockedByOtherUserResponseDto> => {
@@ -1392,7 +1393,7 @@ const checkBlockUserByUidRequest = (blockUserByUidRequest: BlockUserByUidRequest
 
 /**
  * 检测隐藏用户的请求载荷
- * @param HideUserByUidRequest 隐藏用户的请求载荷
+ * @param hideUserByUidRequest 隐藏用户的请求载荷
  * @returns 合法返回 true, 不合法返回 false
  */
 const checkHideUserByUidRequest = (hideUserByUidRequest: HideUserByUidRequestDto): boolean => {
@@ -1467,7 +1468,7 @@ const checkAddRegexRequest = (addRegexRequest: AddRegexRequestDto): boolean => {
 
 /**
  * 检测获取黑名单的请求载荷
- * @param request 获取黑名单的请求载荷
+ * @param GetBlockListRequest 获取黑名单的请求载荷
  * @returns 合法返回 true, 不合法返回 false
  */
 const checkGetBlockListRequest = (GetBlockListRequest: GetBlockListRequestDto) => {
@@ -1478,7 +1479,7 @@ const checkGetBlockListRequest = (GetBlockListRequest: GetBlockListRequestDto) =
 
 /**
  * 检查用户是否被屏蔽的请求载荷
- * @param CheckIsBlockedRequest 内容是否被屏蔽的请求载荷
+ * @param checkIsBlockedRequest 内容是否被屏蔽的请求载荷
  * @returns 合法返回 true, 不合法返回 false
  */
 const checkCheckUserIsBlockedRequest = (checkIsBlockedRequest: CheckUserIsBlockedRequestDto): boolean => {
@@ -1489,7 +1490,7 @@ const checkCheckUserIsBlockedRequest = (checkIsBlockedRequest: CheckUserIsBlocke
 
 /**
  * 检测是否被其他用户屏蔽的请求载荷
- * @param CheckIsBlockedByOtherUserRequestDto 是否被其他用户屏蔽的请求载荷
+ * @param checkIsBlockedRequest 是否被其他用户屏蔽的请求载荷
  * @returns 合法返回 true, 不合法返回 false
  */
 const checkCheckIsBlockedByOtherUserRequest = (checkIsBlockedRequest: CheckIsBlockedByOtherUserRequestDto): boolean => {

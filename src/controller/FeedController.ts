@@ -7,8 +7,8 @@ import { AddNewUid2FeedGroupRequestDto, AdministratorDeleteFeedGroupRequestDto, 
 /**
  * 用户关注一个创作者
  * @param ctx context
- * @param next context
- * @return 用户关注一个创作者的请求响应
+ * @param next 后续中间件
+ * @returns 用户关注一个创作者的请求响应
  */
 export const followingUploaderController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -32,8 +32,8 @@ export const followingUploaderController = async (ctx: koaCtx, next: koaNext) =>
 /**
  * 用户取消关注一个创作者
  * @param ctx context
- * @param next context
- * @return 用户取消关注一个创作者的请求响应
+ * @param next 后续中间件
+ * @returns 用户取消关注一个创作者的请求响应
  */
 export const unfollowingUploaderController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -52,8 +52,8 @@ export const unfollowingUploaderController = async (ctx: koaCtx, next: koaNext) 
 /**
  * 创建动态分组
  * @param ctx context
- * @param next context
- * @return 创建动态分组的请求响应
+ * @param next 后续中间件
+ * @returns 创建动态分组的请求响应
  */
 export const createFeedGroupController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -78,8 +78,8 @@ export const createFeedGroupController = async (ctx: koaCtx, next: koaNext) => {
 /**
  * 向一个动态分组中添加新的 UID
  * @param ctx context
- * @param next context
- * @return 向一个动态分组中添加新的 UID 的请求响应
+ * @param next 后续中间件
+ * @returns 向一个动态分组中添加新的 UID 的请求响应
  */
 export const addNewUid2FeedGroupController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -104,8 +104,8 @@ export const addNewUid2FeedGroupController = async (ctx: koaCtx, next: koaNext) 
 /**
  * 从一个动态分组中移除 UID
  * @param ctx context
- * @param next context
- * @return 从一个动态分组中移除 UID 的请求响应
+ * @param next 后续中间件
+ * @returns 从一个动态分组中移除 UID 的请求响应
  */
 export const removeUidFromFeedGroupController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -125,8 +125,8 @@ export const removeUidFromFeedGroupController = async (ctx: koaCtx, next: koaNex
 /**
  * 删除动态分组
  * @param ctx context
- * @param next context
- * @return 删除动态分组的请求响应
+ * @param next 后续中间件
+ * @returns 删除动态分组的请求响应
  */
 export const deleteFeedGroupController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -145,8 +145,8 @@ export const deleteFeedGroupController = async (ctx: koaCtx, next: koaNext) => {
 /**
  * 获取用于上传动态分组封面的预签名 URL，上传地址有效期 11 分钟
  * @param ctx context
- * @param next context
- * @return 获取用于上传动态分组封面的预签名 URL 的请求响应
+ * @param next 后续中间件
+ * @returns 获取用于上传动态分组封面的预签名 URL 的请求响应
  */
 export const getFeedGroupCoverUploadSignedUrlController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -176,8 +176,8 @@ export const updateFeedGroupCoverController = async (ctx: koaCtx, next: koaNext)
 /**
  * 更新已有动态分组的名称
  * @param ctx context
- * @param next context
- * @return 更新动态分组信息的请求响应
+ * @param next 后续中间件
+ * @returns 更新动态分组信息的请求响应
  */
 export const createOrEditFeedGroupInfoController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -202,8 +202,8 @@ export const createOrEditFeedGroupInfoController = async (ctx: koaCtx, next: koa
  * // WARN: 仅限管理员
  * 管理员删除动态分组
  * @param ctx context
- * @param next context
- * @return 管理员删除动态分组的请求响应
+ * @param next 后续中间件
+ * @returns 管理员删除动态分组的请求响应
  */
 export const administratorDeleteFeedGroupController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -226,8 +226,8 @@ export const administratorDeleteFeedGroupController = async (ctx: koaCtx, next: 
 /**
  * 获取动态分组
  * @param ctx context
- * @param next context
- * @return 获取动态分组的请求响应
+ * @param next 后续中间件
+ * @returns 获取动态分组的请求响应
  */
 export const getFeedGroupListController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -240,8 +240,8 @@ export const getFeedGroupListController = async (ctx: koaCtx, next: koaNext) => 
 /**
  * 获取动态内容
  * @param ctx context
- * @param next context
- * @return 获取动态内容的请求响应
+ * @param next 后续中间件
+ * @returns 获取动态内容的请求响应
  */
 export const getFeedContentController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -266,8 +266,8 @@ export const getFeedContentController = async (ctx: koaCtx, next: koaNext) => {
 /**
  * 获取用户关注数和粉丝数
  * @param ctx context
- * @param next context
- * @return 获取用户关注数和粉丝数的请求响应
+ * @param next 后续中间件
+ * @returns 获取用户关注数和粉丝数的请求响应
  */
 export const getFollowStatsController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -286,8 +286,8 @@ export const getFollowStatsController = async (ctx: koaCtx, next: koaNext) => {
 /**
  * 获取用户关注列表
  * @param ctx context
- * @param next context
- * @return 获取用户关注列表的请求响应
+ * @param next 后续中间件
+ * @returns 获取用户关注列表的请求响应
  */
 export const getFollowingListController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -313,8 +313,8 @@ export const getFollowingListController = async (ctx: koaCtx, next: koaNext) => 
 /**
  * 获取用户粉丝列表
  * @param ctx context
- * @param next context
- * @return 获取用户粉丝列表的请求响应
+ * @param next 后续中间件
+ * @returns 获取用户粉丝列表的请求响应
  */
 export const getFollowerListController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')

@@ -249,7 +249,12 @@ export const userRegistrationService = async (userRegistrationRequest: UserRegis
 	}
 }
 
-/** 撤销当前账户凭据；过期 token 不能再次撤销已轮换的凭据。 */
+/**
+ * 撤销当前账户凭据；过期 token 不能再次撤销已轮换的凭据。
+ * @param uuid 当前用户的 UUID
+ * @param token 当前用户的登录凭据
+ * @returns 登出结果，凭据缺失或已失效时也视为登出成功
+ */
 export const userLogoutService = async (uuid: string, token: string): Promise<{ success: boolean, message: string }> => {
 	if (!checkLoginCredentialsFormat(uuid, token)) {
 		return { success: true, message: '登出成功' }
@@ -271,8 +276,8 @@ export const userLogoutService = async (uuid: string, token: string): Promise<{ 
 
 /**
  * 用户登录
- * @param userLoginRequest 用户登录时需要传入的信息（用户名，密码）
- * @return UserLoginResponseDto 用户登录结果，如果登录成功会包含 token
+ * @param userLoginRequest 用户登录时需要传入的信息（邮箱、密码哈希等）
+ * @returns UserLoginResponseDto 用户登录结果，如果登录成功会包含 token
  */
 export const userLoginService = async (userLoginRequest: UserLoginRequestDto): Promise<UserLoginResponseDto> => {
 	try {
@@ -378,8 +383,8 @@ export const userLoginService = async (userLoginRequest: UserLoginRequestDto): P
 
 /**
  * 检查一个用户邮箱是否存在（检查一个邮箱是否已经注册）
- * @param checkUserExistsCheckRequest 检查用户是否存在需要的信息（用户邮箱）
- * @return UserExistsCheckResponseDto 检查结果，如果存在或查询失败则 exists: true
+ * @param userEmailExistsCheckRequest 检查用户是否存在需要的信息（用户邮箱）
+ * @returns UserEmailExistsCheckResponseDto 邮箱查询结果，查询成功时通过 exists 判断邮箱是否已注册
  */
 export const userEmailExistsCheckService = async (userEmailExistsCheckRequest: UserEmailExistsCheckRequestDto): Promise<UserEmailExistsCheckResponseDto> => {
 	try {
@@ -532,7 +537,7 @@ export const updateUserEmailService = async (updateUserEmailRequest: UpdateUserE
 
 /**
  * 根据 UUID 更新或创建用户信息
- * @param updateUserInfoRequest 更新或创建用户信息时的请求参数
+ * @param updateOrCreateUserInfoRequest 更新或创建用户信息时的请求参数
  * @param uuid 用户 UUID
  * @param token 用户 token
  * @returns 更新或创建用户信息的请求结果
@@ -604,7 +609,7 @@ export const updateOrCreateUserInfoService = async (updateOrCreateUserInfoReques
 
 /**
  * 根据 UID 获取用户是否存在
- * @param UserExistsCheckByUIDRequestDto 获取用户是否存在的请求参数
+ * @param userExistsCheckByUIDRequest 获取用户是否存在的请求参数
  * @returns 获取用户是否存在的请求结果
  */
 export const checkUserExistsByUIDService = async (userExistsCheckByUIDRequest: UserExistsCheckByUIDRequestDto): Promise<UserExistsCheckByUIDResponseDto> => {
@@ -638,7 +643,7 @@ export const checkUserExistsByUIDService = async (userExistsCheckByUIDRequest: U
 
 /**
  * 通过 UUID 获取当前登录的用户信息
- * @param getSelfUserInfoRequest 通过 UUID 获取当前登录的用户信息的请求参数
+ * @param getSelfUserInfoByUuidRequest 通过 UUID 获取当前登录的用户信息的请求参数
  * @returns 通过 UUID 获取当前登录的用户信息的请求响应
  */
 export const getSelfUserInfoByUuidService = async (getSelfUserInfoByUuidRequest: GetSelfUserInfoByUuidRequestDto): Promise<GetSelfUserInfoByUuidResponseDto> => {
@@ -1210,8 +1215,8 @@ export const checkUserTokenByUuidService = async (UUID: string, token: string): 
  * 发送通用 2FA 邮箱验证码
  * 有别于函数 sendGeneralEmailVerificationCodeService，本函数专门用于 2FA 邮箱验证码发送
  * @param sendGeneral2FAEmailVerificationCodeRequest 发送通用 2FA 邮箱验证码的请求载荷
- * @param uuid
- * @param token
+ * @param uuid 当前用户的 UUID
+ * @param token 当前用户的登录凭据
  * @returns 发送通用 2FA 邮箱验证码的请求响应
  */
 export const sendGeneral2FAEmailVerificationCodeService = async (sendGeneral2FAEmailVerificationCodeRequest: SendGeneral2FAEmailVerificationCodeRequestDto = { clientLanguage: 'zh-Hans-CN', mailTemplate: 'SendGeneral2FAEmailVerificationCode', exclusiveBusinessName: 'unknown' }, uuid: string, token: string): Promise<SendGeneral2FAEmailVerificationCodeResponseDto> => {
@@ -1610,8 +1615,8 @@ export class General2FAEmailVerifier {
  * 发送通用邮箱验证码
  * 有别于函数 sendGeneral2FAEmailVerificationCodeService，本函数用于发送非 2FA 场景下的通用邮箱验证码
  * @param sendGeneralEmailVerificationCodeRequest 发送通用邮箱验证码的请求载荷
- * @param uuid
- * @param token
+ * @param uuid 已登录用户的 UUID
+ * @param token 已登录用户的登录凭据
  * @returns 发送通用邮箱验证码的请求响应
  */
 export const sendGeneralEmailVerificationCodeService = async (sendGeneralEmailVerificationCodeRequest: SendGeneralEmailVerificationCodeRequestDto = { email: '', clientLanguage: 'zh-Hans-CN', mailTemplate: 'SendGeneralEmailVerificationCode', exclusiveBusinessName: 'unknown' }, uuid?: string, token?: string): Promise<SendGeneralEmailVerificationCodeResponseDto> => {
@@ -2048,8 +2053,8 @@ export class General2FATotpVerifier {
 
 	/**
 	 * 验证用户的 TOTP 2FA 验证码
-	 * @param options
-	 * @returns
+	 * @param options 设备启用状态、备份码和恢复码的使用限制及尝试次数重置设置
+	 * @returns 验证结果，包含是否达到尝试上限或使用了受限的验证码
 	 */
 	async verify(options: General2FATotpVerifier.VerifyOptions): Promise<General2FATotpVerifier.VerifyResult> {
 		try {
@@ -2326,8 +2331,8 @@ export class General2FAVerifier {
 
 	/**
 	 * 验证用户的 2FA 验证码
-	 * @param options
-	 * @returns
+	 * @param options 业务名称、严格模式及尝试次数重置设置
+	 * @returns 验证结果、所用验证方式和是否达到尝试上限
 	 */
 	async verify(options: General2FAVerifier.VerifyOptions): Promise<General2FAVerifier.VerifyResult> {
 		try {
@@ -2593,7 +2598,7 @@ export const getMyInvitationCodeService = async (uuid: string, token: string): P
 
 /**
  * 使用邀请码注册
- * @param userInvitationCodeDto 使用邀请码注册的参数
+ * @param useInvitationCodeDto 使用邀请码注册的参数
  * @returns 使用邀请码注册的结果
  */
 const useInvitationCode = async (useInvitationCodeDto: UseInvitationCodeDto): Promise<UseInvitationCodeResultDto> => {
@@ -2688,6 +2693,7 @@ export const checkInvitationCodeService = async (checkInvitationCodeRequestDto: 
  * @param invitationCode 邀请码
  * @param AdminUUID 管理员 UUID
  * @param AdminToken 管理员 token
+ * @returns 邀请码关联的用户信息及查询结果
  */
 export const adminGetUserByInvitationCodeService = async (invitationCode: string, AdminUUID: string, AdminToken: string): Promise<AdminGetUserByInvitationCodeResponseDto> => {
 	try {
@@ -2918,6 +2924,7 @@ export const forgotPasswordService = async (forgotPasswordRequest: ForgotPasswor
 /**
  * 检查用户名是否可用
  * @param checkUsernameRequest 检查用户名是否可用的请求载荷
+ * @param excluedUuid 要从重名检查中排除的用户 UUID 列表，默认检查所有用户
  * @returns 检查用户名是否可用的请求响应，可用返回 true，否则返回 false
  */
 export const checkUsernameService = async (checkUsernameRequest: CheckUsernameRequestDto, excluedUuid: 'none' | string[] = 'none'): Promise<CheckUsernameResponseDto> => {
@@ -3424,7 +3431,7 @@ export const adminEditUserInfoService = async (adminEditUserInfoRequest: AdminEd
 /**
  * 根据 UID 获取 UUID
  * @param uid 用户 UID
- * @returns UUID
+ * @returns 用户的 UUID，查询失败时返回 undefined
  */
 export const getUserUuid = async (uid: number): Promise<string | void> => {
 	try {
@@ -3458,7 +3465,7 @@ export const getUserUuid = async (uid: number): Promise<string | void> => {
 /**
  * 根据 UUID 获取 UID
  * @param uuid 用户 UUID
- * @returns UID
+ * @returns 用户的 UID，查询失败时返回 undefined
  */
 export const getUserUid = async (uuid: string): Promise<number | undefined> => {
 	try {
@@ -3701,7 +3708,7 @@ export const deleteTotpAuthenticatorByTotpVerificationCodeService = async (delet
 /**
  * 根据 UUID 重置 user-auth 表中用户的 authenticatorType 字段为 none，在 deleteTotpAuthenticatorByRecoveryCode, deleteTotpAuthenticatorByTotpVerificationCodeService 和 deleteUserEmailAuthenticatorService 中用到
  * @param uuid 用户的 UUID
- * @param session Mongoose Session
+ * @param session 当前操作使用的 Mongoose 会话
  * @returns boolean 执行是否成功
  */
 const resetUser2FATypeByUUID = async (uuid: string, session: ClientSession): Promise<boolean> => {
@@ -4018,9 +4025,10 @@ export const createUserEmailAuthenticatorService = async (uuid: string, token: s
 
 /**
  * 用户删除 Email 2FA
- * @param deleteUserEmailAuthenticatorRequest
+ * @param deleteUserEmailAuthenticatorRequest 删除邮箱 2FA 的请求参数
  * @param uuid 用户的 UUID
  * @param token 用户的 token
+ * @returns 删除邮箱 2FA 的结果
  */
 export const deleteUserEmailAuthenticatorService = async (deleteUserEmailAuthenticatorRequest: DeleteUserEmailAuthenticatorRequestDto, uuid: string, token: string): Promise<DeleteUserEmailAuthenticatorResponseDto> => {
 	try {
@@ -4205,8 +4213,8 @@ export const checkUserHave2FAByUUIDService = async (uuid: string, token: string)
 
 /**
  * 管理员重置所有用户的 token // DANGER: 请勿调用，除非你知道你自己在做什么！所有用户将会被强制登出！
- * @param adminUUID
- * @param adminToken
+ * @param adminUUID 管理员的 UUID
+ * @param adminToken 管理员的登录凭据
  * @returns 管理员重置所有用户的 token 的请求响应
  */
 export const adminRotationAllUserTokenService = async (adminUUID: string, adminToken: string): Promise<AdminRotationAllUserTokenResponseDto> => {
@@ -4245,9 +4253,9 @@ export const adminRotationAllUserTokenService = async (adminUUID: string, adminT
 
 /**
  * 管理员重置所有用户的 userDataBootstrapHint // DANGER: 请勿调用，除非你知道你自己在做什么！
- * @param adminUUID
- * @param adminToken
- * @returns 管理员重置所有用户的 token 的请求响应
+ * @param adminUUID 管理员的 UUID
+ * @param adminToken 管理员的登录凭据
+ * @returns 管理员重置所有用户的页面初始化标识的结果
  */
 export const adminRotationAllUserDataBootstrapHintService = async (adminUUID: string, adminToken: string): Promise<AdminRotationAllUserDataBootstrapHintResponseDto> => {
 	try {
@@ -4286,7 +4294,7 @@ export const adminRotationAllUserDataBootstrapHintService = async (adminUUID: st
 
 /**
  * 校验用户注册信息
- * @param userRegistrationRequest
+ * @param userRegistrationRequest 用户注册时提交的请求参数
  * @returns boolean 如果合法则返回 true
  */
 const checkUserRegistrationData = (userRegistrationRequest: UserRegistrationRequestDto): boolean => {
@@ -4301,7 +4309,7 @@ const checkUserRegistrationData = (userRegistrationRequest: UserRegistrationRequ
 
 /**
  * 用户邮箱是否存在验证的请求参数的非空验证
- * @param userEmailExistsCheckRequest
+ * @param userEmailExistsCheckRequest 包含待查询邮箱的请求参数
  * @returns boolean 合法则返回 true
  */
 const checkUserEmailExistsCheckRequest = (userEmailExistsCheckRequest: UserEmailExistsCheckRequestDto): boolean => {
@@ -4311,7 +4319,7 @@ const checkUserEmailExistsCheckRequest = (userEmailExistsCheckRequest: UserEmail
 
 /**
  * 用户登录的请求参数的校验
- * @param userExistsCheckRequest
+ * @param userLoginRequest 包含邮箱和密码哈希的登录请求
  * @returns boolean 合法则返回 true
  */
 const checkUserLoginRequest = (userLoginRequest: UserLoginRequestDto): boolean => {
@@ -4321,7 +4329,7 @@ const checkUserLoginRequest = (userLoginRequest: UserLoginRequestDto): boolean =
 
 /**
  * 用户修改邮箱的请求参数的非空验证
- * @param updateUserEmailRequest
+ * @param updateUserEmailRequest 用户修改邮箱时提交的请求参数
  * @returns boolean 合法则返回 true
  */
 const checkUpdateUserEmailRequest = (updateUserEmailRequest: UpdateUserEmailRequestDto): boolean => {
@@ -4493,7 +4501,7 @@ const checkAdminUserInfoTargetIds = (uid: number, uuid: string): boolean => {
 
 /**
  * 检查通过恢复码删除用户 2FA 的参数
- * @param deleteAuthenticatorByRecoveryCodeData 通过恢复码删除用户 2FA 的参数
+ * @param deleteTotpAuthenticatorByRecoveryCodeData 通过恢复码删除用户 2FA 的参数
  * @returns 检查结果，合法返回 true，不合法返回 false
  */
 const checkDeleteTotpAuthenticatorByRecoveryCodeData = (deleteTotpAuthenticatorByRecoveryCodeData: DeleteTotpAuthenticatorByRecoveryCodeParametersDto): boolean => {
@@ -4502,7 +4510,7 @@ const checkDeleteTotpAuthenticatorByRecoveryCodeData = (deleteTotpAuthenticatorB
 
 /**
  * 检查已登录用户通过密码和 TOTP 验证码删除身份验证器的请求载荷
- * @param deleteAuthenticatorByTotpVerificationCodeRequest 已登录用户通过密码和 TOTP 验证码删除身份验证器的请求载荷
+ * @param deleteTotpAuthenticatorByTotpVerificationCodeRequest 已登录用户通过密码和 TOTP 验证码删除身份验证器的请求载荷
  * @returns 检查结果，合法返回 true，不合法返回 false
  */
 const checkDeleteTotpAuthenticatorByTotpVerificationCodeRequest = (deleteTotpAuthenticatorByTotpVerificationCodeRequest: DeleteTotpAuthenticatorByTotpVerificationCodeRequestDto): boolean => {

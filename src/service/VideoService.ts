@@ -224,7 +224,7 @@ export const getThumbVideoService = async (uuid?: string, token?: string, userDa
 
 /**
  * 根据视频 ID (KVID) 检查视频是否存在
- * @param getVideoByKvidRequest 根据视频 ID (KVID) 检查视频是否存在的请求载荷
+ * @param checkVideoExistRequestDto 根据视频 ID (KVID) 检查视频是否存在的请求载荷
  * @returns 视频是否存在
  */
 export const checkVideoExistByKvidService = async (checkVideoExistRequestDto: CheckVideoExistRequestDto): Promise<CheckVideoExistResponseDto> => {
@@ -273,6 +273,7 @@ export const checkVideoExistByKvidService = async (checkVideoExistRequestDto: Ch
  * @param videoId 视频的 KVID
  * @param selectorUuid 用户的 UUID
  * @param selectorToken 用户的 Token
+ * @returns 查询结果及双方的屏蔽、隐藏状态
  */
 export const checkVideoBlockedByKvidService = async (videoId: number, selectorUuid: string, selectorToken: string): Promise<CheckVideoBlockedByKvidResponseDto> => {
 	try {
@@ -536,6 +537,8 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 /**
  * 根据 UID 获取该用户上传的视频
  * @param getVideoByUidRequest 根据 UID 获取该用户上传的视频的请求 UID
+ * @param selectorUuid 当前查看者的 UUID，游客可省略
+ * @param selectorToken 当前查看者的登录凭据，游客可省略
  * @returns 请求到的视频信息
  */
 export const getVideoByUidRequestService = async (getVideoByUidRequest: GetVideoByUidRequestDto, selectorUuid?: string, selectorToken?: string): Promise<GetVideoByUidResponseDto> => {

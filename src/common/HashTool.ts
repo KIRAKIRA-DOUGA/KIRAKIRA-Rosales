@@ -3,7 +3,7 @@ import bcrypt from 'bcrypt'
 const HASH_ROUND = 8 // Bcrypt Hash 轮次，数值越大越慢，越安全。 // WARN 千万不要改！否则所有用户都无法登录
 /**
  * 使用 Bcrypt Hash 一个字符串
- * @param password 原密码
+ * @param originString 待计算哈希值的原字符串
  * @returns 被 Hash 的字符串
  */
 export function hashStringSync(originString: string): string {

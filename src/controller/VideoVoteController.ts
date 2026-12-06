@@ -7,8 +7,8 @@ import { parseInteger } from '../common/ValidTool.js'
 /**
  * 用户给视频点赞
  * @param ctx context
- * @param next context
- * @return 用户给视频点赞的请求响应
+ * @param next 后续中间件
+ * @returns 用户给视频点赞的请求响应
  */
 export const emitVideoUpvoteController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -31,8 +31,8 @@ export const emitVideoUpvoteController = async (ctx: koaCtx, next: koaNext) => {
 /**
  * 用户给视频点踩
  * @param ctx context
- * @param next context
- * @return 用户给视频点踩的请求响应
+ * @param next 后续中间件
+ * @returns 用户给视频点踩的请求响应
  */
 export const emitVideoDownvoteController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -55,8 +55,8 @@ export const emitVideoDownvoteController = async (ctx: koaCtx, next: koaNext) =>
 /**
  * 用户取消给视频点赞
  * @param ctx context
- * @param next context
- * @return 用户取消给视频点赞的请求响应
+ * @param next 后续中间件
+ * @returns 用户取消给视频点赞的请求响应
  */
 export const cancelVideoUpvoteController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
@@ -79,8 +79,8 @@ export const cancelVideoUpvoteController = async (ctx: koaCtx, next: koaNext) =>
 /**
  * 用户取消给视频点踩
  * @param ctx context
- * @param next context
- * @return 用户取消给视频点踩的请求响应
+ * @param next 后续中间件
+ * @returns 用户取消给视频点踩的请求响应
  */
 export const cancelVideoDownvoteController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')

@@ -20,7 +20,8 @@ export const validateNameField = fieldValue => {
 
 /**
  * 限制数量最大大小
- * @param size 数量大小
+ * @param field 待转换的数量字符串
+ * @param max 允许的最大数量
  * @returns 限制后的数量大小
  */
 export const limitSize = (field: string, max: number): number => {
@@ -70,6 +71,7 @@ export const limitPageSize = (pageSize: string): number => {
  *
  * @param raw 任意输入
  * @param fallback 可选回退值
+ * @returns 解析得到的整数，解析失败时返回 fallback 或 NaN
  */
 export const parseInteger = (raw: unknown, fallback?: number): number => {
 	if (raw === null || raw === undefined) {

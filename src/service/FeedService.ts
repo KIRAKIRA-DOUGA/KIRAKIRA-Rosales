@@ -122,7 +122,7 @@ export const followingUploaderService = async (followingUploaderRequest: Followi
 
 /**
  * 用户取消关注一个创作者
- * @param followingUploaderRequest 用户取消关注一个创作者的请求载荷
+ * @param unfollowingUploaderRequest 用户取消关注一个创作者的请求载荷
  * @param uuid 用户的 UUID
  * @param token 用户的 token
  * @returns 用户取消关注一个创作者的请求响应
@@ -548,8 +548,17 @@ export const getFeedGroupCoverUploadSignedUrlService = async (uuid: string, toke
 }
 
 const feedGroupCoverStrategies = {
+	/**
+	 * 允许使用动态分组的默认封面
+	 * @returns 默认封面校验成功
+	 */
 	defaultCover: (): UpdateFeedGroupCoverResponseDto => ({ success: true }),
 
+	/**
+	 * 验证本站签发的分组封面图片已上传且可公开访问
+	 * @param coverImageId 官方上传接口返回的分组封面图片 ID
+	 * @returns 图片能否用作封面及校验失败的原因
+	 */
 	async uploadedCover(coverImageId: string): Promise<UpdateFeedGroupCoverResponseDto> {
 		if (!/^feed-group-cover-[A-Za-z0-9]{32}-\d+$/.test(coverImageId)) {
 			return { success: false, message: '请使用本站分组封面上传接口返回的图片 ID' }
@@ -889,8 +898,8 @@ export const getFeedContentService = async (getFeedContentRequest: GetFeedConten
 /**
  * 获取用户关注数和粉丝数
  * @param getFollowStatsRequest 获取用户关注数和粉丝数的请求载荷
- * @param uuid 查看者的 UUID（可选）
- * @param token 查看者的 token（可选）
+ * @param _uuid 查看者的 UUID（可选）
+ * @param _token 查看者的 token（可选）
  * @returns 获取用户关注数和粉丝数的请求响应
  */
 export const getFollowStatsService = async (getFollowStatsRequest: GetFollowStatsRequestDto, _uuid: string | undefined, _token: string | undefined): Promise<GetFollowStatsResponseDto> => {
@@ -1169,7 +1178,7 @@ const checkFollowingUploaderRequest = (followingUploaderRequest: FollowingUpload
 
 /**
  * 校验用户取消关注一个创作者的请求载荷
- * @param followingUploaderRequest 用户取消关注一个创作者的请求载荷
+ * @param unfollowingUploaderRequest 用户取消关注一个创作者的请求载荷
  * @returns 合法返回 true, 不合法返回 false
  */
 const checkUnfollowingUploaderRequest = (unfollowingUploaderRequest: UnfollowingUploaderRequestDto): boolean => {

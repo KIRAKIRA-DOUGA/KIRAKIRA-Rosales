@@ -208,15 +208,6 @@ export const deleteOneDataFromMongoDB = async <T, TSchema extends Schema = Schem
 	}
 }
 
-/**
- * 在 MongoDB 数据库中查找数据
- * @param where 查询条件
- * @param select 投影（可以理解为 SQL 的 SELECT 子句）
- * @param schema MongoDB Schema 对象
- * @param collectionName 查询数据时使用的 MongoDB 集合的名字（输入单数名词会自动创建该名词的复数形式的集合名）
- * @param options 设置项
- * @returns 查询状态和结果
- */
 /** 分页查询 */
 type Pagination = {
 	/** 当前在第几页 */
@@ -224,6 +215,17 @@ type Pagination = {
 	/** 一页显示多少条 */
 	pageSize: number;
 }
+/**
+ * 在 MongoDB 数据库中查找数据
+ * @param where 查询条件
+ * @param select 投影（可以理解为 SQL 的 SELECT 子句）
+ * @param schema MongoDB Schema 对象
+ * @param collectionName 查询数据时使用的 MongoDB 集合的名字（输入单数名词会自动创建该名词的复数形式的集合名）
+ * @param options 设置项
+ * @param sort 查询结果的排序字段和方向
+ * @param pagination 分页时使用的页码和每页条数
+ * @returns 查询状态和结果
+ */
 export const selectDataFromMongoDB = async <T, TSchema extends Schema = Schema<T>>(
 	where: QueryType<InferSchemaType<TSchema>>,
 	select: SelectType<T>,
@@ -430,7 +432,7 @@ export const countDataFromMongoDB = async <T, TSchema extends Schema = Schema<T>
  * // WARN 请调用 SequenceValueService 的 getNextSequenceValueEjectService 方法或 getNextSequenceValueService 方法来获取自增值，而不是直接调用 Pool 层
  * @param sequenceId 自增序列的 key
  * @param sequenceDefaultNumber 序列的初始值，默认：0，如果序列已创建，则无效，该值可以为负数
- * @parma sequenceStep 序列的步长，默认：1，每次调用该方法时可以指定不同的步长，该值可以为负数
+ * @param sequenceStep 序列的步长，默认：1，每次调用该方法时可以指定不同的步长，该值可以为负数
  * @param options 设置项
  * @returns 查询状态和结果，应为自增序列的下一个值
  */
@@ -478,10 +480,9 @@ export const getNextSequenceValuePool = async (sequenceId: string, sequenceDefau
 }
 
 /**
- * 对查询结果进行基本判断，如果查询成功且结果为非空数组，则返回 false，否则返回 true
+ * 检查多条记录的查询是否成功并包含结果数组
  * @param result 被测试的查询结果
- * @param schema 查询时使用的 MongoDB Schema 对象
- * @returns
+ * @returns 查询失败或结果不是数组时返回 true，查询成功且结果为数组（包括空数组）时返回 false
  */
 export const isQueryResultsEmpty = (result: DbPoolResultsType<unknown>): boolean => {
 	try {
@@ -493,10 +494,9 @@ export const isQueryResultsEmpty = (result: DbPoolResultsType<unknown>): boolean
 }
 
 /**
- * 对查询结果进行基本判断，如果查询成功且结果为非空数组，则返回 false，否则返回 true
+ * 检查单条记录的查询是否取得含有字段的对象
  * @param result 被测试的查询结果
- * @param schema 查询时使用的 MongoDB Schema 对象
- * @returns
+ * @returns 查询失败、结果不是对象或没有可枚举的自有字符串属性时返回 true
  */
 export const isQueryResultEmpty = (result: DbPoolResultType<unknown>): boolean => {
 	try {

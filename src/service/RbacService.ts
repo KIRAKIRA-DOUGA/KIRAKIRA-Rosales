@@ -824,7 +824,7 @@ const checkDeleteRbacApiPathRequest = (deleteRbacApiPathRequest: DeleteRbacApiPa
 
 /**
  * 校验获取 RBAC API 路径的请求载荷
- * @param getRbacApiPathRequest 获取 RBAC API 路径的请求载荷
+ * @param _getRbacApiPathRequest 获取 RBAC API 路径的请求载荷
  * @returns 合法返回 true, 不合法返回 false
  */
 const checkGetRbacApiPathRequest = (_getRbacApiPathRequest: GetRbacApiPathRequestDto): boolean => {
@@ -833,7 +833,7 @@ const checkGetRbacApiPathRequest = (_getRbacApiPathRequest: GetRbacApiPathReques
 
 /**
  * 校验创建 RBAC 角色的请求载荷
- * @param createRbacApiPathRequest 创建 RBAC 角色的请求载荷
+ * @param createRbacRoleRequest 创建 RBAC 角色的请求载荷
  * @returns 合法返回 true, 不合法返回 false
  */
 const checkCreateRbacRoleRequest = (createRbacRoleRequest: CreateRbacRoleRequestDto): boolean => {
@@ -845,7 +845,7 @@ const checkCreateRbacRoleRequest = (createRbacRoleRequest: CreateRbacRoleRequest
 
 /**
  * 校验删除 RBAC 角色的请求载荷
- * @param createRbacApiPathRequest 删除 RBAC 角色的请求载荷
+ * @param deleteRbacRoleRequest 删除 RBAC 角色的请求载荷
  * @returns 合法返回 true, 不合法返回 false
  */
 const checkDeleteRbacRoleRequest = (deleteRbacRoleRequest: DeleteRbacRoleRequestDto): boolean => {
@@ -854,7 +854,7 @@ const checkDeleteRbacRoleRequest = (deleteRbacRoleRequest: DeleteRbacRoleRequest
 
 /**
  * 检查获取 RBAC 角色的请求载荷
- * @param getRbacRoleRequest 获取 RBAC 角色的请求载荷
+ * @param _getRbacRoleRequest 获取 RBAC 角色的请求载荷
  * @returns 合法返回 true, 不合法返回 false
  */
 const checkGetRbacRoleRequest = (_getRbacRoleRequest: GetRbacRoleRequestDto): boolean => {

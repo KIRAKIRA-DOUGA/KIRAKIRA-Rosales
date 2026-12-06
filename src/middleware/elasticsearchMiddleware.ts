@@ -11,6 +11,11 @@ try {
 	process.exit()
 }
 
+/**
+ * 将 Elasticsearch 客户端挂到当前请求上下文
+ * @param ctx 供后续处理函数读取客户端的 Koa 上下文
+ * @param next 后续中间件
+ */
 export default async function elasticsearchMiddleware(ctx: koaCtx, next: koaNext) {
 	if (client) {
 		ctx.elasticsearchClient = client
