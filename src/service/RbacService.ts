@@ -545,88 +545,92 @@ export const getRbacRoleService = async (getRbacRoleRequest: GetRbacRoleRequestD
  * @returns 为角色更新 API 路径权限的请求响应
  */
 export const updateApiPathPermissionsForRoleService = async (updateApiPathPermissionsForRoleRequest: UpdateApiPathPermissionsForRoleRequestDto, uuid: string, token: string): Promise<UpdateApiPathPermissionsForRoleResponseDto> => {
-	if (!checkUpdateApiPathPermissionsForRoleRequest(updateApiPathPermissionsForRoleRequest)) {
-		logging('ERROR', '为角色更新 API 路径权限失败，参数不合法')
-		return { success: false, message: '为角色更新 API 路径权限失败，参数不合法' }
-	}
-
-	if (!(await checkUserTokenByUuidService(uuid, token)).success) {
-		logging('ERROR', '为角色更新 API 路径权限失败，用户 Token 校验未通过')
-		return { success: false, message: '为角色更新 API 路径权限失败，用户 Token 校验未通过' }
-	}
-
-	const session = await createAndStartSession()
-	if (!session) {
-		return { success: false, message: '更新角色权限失败，请稍后再试' }
-	}
-
 	try {
-		const { roleName, apiPathPermissions } = updateApiPathPermissionsForRoleRequest
-		const uniqueApiPathPermissions = [...new Set(apiPathPermissions)]
-
-		const { collectionName: rbacApiCollectionName, schemaInstance: rbacApiSchemaInstance } = RbacApiSchema
-		type RbacApiList = InferSchemaType<typeof rbacApiSchemaInstance>
-
-		const checkApiPathPermissionsCountWhere: QueryType<RbacApiList> = {
-			apiPath: { $in: uniqueApiPathPermissions },
+		if (!checkUpdateApiPathPermissionsForRoleRequest(updateApiPathPermissionsForRoleRequest)) {
+			logging('ERROR', '为角色更新 API 路径权限失败，参数不合法')
+			return { success: false, message: '为角色更新 API 路径权限失败，参数不合法' }
 		}
 
-		const checkApiPathPermissionsCountSelect: SelectType<RbacApiList> = {
-			apiPath: 1,
+		if (!(await checkUserTokenByUuidService(uuid, token)).success) {
+			logging('ERROR', '为角色更新 API 路径权限失败，用户 Token 校验未通过')
+			return { success: false, message: '为角色更新 API 路径权限失败，用户 Token 校验未通过' }
 		}
 
-		const checkApiPathPermissionsCountResult = await selectDataFromMongoDB<RbacApiList>(checkApiPathPermissionsCountWhere, checkApiPathPermissionsCountSelect, rbacApiSchemaInstance, rbacApiCollectionName, { session })
-
-		if (!checkApiPathPermissionsCountResult.success) {
-			await abortAndEndSession(session)
-			logging('ERROR', '为角色更新 API 路径权限失败，检查 API 路径失败')
-			return { success: false, message: '为角色更新 API 路径权限失败，检查 API 路径失败' }
+		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, message: '更新角色权限失败，请稍后再试' }
 		}
 
-		if (checkApiPathPermissionsCountResult.result.length !== uniqueApiPathPermissions.length) {
-			await abortAndEndSession(session)
-			logging('ERROR', '为角色更新 API 路径权限失败，检查 API 路径未通过，可能是因为将一个不存在的路径添加到角色中')
-			return { success: false, message: '为角色更新 API 路径权限失败，检查 API 路径未通过，可能是因为将一个不存在的路径添加到角色中' }
+		try {
+			const { roleName, apiPathPermissions } = updateApiPathPermissionsForRoleRequest
+			const uniqueApiPathPermissions = [...new Set(apiPathPermissions)]
+
+			const { collectionName: rbacApiCollectionName, schemaInstance: rbacApiSchemaInstance } = RbacApiSchema
+			type RbacApiList = InferSchemaType<typeof rbacApiSchemaInstance>
+
+			const checkApiPathPermissionsCountWhere: QueryType<RbacApiList> = {
+				apiPath: { $in: uniqueApiPathPermissions },
+			}
+
+			const checkApiPathPermissionsCountSelect: SelectType<RbacApiList> = {
+				apiPath: 1,
+			}
+
+			const checkApiPathPermissionsCountResult = await selectDataFromMongoDB<RbacApiList>(checkApiPathPermissionsCountWhere, checkApiPathPermissionsCountSelect, rbacApiSchemaInstance, rbacApiCollectionName, { session })
+
+			if (!checkApiPathPermissionsCountResult.success) {
+				await abortAndEndSession(session)
+				logging('ERROR', '为角色更新 API 路径权限失败，检查 API 路径失败')
+				return { success: false, message: '为角色更新 API 路径权限失败，检查 API 路径失败' }
+			}
+
+			if (checkApiPathPermissionsCountResult.result.length !== uniqueApiPathPermissions.length) {
+				await abortAndEndSession(session)
+				logging('ERROR', '为角色更新 API 路径权限失败，检查 API 路径未通过，可能是因为将一个不存在的路径添加到角色中')
+				return { success: false, message: '为角色更新 API 路径权限失败，检查 API 路径未通过，可能是因为将一个不存在的路径添加到角色中' }
+			}
+
+			const { collectionName: rbacRoleCollectionName, schemaInstance: _rbacRoleSchemaInstance } = RbacRoleSchema
+			type RbacRole = InferSchemaType<typeof _rbacRoleSchemaInstance>
+
+			const updateApiPathPermissions4RoleWhere: QueryType<RbacRole> = {
+				roleName,
+			}
+
+			const now = new Date().getTime()
+			const updateApiPathPermissions4RoleData: UpdateType<RbacRole> = {
+				lastEditorUuid: uuid,
+				apiPathPermissions: uniqueApiPathPermissions as RbacRole['apiPathPermissions'], // TODO: Mongoose issue: #12420
+				editDateTime: now,
+			}
+
+			const roleFields: SelectType<UpdateApiPathPermissionsForRoleResponseDto['result']> = {
+				_id: 0,
+				roleUuid: 1,
+				roleName: 1,
+				roleType: 1,
+				roleColor: 1,
+				roleDescription: 1,
+				apiPathPermissions: 1,
+				createDateTime: 1,
+				editDateTime: 1,
+			}
+			const updateApiPathPermissions4Role = await findOneAndUpdateData4MongoDB<RbacRole>(updateApiPathPermissions4RoleWhere, updateApiPathPermissions4RoleData, _rbacRoleSchemaInstance, rbacRoleCollectionName, { session, projection: roleFields }, false)
+
+			if (!updateApiPathPermissions4Role.success || !updateApiPathPermissions4Role.result) {
+				await abortAndEndSession(session)
+				logging('ERROR', '为角色更新 API 路径权限失败，更新失败')
+				return { success: false, message: '为角色更新 API 路径权限失败，更新失败' }
+			}
+
+			await commitAndEndSession(session)
+			return { success: true, message: '为角色更新 API 路径权限成功', result: updateApiPathPermissions4Role.result }
+		} catch (error) {
+			await abortAndEndSession(session).catch(abortError => logging('ERROR', '为角色更新 API 路径权限失败后回滚事务出错', abortError))
+			throw error
 		}
-
-		const { collectionName: rbacRoleCollectionName, schemaInstance: _rbacRoleSchemaInstance } = RbacRoleSchema
-		type RbacRole = InferSchemaType<typeof _rbacRoleSchemaInstance>
-
-		const updateApiPathPermissions4RoleWhere: QueryType<RbacRole> = {
-			roleName,
-		}
-
-		const now = new Date().getTime()
-		const updateApiPathPermissions4RoleData: UpdateType<RbacRole> = {
-			lastEditorUuid: uuid,
-			apiPathPermissions: uniqueApiPathPermissions as RbacRole['apiPathPermissions'], // TODO: Mongoose issue: #12420
-			editDateTime: now,
-		}
-
-		const roleFields: SelectType<UpdateApiPathPermissionsForRoleResponseDto['result']> = {
-			_id: 0,
-			roleUuid: 1,
-			roleName: 1,
-			roleType: 1,
-			roleColor: 1,
-			roleDescription: 1,
-			apiPathPermissions: 1,
-			createDateTime: 1,
-			editDateTime: 1,
-		}
-		const updateApiPathPermissions4Role = await findOneAndUpdateData4MongoDB<RbacRole>(updateApiPathPermissions4RoleWhere, updateApiPathPermissions4RoleData, _rbacRoleSchemaInstance, rbacRoleCollectionName, { session, projection: roleFields }, false)
-
-		if (!updateApiPathPermissions4Role.success || !updateApiPathPermissions4Role.result) {
-			await abortAndEndSession(session)
-			logging('ERROR', '为角色更新 API 路径权限失败，更新失败')
-			return { success: false, message: '为角色更新 API 路径权限失败，更新失败' }
-		}
-
-		await commitAndEndSession(session)
-		return { success: true, message: '为角色更新 API 路径权限成功', result: updateApiPathPermissions4Role.result }
 	} catch (error) {
 		logging('ERROR', '为角色更新 API 路径权限时出错，未知错误：', error)
-		await abortAndEndSession(session).catch(abortError => logging('ERROR', '为角色更新 API 路径权限失败后回滚事务出错', abortError))
 		return { success: false, message: '为角色更新 API 路径权限时出错，未知错误' }
 	}
 }
@@ -639,77 +643,81 @@ export const updateApiPathPermissionsForRoleService = async (updateApiPathPermis
  * @returns 管理员更新用户角色的请求响应
  */
 export const adminUpdateUserRoleService = async (adminUpdateUserRoleRequest: AdminUpdateUserRoleRequestDto, adminUuid: string, adminToken: string): Promise<AdminUpdateUserRoleResponseDto> => {
-	if (!checkAdminUpdateUserRoleRequest(adminUpdateUserRoleRequest)) {
-		logging('ERROR', '管理员更新用户角色失败，参数不合法')
-		return { success: false, message: '管理员更新用户角色失败，参数不合法' }
-	}
-
-	if (!(await checkUserTokenByUuidService(adminUuid, adminToken)).success) {
-		logging('ERROR', '管理员更新用户角色失败，用户 Token 校验未通过')
-		return { success: false, message: '管理员更新用户角色失败，用户 Token 校验未通过' }
-	}
-
-	const session = await createAndStartSession()
-	if (!session) {
-		return { success: false, message: '更新用户角色失败，请稍后再试' }
-	}
-
 	try {
-		const { uid, uuid, newRoles } = adminUpdateUserRoleRequest
-		const uniqueNewRoels = [...new Set(newRoles)]
-
-		const { collectionName: rbacRoleCollectionName, schemaInstance: _rbacRoleSchemaInstance } = RbacRoleSchema
-		type RbacRole = InferSchemaType<typeof _rbacRoleSchemaInstance>
-
-		const checkNewRoelsCountWhere: QueryType<RbacRole> = {
-			roleName: { $in: uniqueNewRoels },
+		if (!checkAdminUpdateUserRoleRequest(adminUpdateUserRoleRequest)) {
+			logging('ERROR', '管理员更新用户角色失败，参数不合法')
+			return { success: false, message: '管理员更新用户角色失败，参数不合法' }
 		}
 
-		const checkNewRoelsCountSelect: SelectType<RbacRole> = {
-			roleName: 1,
+		if (!(await checkUserTokenByUuidService(adminUuid, adminToken)).success) {
+			logging('ERROR', '管理员更新用户角色失败，用户 Token 校验未通过')
+			return { success: false, message: '管理员更新用户角色失败，用户 Token 校验未通过' }
 		}
 
-		const checkNewRoelsCountResult = await selectDataFromMongoDB<RbacRole>(checkNewRoelsCountWhere, checkNewRoelsCountSelect, _rbacRoleSchemaInstance, rbacRoleCollectionName, { session })
-
-		if (!checkNewRoelsCountResult.success) {
-			await abortAndEndSession(session)
-			logging('ERROR', '管理员更新用户角色失败，检查 API 路径失败')
-			return { success: false, message: '管理员更新用户角色失败，检查 API 路径失败' }
+		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, message: '更新用户角色失败，请稍后再试' }
 		}
 
-		if (checkNewRoelsCountResult.result.length !== uniqueNewRoels.length) {
-			await abortAndEndSession(session)
-			logging('ERROR', '管理员更新用户角色失败，检查角色未通过，可能是因为将一个不存在的角色绑定给用户')
-			return { success: false, message: '管理员更新用户角色失败，检查角色未通过，可能是因为将一个不存在的角色绑定给用户' }
+		try {
+			const { uid, uuid, newRoles } = adminUpdateUserRoleRequest
+			const uniqueNewRoels = [...new Set(newRoles)]
+
+			const { collectionName: rbacRoleCollectionName, schemaInstance: _rbacRoleSchemaInstance } = RbacRoleSchema
+			type RbacRole = InferSchemaType<typeof _rbacRoleSchemaInstance>
+
+			const checkNewRoelsCountWhere: QueryType<RbacRole> = {
+				roleName: { $in: uniqueNewRoels },
+			}
+
+			const checkNewRoelsCountSelect: SelectType<RbacRole> = {
+				roleName: 1,
+			}
+
+			const checkNewRoelsCountResult = await selectDataFromMongoDB<RbacRole>(checkNewRoelsCountWhere, checkNewRoelsCountSelect, _rbacRoleSchemaInstance, rbacRoleCollectionName, { session })
+
+			if (!checkNewRoelsCountResult.success) {
+				await abortAndEndSession(session)
+				logging('ERROR', '管理员更新用户角色失败，检查 API 路径失败')
+				return { success: false, message: '管理员更新用户角色失败，检查 API 路径失败' }
+			}
+
+			if (checkNewRoelsCountResult.result.length !== uniqueNewRoels.length) {
+				await abortAndEndSession(session)
+				logging('ERROR', '管理员更新用户角色失败，检查角色未通过，可能是因为将一个不存在的角色绑定给用户')
+				return { success: false, message: '管理员更新用户角色失败，检查角色未通过，可能是因为将一个不存在的角色绑定给用户' }
+			}
+
+			const { collectionName: userAuthCollectionName, schemaInstance: userAuthSchemaInstance } = UserAuthSchema
+			type UserAuth = InferSchemaType<typeof userAuthSchemaInstance>
+
+			const targetUser: QueryType<UserAuth> = {
+				uid,
+				UUID: uuid,
+			}
+
+			const now = new Date().getTime()
+			const updateApiPathPermissions4RoleData: UpdateType<UserAuth> = {
+				roles: uniqueNewRoels as UserAuth['roles'], // TODO: Mongoose issue: #12420
+				editDateTime: now,
+			}
+
+			const updateRoles4UserResult = await findOneAndUpdateData4MongoDB<UserAuth>(targetUser, updateApiPathPermissions4RoleData, userAuthSchemaInstance, userAuthCollectionName, { session }, false)
+
+			if (!updateRoles4UserResult.success) {
+				await abortAndEndSession(session)
+				logging('ERROR', '管理员更新用户角色失败，更新失败')
+				return { success: false, message: '管理员更新用户角色失败，更新失败' }
+			}
+
+			await commitAndEndSession(session)
+			return { success: true, message: '管理员更新用户角色成功' }
+		} catch (error) {
+			await abortAndEndSession(session).catch(abortError => logging('ERROR', '管理员更新用户角色失败后回滚事务出错', abortError))
+			throw error
 		}
-
-		const { collectionName: userAuthCollectionName, schemaInstance: userAuthSchemaInstance } = UserAuthSchema
-		type UserAuth = InferSchemaType<typeof userAuthSchemaInstance>
-
-		const targetUser: QueryType<UserAuth> = {
-			uid,
-			UUID: uuid,
-		}
-
-		const now = new Date().getTime()
-		const updateApiPathPermissions4RoleData: UpdateType<UserAuth> = {
-			roles: uniqueNewRoels as UserAuth['roles'], // TODO: Mongoose issue: #12420
-			editDateTime: now,
-		}
-
-		const updateRoles4UserResult = await findOneAndUpdateData4MongoDB<UserAuth>(targetUser, updateApiPathPermissions4RoleData, userAuthSchemaInstance, userAuthCollectionName, { session }, false)
-
-		if (!updateRoles4UserResult.success) {
-			await abortAndEndSession(session)
-			logging('ERROR', '管理员更新用户角色失败，更新失败')
-			return { success: false, message: '管理员更新用户角色失败，更新失败' }
-		}
-
-		await commitAndEndSession(session)
-		return { success: true, message: '管理员更新用户角色成功' }
 	} catch (error) {
 		logging('ERROR', '管理员更新用户角色时出错，未知错误：', error)
-		await abortAndEndSession(session).catch(abortError => logging('ERROR', '管理员更新用户角色失败后回滚事务出错', abortError))
 		return { success: false, message: '管理员更新用户角色时出错，未知错误' }
 	}
 }

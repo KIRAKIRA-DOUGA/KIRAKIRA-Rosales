@@ -44,78 +44,82 @@ const videoTagLookupStages: PipelineStage[] = [
  * @returns 上传视频的结果
  */
 export const updateVideoService = async (uploadVideoRequest: UploadVideoRequestDto, uuid: string, token: string): Promise<UploadVideoResponseDto> => {
-	if (!checkUploadVideoRequest(uploadVideoRequest)) {
-		return { success: false, message: '上传视频失败，请求参数不正确' }
-	}
-	if (!(await checkUserTokenByUuidService(uuid, token)).success) {
-		return { success: false, message: '上传视频失败，用户校验未通过' }
-	}
-	const uploaderId = await getUserUid(uuid)
-	if (!uploaderId) {
-		return { success: false, message: '上传视频失败，找不到上传者账号' }
-	}
-
-	const session = await createAndStartSession()
-	if (!session) {
-		return { success: false, message: '上传视频失败，无法启动事务' }
-	}
-
 	try {
-		const videoTagIds = uploadVideoRequest.videoTagList.map(tag => tag.tagId)
-		if (videoTagIds.length) {
-			const tags = await countDataFromMongoDB({ tagId: { $in: videoTagIds } }, VideoTagSchema.schemaInstance, VideoTagSchema.collectionName, { session })
-			if (!tags.success || tags.result !== new Set(videoTagIds).size) {
-				await abortAndEndSession(session)
-				return { success: false, message: '上传视频失败，所选标签不存在' }
+		if (!checkUploadVideoRequest(uploadVideoRequest)) {
+			return { success: false, message: '上传视频失败，请求参数不正确' }
+		}
+		if (!(await checkUserTokenByUuidService(uuid, token)).success) {
+			return { success: false, message: '上传视频失败，用户校验未通过' }
+		}
+		const uploaderId = await getUserUid(uuid)
+		if (!uploaderId) {
+			return { success: false, message: '上传视频失败，找不到上传者账号' }
+		}
+
+		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, message: '上传视频失败，无法启动事务' }
+		}
+
+		try {
+			const videoTagIds = uploadVideoRequest.videoTagList.map(tag => tag.tagId)
+			if (videoTagIds.length) {
+				const tags = await countDataFromMongoDB({ tagId: { $in: videoTagIds } }, VideoTagSchema.schemaInstance, VideoTagSchema.collectionName, { session })
+				if (!tags.success || tags.result !== new Set(videoTagIds).size) {
+					await abortAndEndSession(session)
+					return { success: false, message: '上传视频失败，所选标签不存在' }
+				}
 			}
-		}
 
-		const __VIDEO_SEQUENCE_EJECT__ = [9, 42, 233, 404, 2233, 10388, 10492, 114514] // 生成 KVID 时要跳过的数字
-		const sequence = await getNextSequenceValueEjectService('video', __VIDEO_SEQUENCE_EJECT__, 1, 1, session)
-		const videoId = sequence.sequenceValue
-		if (!sequence.success || videoId === null || videoId === undefined) {
-			await abortAndEndSession(session)
-			return { success: false, message: '上传视频失败，获取视频 ID 失败' }
-		}
+			const __VIDEO_SEQUENCE_EJECT__ = [9, 42, 233, 404, 2233, 10388, 10492, 114514] // 生成 KVID 时要跳过的数字
+			const sequence = await getNextSequenceValueEjectService('video', __VIDEO_SEQUENCE_EJECT__, 1, 1, session)
+			const videoId = sequence.sequenceValue
+			if (!sequence.success || videoId === null || videoId === undefined) {
+				await abortAndEndSession(session)
+				return { success: false, message: '上传视频失败，获取视频 ID 失败' }
+			}
 
-		// 准备上传到 MongoDB 的数据
-		const nowDate = Date.now()
-		const { collectionName, schemaInstance } = VideoSchema
-		type Video = InferSchemaType<typeof schemaInstance>
-		const videoPart = uploadVideoRequest.videoPart.map(part => ({ ...part, editDateTime: nowDate }))
-		const video: Video = {
-			videoId,
-			videoPart: videoPart as Video['videoPart'], // TODO: Mongoose issue: #12420
-			title: uploadVideoRequest.title,
-			image: uploadVideoRequest.image,
-			uploadDate: nowDate,
-			watchedCount: 0,
-			uploaderUUID: uuid,
-			uploaderId,
-			duration: uploadVideoRequest.duration,
-			description: uploadVideoRequest.description,
-			videoCategory: uploadVideoRequest.videoCategory,
-			copyright: uploadVideoRequest.copyright,
-			originalAuthor: uploadVideoRequest.originalAuthor,
-			originalLink: uploadVideoRequest.originalLink,
-			pushToFeed: uploadVideoRequest.pushToFeed,
-			ensureOriginal: uploadVideoRequest.ensureOriginal,
-			videoTagIds,
-			pendingReview: true,
-			editDateTime: nowDate,
-		}
+			// 准备上传到 MongoDB 的数据
+			const nowDate = Date.now()
+			const { collectionName, schemaInstance } = VideoSchema
+			type Video = InferSchemaType<typeof schemaInstance>
+			const videoPart = uploadVideoRequest.videoPart.map(part => ({ ...part, editDateTime: nowDate }))
+			const video: Video = {
+				videoId,
+				videoPart: videoPart as Video['videoPart'], // TODO: Mongoose issue: #12420
+				title: uploadVideoRequest.title,
+				image: uploadVideoRequest.image,
+				uploadDate: nowDate,
+				watchedCount: 0,
+				uploaderUUID: uuid,
+				uploaderId,
+				duration: uploadVideoRequest.duration,
+				description: uploadVideoRequest.description,
+				videoCategory: uploadVideoRequest.videoCategory,
+				copyright: uploadVideoRequest.copyright,
+				originalAuthor: uploadVideoRequest.originalAuthor,
+				originalLink: uploadVideoRequest.originalLink,
+				pushToFeed: uploadVideoRequest.pushToFeed,
+				ensureOriginal: uploadVideoRequest.ensureOriginal,
+				videoTagIds,
+				pendingReview: true,
+				editDateTime: nowDate,
+			}
 
-		// 待审核视频只保存到数据库，审核通过后才写入搜索索引。
-		const inserted = await insertData2MongoDB(video, schemaInstance, collectionName, { session })
-		if (!inserted.success) {
-			await abortAndEndSession(session)
-			return { success: false, message: '上传视频失败，无法保存视频信息' }
+			// 待审核视频只保存到数据库，审核通过后才写入搜索索引。
+			const inserted = await insertData2MongoDB(video, schemaInstance, collectionName, { session })
+			if (!inserted.success) {
+				await abortAndEndSession(session)
+				return { success: false, message: '上传视频失败，无法保存视频信息' }
+			}
+			await commitAndEndSession(session)
+			return { success: true, videoId, message: '视频上传成功' }
+		} catch (error) {
+			await abortAndEndSession(session).catch(abortError => logging('ERROR', '上传视频后回滚事务失败', abortError))
+			throw error
 		}
-		await commitAndEndSession(session)
-		return { success: true, videoId, message: '视频上传成功' }
 	} catch (error) {
 		logging('ERROR', '上传视频失败', error)
-		await abortAndEndSession(session).catch(abortError => logging('ERROR', '上传视频后回滚事务失败', abortError))
 		return { success: false, message: '视频上传失败' }
 	}
 }
@@ -810,56 +814,60 @@ export const searchVideoByVideoTagIdService = async (searchVideoByVideoTagIdRequ
  * @returns 删除一个视频的请求响应
  */
 export const deleteVideoByKvidService = async (deleteVideoRequest: DeleteVideoRequestDto, adminUuid: string, adminToken: string, esClient: Client): Promise<DeleteVideoResponseDto> => {
-	if (!checkDeleteVideoRequest(deleteVideoRequest) || !esClient || isEmptyObject(esClient)) {
-		return { success: false, message: '删除视频失败，参数不合法' }
-	}
-	if (!(await checkUserTokenByUuidService(adminUuid, adminToken)).success) {
-		return { success: false, message: '删除视频失败，用户校验未通过' }
-	}
-	const adminUid = await getUserUid(adminUuid)
-	if (!adminUid) {
-		return { success: false, message: '删除视频失败，未找到管理员 UID' }
-	}
-
-	const session = await createAndStartSession()
-	if (!session) {
-		return { success: false, message: '删除视频失败，无法启动事务' }
-	}
-
 	try {
-		const videoId = deleteVideoRequest.videoId
-		const where = { videoId, pendingReview: false }
-		const options = { session }
-		type Video = InferSchemaType<typeof VideoSchema.schemaInstance>
-		const archiveVideoSelect: SelectType<Video> = { _id: 0 }
-		const selected = await selectDataFromMongoDB<Video>(where, archiveVideoSelect, VideoSchema.schemaInstance, VideoSchema.collectionName, options)
-		const original = selected.result?.[0]
-		if (!selected.success || !original) {
-			await abortAndEndSession(session)
-			return { success: false, message: '删除视频失败，未找到视频' }
+		if (!checkDeleteVideoRequest(deleteVideoRequest) || !esClient || isEmptyObject(esClient)) {
+			return { success: false, message: '删除视频失败，参数不合法' }
 		}
-		// 归档读取原始记录，保留详情接口未返回的字段及分 P 数据。
-		const archive = { ...original, _operatorUUID_: adminUuid, _operatorUid_: adminUid, editDateTime: Date.now() }
-		const saved = await insertData2MongoDB(archive, RemovedVideoSchema.schemaInstance, RemovedVideoSchema.collectionName, options)
-		if (!saved.success) {
-			await abortAndEndSession(session)
-			return { success: false, message: '删除视频失败，保存副本失败' }
+		if (!(await checkUserTokenByUuidService(adminUuid, adminToken)).success) {
+			return { success: false, message: '删除视频失败，用户校验未通过' }
 		}
-		const deleted = await deleteOneDataFromMongoDB(where, VideoSchema.schemaInstance, VideoSchema.collectionName, options)
-		if (!deleted.success || deleted.result?.deletedCount !== 1) {
-			await abortAndEndSession(session)
-			return { success: false, message: '删除视频失败' }
+		const adminUid = await getUserUid(adminUuid)
+		if (!adminUid) {
+			return { success: false, message: '删除视频失败，未找到管理员 UID' }
 		}
-		const removedFromIndex = await deleteDataFromElasticsearchCluster(esClient, VideoDocument.indexName, { kvid: videoId })
-		if (!removedFromIndex) {
-			await abortAndEndSession(session)
-			return { success: false, message: '删除视频搜索索引失败' }
+
+		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, message: '删除视频失败，无法启动事务' }
 		}
-		await commitAndEndSession(session)
-		return { success: true, message: '删除视频成功' }
+
+		try {
+			const videoId = deleteVideoRequest.videoId
+			const where = { videoId, pendingReview: false }
+			const options = { session }
+			type Video = InferSchemaType<typeof VideoSchema.schemaInstance>
+			const archiveVideoSelect: SelectType<Video> = { _id: 0 }
+			const selected = await selectDataFromMongoDB<Video>(where, archiveVideoSelect, VideoSchema.schemaInstance, VideoSchema.collectionName, options)
+			const original = selected.result?.[0]
+			if (!selected.success || !original) {
+				await abortAndEndSession(session)
+				return { success: false, message: '删除视频失败，未找到视频' }
+			}
+			// 归档读取原始记录，保留详情接口未返回的字段及分 P 数据。
+			const archive = { ...original, _operatorUUID_: adminUuid, _operatorUid_: adminUid, editDateTime: Date.now() }
+			const saved = await insertData2MongoDB(archive, RemovedVideoSchema.schemaInstance, RemovedVideoSchema.collectionName, options)
+			if (!saved.success) {
+				await abortAndEndSession(session)
+				return { success: false, message: '删除视频失败，保存副本失败' }
+			}
+			const deleted = await deleteOneDataFromMongoDB(where, VideoSchema.schemaInstance, VideoSchema.collectionName, options)
+			if (!deleted.success || deleted.result?.deletedCount !== 1) {
+				await abortAndEndSession(session)
+				return { success: false, message: '删除视频失败' }
+			}
+			const removedFromIndex = await deleteDataFromElasticsearchCluster(esClient, VideoDocument.indexName, { kvid: videoId })
+			if (!removedFromIndex) {
+				await abortAndEndSession(session)
+				return { success: false, message: '删除视频搜索索引失败' }
+			}
+			await commitAndEndSession(session)
+			return { success: true, message: '删除视频成功' }
+		} catch (error) {
+			await abortAndEndSession(session).catch(abortError => logging('ERROR', '删除视频后回滚事务失败', abortError))
+			throw error
+		}
 	} catch (error) {
 		logging('ERROR', '删除视频失败', error)
-		await abortAndEndSession(session).catch(abortError => logging('ERROR', '删除视频后回滚事务失败', abortError))
 		return { success: false, message: '删除视频失败' }
 	}
 }

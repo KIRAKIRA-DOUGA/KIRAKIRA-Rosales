@@ -307,7 +307,6 @@ export const createFeedGroupService = async (createFeedGroupRequest: CreateFeedG
  * @returns 更新后的分组资料，包含创建者和成员的公开 UID。
  */
 export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: AddNewUid2FeedGroupRequestDto, uuid: string, token: string): Promise<AddNewUid2FeedGroupResponseDto> => {
-	const members = new Map<number, string>()
 	try {
 		if (!checkAddNewUser2FeedGroupRequest(addNewUser2FeedGroupRequest)) {
 			logging('ERROR', '向一个动态分组中添加新的 UID 失败，参数不合法。')
@@ -319,7 +318,7 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
 			return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，非法用户' }
 		}
 
-		const { uidList } = addNewUser2FeedGroupRequest
+		const { feedGroupUuid, uidList } = addNewUser2FeedGroupRequest
 
 		if (uidList.length > 50) {
 			logging('ERROR', '向一个动态分组中添加新的 UID 失败，一次性添加的 UID 太多了')
@@ -336,6 +335,7 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
 			accounts = memberAccountResult.result ?? []
 		}
 		const uuidByUid = new Map(accounts.map(account => [account.uid, account.UUID]))
+		const members = new Map<number, string>()
 		for (const uid of requestedUids) {
 			const memberUuid = uuidByUid.get(uid)
 			if (!memberUuid) {
@@ -344,17 +344,7 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
 			}
 			members.set(uid, memberUuid)
 		}
-	} catch (error) {
-		logging('ERROR', '向一个动态分组中添加新的 UID 时出错：未知原因。', error)
-		return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 时出错：未知原因。' }
-	}
 
-	const session = await createAndStartSession()
-	if (!session) {
-		return { success: false, message: '添加动态分组成员失败，请稍后再试', tooManyUidInOnce: false, isOverload: false }
-	}
-
-	try {
 		const { collectionName: feedGroupCollectionName, schemaInstance: feedGroupSchemaInstance } = FeedGroupSchema
 		type FeedGroup = InferSchemaType<typeof feedGroupSchemaInstance>
 
@@ -364,52 +354,61 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
 			uuidList: 1,
 		}
 		const feedGroupWhere: QueryType<FeedGroup> = {
-			feedGroupUuid: addNewUser2FeedGroupRequest.feedGroupUuid,
+			feedGroupUuid,
 			feedGroupCreatorUuid: uuid, // 确保修改的是自己创建的动态分组
 		}
 
-		const getFeedGroupDataResult = await selectDataFromMongoDB<FeedGroup>(feedGroupWhere, getFeedGroupSelect, feedGroupSchemaInstance, feedGroupCollectionName, { session })
-		const getFeedGroupData = getFeedGroupDataResult.result?.[0]
-
-		if (!getFeedGroupDataResult.success || !getFeedGroupData?.feedGroupUuid) {
-			await abortAndEndSession(session)
-			logging('ERROR', '向一个动态分组中添加新的 UID 失败，更新的动态列表不存在或者不是由当前用户创建')
-			return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，更新的动态列表不存在或者不是由当前用户创建' }
+		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, message: '添加动态分组成员失败，请稍后再试', tooManyUidInOnce: false, isOverload: false }
 		}
 
-		// 本次请求的成员排在前面，其余成员保留原顺序。
-		for (const [index, uid] of getFeedGroupData.uidList.entries()) {
-			if (!members.has(uid)) {
-				members.set(uid, getFeedGroupData.uuidList[index])
+		try {
+			const getFeedGroupDataResult = await selectDataFromMongoDB<FeedGroup>(feedGroupWhere, getFeedGroupSelect, feedGroupSchemaInstance, feedGroupCollectionName, { session })
+			const getFeedGroupData = getFeedGroupDataResult.result?.[0]
+
+			if (!getFeedGroupDataResult.success || !getFeedGroupData?.feedGroupUuid) {
+				await abortAndEndSession(session)
+				logging('ERROR', '向一个动态分组中添加新的 UID 失败，更新的动态列表不存在或者不是由当前用户创建')
+				return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，更新的动态列表不存在或者不是由当前用户创建' }
 			}
-		}
-		if (members.size > 10000) {
-			await abortAndEndSession(session)
-			logging('ERROR', '向一个动态分组中添加新的 UID 失败，动态分组中用户太多了')
-			return { success: false, tooManyUidInOnce: false, isOverload: true, message: '向一个动态分组中添加新的 UID 失败，动态分组中用户太多了' }
-		}
 
-		const now = new Date().getTime()
-		const updateFeedGroupData: UpdateType<FeedGroup> = {
-			uidList: [...members.keys()],
-			uuidList: [...members.values()],
-			editDateTime: now,
+			// 本次请求的成员排在前面，其余成员保留原顺序。
+			for (const [index, uid] of getFeedGroupData.uidList.entries()) {
+				if (!members.has(uid)) {
+					members.set(uid, getFeedGroupData.uuidList[index])
+				}
+			}
+			if (members.size > 10000) {
+				await abortAndEndSession(session)
+				logging('ERROR', '向一个动态分组中添加新的 UID 失败，动态分组中用户太多了')
+				return { success: false, tooManyUidInOnce: false, isOverload: true, message: '向一个动态分组中添加新的 UID 失败，动态分组中用户太多了' }
+			}
+
+			const now = new Date().getTime()
+			const updateFeedGroupData: UpdateType<FeedGroup> = {
+				uidList: [...members.keys()],
+				uuidList: [...members.values()],
+				editDateTime: now,
+			}
+
+			const findOneAndUpdateFeedGroupDataResult = await findOneAndUpdateData4MongoDB<FeedGroup>(feedGroupWhere, updateFeedGroupData, feedGroupSchemaInstance, feedGroupCollectionName, { session, projection: publicFeedGroupFields }, false)
+			const feedGroupResult = findOneAndUpdateFeedGroupDataResult.result
+
+			if (!findOneAndUpdateFeedGroupDataResult.success || !feedGroupResult) {
+				await abortAndEndSession(session)
+				logging('ERROR', '向一个动态分组中添加新的 UID 失败，更新失败')
+				return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，更新失败' }
+			}
+
+			await commitAndEndSession(session)
+			return { success: true, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 成功', feedGroupResult }
+		} catch (error) {
+			await abortAndEndSession(session).catch(abortError => logging('ERROR', '添加动态分组成员后回滚事务失败', abortError))
+			throw error
 		}
-
-		const findOneAndUpdateFeedGroupDataResult = await findOneAndUpdateData4MongoDB<FeedGroup>(feedGroupWhere, updateFeedGroupData, feedGroupSchemaInstance, feedGroupCollectionName, { session, projection: publicFeedGroupFields }, false)
-		const feedGroupResult = findOneAndUpdateFeedGroupDataResult.result
-
-		if (!findOneAndUpdateFeedGroupDataResult.success || !feedGroupResult) {
-			await abortAndEndSession(session)
-			logging('ERROR', '向一个动态分组中添加新的 UID 失败，更新失败')
-			return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 失败，更新失败' }
-		}
-
-		await commitAndEndSession(session)
-		return { success: true, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 成功', feedGroupResult }
 	} catch (error) {
 		logging('ERROR', '向一个动态分组中添加新的 UID 时出错：未知原因。', error)
-		await abortAndEndSession(session).catch(abortError => logging('ERROR', '添加动态分组成员后回滚事务失败', abortError))
 		return { success: false, tooManyUidInOnce: false, isOverload: false, message: '向一个动态分组中添加新的 UID 时出错：未知原因。' }
 	}
 }
