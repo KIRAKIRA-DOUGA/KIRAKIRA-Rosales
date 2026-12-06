@@ -14,20 +14,14 @@ export const followingUploaderController = async (ctx: koaCtx, next: koaNext) =>
 	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
 	const data = ctx.request.body as Partial<FollowingUploaderRequestDto>
-	const followingUid = data?.followingUid
 
 	// RBAC 权限验证
 	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path }, ctx)) {
 		return
 	}
 
-	// RBAC 权限验证，对于关注目标用户
-	if (!await isPassRbacCheck({ uid: followingUid, apiPath: ctx.path }, ctx)) {
-		return
-	}
-
 	const feedingUploaderRequest: FollowingUploaderRequestDto = {
-		followingUid,
+		followingUid: data?.followingUid,
 	}
 
 	const feedingUploaderResult = await followingUploaderService(feedingUploaderRequest, uuid, token)

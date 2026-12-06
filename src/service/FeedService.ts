@@ -26,7 +26,7 @@ const publicFeedGroupFields: SelectType<PublicFeedGroup> = {
 }
 
 /**
- * 用户关注一个创作者
+ * 为登录用户添加关注关系，被关注的账号必须存在且未被封禁。
  * @param followingUploaderRequest 用户关注一个创作者的请求载荷
  * @param uuid 用户的 UUID
  * @param token 用户的 token
@@ -43,22 +43,30 @@ export const followingUploaderService = async (followingUploaderRequest: Followi
 		const followerUuid = uuid
 		const { followingUid } = followingUploaderRequest
 
-		const followingUuid = await getUserUuid(followingUid) as string
-
-		if (followerUuid === followingUuid) {
-			logging('ERROR', '关注用户失败，不能自己关注自己。')
-			return { success: false, message: '关注用户失败：不能自己关注自己。' }
-		}
-
 		if (!(await checkUserTokenByUuidService(followerUuid, token)).success) {
 			logging('ERROR', '关注用户失败，非法用户。')
 			return { success: false, message: '关注用户失败，非法用户' }
 		}
 
-		const checkFollowingUuidResult = await checkUserExistsByUuidService({ uuid: followingUuid })
-		if (!checkFollowingUuidResult.success || (checkFollowingUuidResult.success && !checkFollowingUuidResult.exists)) {
+		type UserAuth = InferSchemaType<typeof UserAuthSchema.schemaInstance>
+		const followedAccountWhere: QueryType<UserAuth> = { uid: followingUid }
+		const followedAccountFields: SelectType<UserAuth> = { _id: 0, UUID: 1, roles: 1 }
+		const followedAccountResult = await selectDataFromMongoDB<UserAuth>(
+			followedAccountWhere, followedAccountFields,
+			UserAuthSchema.schemaInstance, UserAuthSchema.collectionName, { readPreference: 'primary' },
+		)
+		const followedAccount = followedAccountResult.result[0]
+		if (!followedAccount) {
 			logging('ERROR', '关注用户失败，被关注用户不存在。')
 			return { success: false, message: '关注用户失败，被关注用户不存在。' }
+		}
+		const followingUuid = followedAccount.UUID
+		if (followerUuid === followingUuid) {
+			logging('ERROR', '关注用户失败，不能自己关注自己。')
+			return { success: false, message: '关注用户失败：不能自己关注自己。' }
+		}
+		if (followedAccount.roles.includes('blocked')) {
+			return { success: false, message: '关注用户失败，被关注用户已封禁。' }
 		}
 
 		const { collectionName: followingCollectionName, schemaInstance: followingSchemaInstance } = FollowingSchema
@@ -1151,7 +1159,7 @@ export const getFollowerListService = async (getFollowerListRequest: GetFollowLi
  * @returns 合法返回 true, 不合法返回 false
  */
 const checkFollowingUploaderRequest = (followingUploaderRequest: FollowingUploaderRequestDto): boolean => {
-	return (followingUploaderRequest.followingUid !== undefined && followingUploaderRequest.followingUid !== null && followingUploaderRequest.followingUid > 0)
+	return Number.isSafeInteger(followingUploaderRequest.followingUid) && followingUploaderRequest.followingUid > 0
 }
 
 /**
