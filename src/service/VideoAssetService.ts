@@ -102,9 +102,15 @@ const mergeDashManifests = (tierManifests: Partial<Record<VideoTierName, string>
 	})
 }
 
+/**
+ * 将分档清单中的相对媒体路径改写为相对主 MPD 的路径。
+ * 兼容两种 Carbon 产物：旧版 SegmentTemplate（`initialization` / `media` 指向 `.m4s` 分片），
+ * 以及新版单文件 DASH（`BaseURL` 指向 `.mp4`，SegmentList 仅含字节范围，范围值原样保留）。
+ */
 const prefixTierManifest = (xml: string, prefix: string): string => xml
 	.replace(/(initialization=")(?!https?:\/\/)([^"?]+)(")/g, (_full, before: string, value: string, after: string) => before + prefix + value + after)
 	.replace(/(media=")(?!https?:\/\/)([^"?]+)(")/g, (_full, before: string, value: string, after: string) => before + prefix + value + after)
+	.replace(/(<BaseURL>\s*)(?!https?:\/\/)([^<?\s]+)(\s*<\/BaseURL>)/g, (_full, before: string, value: string, after: string) => before + prefix + value + after)
 
 const enqueueVideoJobs = async (asset: Asset, uploadId: string, sourceKey: string, sourceSize: number, sourceEtag: string, session?: ClientSession): Promise<void> => {
 	const now = Date.now()

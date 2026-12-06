@@ -186,7 +186,8 @@ export const reportCarbonJobService = async (body: unknown): Promise<{ status: n
 	if (status === 'ready') {
 		if (typeof value.durationMs !== 'number' || !Number.isSafeInteger(value.durationMs) || value.durationMs <= 0
 			|| !validKey(value.manifestKey, job.outputPrefix || '') || !Array.isArray(value.objectKeys)
-			|| value.objectKeys.length < 3 || value.objectKeys.some(key => !validKey(key, job.outputPrefix || ''))) {
+			// 单文件 DASH 的无声档位只有 1 个媒体文件 + 分档 MPD；旧版分片产物至少 3 个对象。
+			|| value.objectKeys.length < 2 || value.objectKeys[value.objectKeys.length - 1] !== value.manifestKey || value.objectKeys.some(key => !validKey(key, job.outputPrefix || ''))) {
 			return { status: 400 }
 		}
 		update.durationMs = value.durationMs

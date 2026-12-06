@@ -93,7 +93,10 @@ const expand = (pattern: string, id: string, number: number, time: number, bandw
 	.replace(/\$Number(?:%0(\d{1,2})d)?\$/g, (_match, width: string | undefined) => String(number).padStart(Number(width || 0), '0'))
 
 /**
- * 将 DASH SegmentTemplate 展开为带腾讯云 CDN Type D 签名的 SegmentList。
+ * 为主 MPD 中的媒体地址生成带腾讯云 CDN Type D 签名的播放清单。
+ * - 旧版 SegmentTemplate（`.m4s` 分片）：展开为逐分片签名的 SegmentList。
+ * - 新版单文件 DASH（`BaseURL` + 字节范围 SegmentList）：只签名 `BaseURL`，
+ *   `Initialization@range` / `SegmentURL@mediaRange` 原样保留，由播放器发起 HTTP Range 请求。
  * @param manifest R2 中的分档或主 MPD
  * @param issuedAt 签发时间戳（Unix 秒）
  * @param basePath 主 MPD 所在的 CDN 路径前缀
@@ -106,7 +109,11 @@ export const renderSignedManifest = (manifest: string, issuedAt: number, basePat
 	return manifest.replace(/<Representation\b([^>]*)>([\s\S]*?)<\/Representation>/g, (_full, attrs: string, content: string) => {
 		const id = attrs.match(/\bid="([^"]+)"/)?.[1] || ''
 		const bandwidth = attrs.match(/\bbandwidth="([^"]+)"/)?.[1] || ''
-		const rendered = content.replace(/<SegmentTemplate\b([^>]*)>([\s\S]*?)<\/SegmentTemplate>/g, (_template, templateAttrs: string, templateContent: string) => {
+		const signedBase = content.replace(/(<BaseURL>\s*)([^<\s]+)(\s*<\/BaseURL>)/g, (_base, before: string, value: string, after: string) => {
+			if (/^https?:\/\//.test(value)) { return _base }
+			return before + signTencentCdnUrl(`${basePath}${value}`, issuedAt).replaceAll('&', '&amp;') + after
+		})
+		const rendered = signedBase.replace(/<SegmentTemplate\b([^>]*)>([\s\S]*?)<\/SegmentTemplate>/g, (_template, templateAttrs: string, templateContent: string) => {
 			const initialization = templateAttrs.match(/\binitialization="([^"]+)"/)?.[1]
 			const media = templateAttrs.match(/\bmedia="([^"]+)"/)?.[1]
 			const startNumber = Number(templateAttrs.match(/\bstartNumber="(\d+)"/)?.[1] || 1)
