@@ -875,7 +875,7 @@ export const deleteSelfVideoService = async (deleteVideoRequest: DeleteVideoRequ
  * @param esClient Elasticsearch 客户端连接
  * @returns 删除视频的结果
  */
-export const deleteVideoByKvidService = async (deleteVideoRequest: DeleteVideoRequestDto, adminUuid: string, adminToken: string, esClient: Client): Promise<DeleteVideoResponseDto> => {
+export const adminDeleteVideoService = async (deleteVideoRequest: DeleteVideoRequestDto, adminUuid: string, adminToken: string, esClient: Client): Promise<DeleteVideoResponseDto> => {
 	try {
 		if (!checkDeleteVideoRequest(deleteVideoRequest) || !esClient || isEmptyObject(esClient)) {
 			return { success: false, message: '删除视频失败，参数不合法' }

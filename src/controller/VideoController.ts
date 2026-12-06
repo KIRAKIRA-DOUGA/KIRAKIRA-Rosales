@@ -1,5 +1,5 @@
 import { isPassRbacCheck } from '../service/RbacService.js'
-import { approvePendingReviewVideoService, checkVideoExistByKvidService, deleteSelfVideoService, deleteVideoByKvidService, getPendingReviewVideoService, getThumbVideoService, getVideoByKvidService, getVideoByUidRequestService, getVideoCoverUploadSignedUrlService, getVideoFileTusEndpointService, searchVideoByKeywordService, searchVideoByVideoTagIdService, updateVideoService } from '../service/VideoService.js'
+import { adminDeleteVideoService, approvePendingReviewVideoService, checkVideoExistByKvidService, deleteSelfVideoService, getPendingReviewVideoService, getThumbVideoService, getVideoByKvidService, getVideoByUidRequestService, getVideoCoverUploadSignedUrlService, getVideoFileTusEndpointService, searchVideoByKeywordService, searchVideoByVideoTagIdService, updateVideoService } from '../service/VideoService.js'
 import { parseInteger } from '../common/ValidTool.js'
 import { koaCtx, koaNext } from '../type/koaTypes.js'
 import { ApprovePendingReviewVideoRequestDto, CheckVideoExistRequestDto, DeleteVideoRequestDto, GetVideoByKvidRequestDto, GetVideoByUidRequestDto, GetVideoFileTusEndpointRequestDto, SearchVideoByKeywordRequestDto, SearchVideoByVideoTagIdRequestDto, UploadVideoRequestDto } from './VideoControllerDto.js'
@@ -203,17 +203,17 @@ export const deleteSelfVideoController = async (ctx: koaCtx, next: koaNext) => {
 }
 
 /**
- * 根据视频 ID 删除视频
- * @param ctx context
- * @param next context
- * @returns 根据视频 ID 删除视频的请求响应
+ * 管理员根据视频 ID 删除已公开视频
+ * @param ctx 包含视频 ID 和管理员登录凭据的请求上下文
+ * @param next 后续中间件
+ * @returns 将删除结果写入响应
  */
-export const deleteVideoByKvidController = async (ctx: koaCtx, next: koaNext) => {
-	const uuid = ctx.cookies.get('uuid')
-	const token = ctx.cookies.get('token')
+export const adminDeleteVideoController = async (ctx: koaCtx, next: koaNext) => {
+	const adminUuid = ctx.cookies.get('uuid')
+	const adminToken = ctx.cookies.get('token')
 
 	// RBAC 权限验证
-	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path }, ctx)) {
+	if (!await isPassRbacCheck({ uuid: adminUuid, apiPath: ctx.path }, ctx)) {
 		return
 	}
 
@@ -223,7 +223,7 @@ export const deleteVideoByKvidController = async (ctx: koaCtx, next: koaNext) =>
 	}
 
 	const esClient = ctx.elasticsearchClient
-	ctx.body = await deleteVideoByKvidService(deleteVideoRequest, uuid, token, esClient)
+	ctx.body = await adminDeleteVideoService(deleteVideoRequest, adminUuid, adminToken, esClient)
 	await next()
 }
 
