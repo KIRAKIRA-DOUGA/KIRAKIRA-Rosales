@@ -1,4 +1,4 @@
-import mongoose, { InferSchemaType, PipelineStage, ClientSession, Model, type Schema } from 'mongoose'
+import mongoose, { InferSchemaType, PipelineStage, ClientSession, Model } from 'mongoose'
 import { createCloudflareImageUploadSignedUrl } from '../cloudflare/index.js'
 import { isInvalidEmail, sendMail } from '../common/EmailTool.js'
 import { compareStringSync, hashStringSync } from '../common/HashTool.js'
@@ -1382,83 +1382,6 @@ export const sendGeneral2FAEmailVerificationCodeService = async (sendGeneral2FAE
 	}
 }
 
-// 检查剩余次数和扣除一次机会必须由同一次数据库更新完成。
-const claimAttempt = async <TSchema extends Schema>(
-	schema: TSchema,
-	collectionName: string,
-	where: QueryType<InferSchemaType<TSchema>>,
-	count: object,
-	maxAttempts: number,
-	update: object,
-): Promise<boolean> => {
-	// 次数达到上限时，不能新建记录来占用验证机会。
-	const result = await findOneAndUpdateData4MongoDB(
-		{ ...where, $expr: { $lt: [count, maxAttempts] } },
-		[{ $set: update }],
-		schema,
-		collectionName,
-	)
-	return result.success && !!result.result
-}
-
-/**
- * 占用一次当日邮箱验证码验证机会。
- * @param schema 验证记录的 MongoDB Schema
- * @param collectionName 验证记录的集合名
- * @param where 定位验证记录的条件
- * @param now 当前时间戳，单位为毫秒
- * @param maxAttempts 允许的最大尝试次数
- * @returns 本次请求是否取得验证机会
- */
-const claimEmailVerificationAttempt = async <TSchema extends Schema>(
-	schema: TSchema,
-	collectionName: string,
-	where: QueryType<InferSchemaType<TSchema>>,
-	now: number,
-	maxAttempts: number,
-): Promise<boolean> => {
-	const dayStart = new Date(now)
-	dayStart.setHours(0, 0, 0, 0)
-	const count = { $cond: [
-		{ $lt: ['$lastVerifierAttemptDate', dayStart.getTime()] },
-		0,
-		{ $ifNull: ['$totalVerifierTimesToday', 0] },
-	] }
-	return claimAttempt(schema, collectionName, where, count, maxAttempts, {
-		totalVerifierTimesToday: { $add: [count, 1] },
-		lastVerifierAttemptDate: now,
-	})
-}
-
-/**
- * 占用一次 TOTP 验证机会，冷却期结束后重新计数。
- * @param schema 验证记录的 MongoDB Schema
- * @param collectionName 验证记录的集合名
- * @param where 定位验证记录的条件
- * @param now 当前时间戳，单位为毫秒
- * @param maxAttempts 允许的最大尝试次数
- * @param lockTime 冷却时间，单位为毫秒
- * @returns 本次请求是否取得验证机会
- */
-const claimTotpVerificationAttempt = async <TSchema extends Schema>(
-	schema: TSchema,
-	collectionName: string,
-	where: QueryType<InferSchemaType<TSchema>>,
-	now: number,
-	maxAttempts: number,
-	lockTime: number,
-): Promise<boolean> => {
-	const count = { $cond: [
-		{ $gte: [{ $subtract: [now, { $ifNull: ['$lastAttemptTime', 0] }] }, lockTime] },
-		0,
-		{ $ifNull: ['$attempts', 0] },
-	] }
-	return claimAttempt(schema, collectionName, where, count, maxAttempts, {
-		attempts: { $add: [count, 1] },
-		lastAttemptTime: now,
-	})
-}
-
 /**
  * 通用 2FA 邮箱验证码验证器的类型
  */
@@ -1566,14 +1489,30 @@ export class General2FAEmailVerifier {
 				return { success: false, isTimeout: true, isMaxVerifierTimesToday: false, message: errorMessage }
 			}
 
-			const claimedAttempt = await claimEmailVerificationAttempt(
+			const dayStart = new Date(now)
+			dayStart.setHours(0, 0, 0, 0)
+			const attemptsToday = {
+				$cond: [
+					{ $lt: ['$lastVerifierAttemptDate', dayStart.getTime()] },
+					0,
+					{ $ifNull: ['$totalVerifierTimesToday', 0] },
+				],
+			}
+			// 只对刚读到的验证码检查上限并加一次，避免并发请求同时用掉最后一次机会。
+			const attemptWhere: QueryType<General2FAEmailVerificationCode> = {
+				...verifyWhere,
+				verificationCreatedDate,
+				verificationCode,
+				$expr: { $lt: [attemptsToday, GENERAL_2FA_EMAIL_VERIFICATION_CODE_DAILY_MAX_VERIFIER_ATTEMPTS] },
+			}
+			// 次数达到上限时，不能新建记录来占用验证机会。
+			const attemptResult = await findOneAndUpdateData4MongoDB(
+				attemptWhere,
+				[{ $set: { totalVerifierTimesToday: { $add: [attemptsToday, 1] }, lastVerifierAttemptDate: now } }],
 				general2FAEmailVerificationCodeSchemaInstance,
 				general2FAEmailVerificationCodeCollectionName,
-				{ ...verifyWhere, verificationCreatedDate, verificationCode },
-				now,
-				GENERAL_2FA_EMAIL_VERIFICATION_CODE_DAILY_MAX_VERIFIER_ATTEMPTS,
 			)
-			if (!claimedAttempt) {
+			if (!attemptResult.success || !attemptResult.result) {
 				return { success: false, isTimeout: false, isMaxVerifierTimesToday: true, message: '通用 2FA 邮箱验证码验证失败，已达今日验证上限或验证码已更新' }
 			}
 
@@ -1922,14 +1861,30 @@ export class GeneralEmailVerifier {
 				return { success: false, isTimeout: true, isMaxVerifierTimesToday: false, message: errorMessage }
 			}
 
-			const claimedAttempt = await claimEmailVerificationAttempt(
+			const dayStart = new Date(now)
+			dayStart.setHours(0, 0, 0, 0)
+			const attemptsToday = {
+				$cond: [
+					{ $lt: ['$lastVerifierAttemptDate', dayStart.getTime()] },
+					0,
+					{ $ifNull: ['$totalVerifierTimesToday', 0] },
+				],
+			}
+			// 只对刚读到的验证码检查上限并加一次，避免并发请求同时用掉最后一次机会。
+			const attemptWhere: QueryType<GeneralEmailVerificationCode> = {
+				...verifyWhere,
+				verificationCreatedDate,
+				verificationCode,
+				$expr: { $lt: [attemptsToday, GENERAL_EMAIL_VERIFICATION_CODE_DAILY_MAX_VERIFIER_ATTEMPTS] },
+			}
+			// 次数达到上限时，不能新建记录来占用验证机会。
+			const attemptResult = await findOneAndUpdateData4MongoDB(
+				attemptWhere,
+				[{ $set: { totalVerifierTimesToday: { $add: [attemptsToday, 1] }, lastVerifierAttemptDate: now } }],
 				generalEmailVerificationCodeSchemaInstance,
 				generalEmailVerificationCodeCollectionName,
-				{ ...verifyWhere, verificationCreatedDate, verificationCode },
-				now,
-				GENERAL_EMAIL_VERIFICATION_CODE_DAILY_MAX_VERIFIER_ATTEMPTS,
 			)
-			if (!claimedAttempt) {
+			if (!attemptResult.success || !attemptResult.result) {
 				return { success: false, isTimeout: false, isMaxVerifierTimesToday: true, message: '通用邮箱验证码验证失败，已达今日验证上限或验证码已更新' }
 			}
 
@@ -2142,13 +2097,26 @@ export class General2FATotpVerifier {
 				return { success: false, message: '验证 TOTP 2FA 失败，待绑定设备不匹配', isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp }
 			}
 			const verifiedDeviceWhere: QueryType<UserTotpAuthenticator> = { ...userTotpAuthenticatorWhere, _id }
-			const claimedAttempt = await claimTotpVerificationAttempt(
+			// 冷却结束后从零计数。检查上限和加一次必须在同一次设备更新中完成。
+			const attemptsInWindow = {
+				$cond: [
+					{ $gte: [{ $subtract: [now, { $ifNull: ['$lastAttemptTime', 0] }] }, lockTime] },
+					0,
+					{ $ifNull: ['$attempts', 0] },
+				],
+			}
+			const attemptWhere: QueryType<UserTotpAuthenticator> = {
+				...verifiedDeviceWhere,
+				$expr: { $lt: [attemptsInWindow, maxAttempts] },
+			}
+			// 次数达到上限时，不能新建记录来占用验证机会。
+			const attemptResult = await findOneAndUpdateData4MongoDB(
+				attemptWhere,
+				[{ $set: { attempts: { $add: [attemptsInWindow, 1] }, lastAttemptTime: now } }],
 				userTotpAuthenticatorSchemaInstance,
 				userTotpAuthenticatorCollectionName,
-				verifiedDeviceWhere,
-				now, maxAttempts, lockTime,
 			)
-			if (!claimedAttempt) {
+			if (!attemptResult.success || !attemptResult.result) {
 				return { success: false, message: '验证 TOTP 2FA 失败，已达最大尝试次数，请稍后再试', isMaxAttemptsReachedWithinTime: true, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp }
 			}
 
