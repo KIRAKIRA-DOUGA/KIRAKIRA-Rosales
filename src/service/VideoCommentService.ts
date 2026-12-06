@@ -339,47 +339,9 @@ export const getVideoCommentListByKvidService = async (getVideoCommentByKvidRequ
 
 
 type CommentVoteDirection = 'upvote' | 'downvote'
-type CountBatch = { upvoteDelta: number; downvoteDelta: number; started: boolean; done: Promise<void> }
 
 const comments = VideoCommentSchema
 const votes = VideoCommentVoteSchema
-const countBatches = new Map<string, CountBatch>()
-
-function queueCountUpdate(commentRoute: string, upvoteDelta: number, downvoteDelta: number) {
-	const previous = countBatches.get(commentRoute)
-	// 同一条评论有一批加减尚未写入时，合在一起更新，减少并发写入次数。
-	if (previous && !previous.started) {
-		previous.upvoteDelta += upvoteDelta
-		previous.downvoteDelta += downvoteDelta
-		return previous.done
-	}
-
-	const batch: CountBatch = { upvoteDelta, downvoteDelta, started: false, done: Promise.resolve() }
-	const flush = async () => {
-		batch.started = true
-		try {
-			// 评论已删除时，计数更新不能重新创建评论。
-			const updated = await findOneAndUpdateData4MongoDB(
-				{ commentRoute },
-				{ $inc: { upvoteCount: batch.upvoteDelta, downvoteCount: batch.downvoteDelta } },
-				comments.schemaInstance, comments.collectionName,
-			)
-			if (!updated.success) {
-				throw new Error(updated.message)
-			}
-		} catch (error) {
-			// 赞踩明细已保存。计数写入结果不确定时，重试可能会重复加减。
-			logging('ERROR', '更新评论赞踩计数失败', error, { commentRoute })
-		} finally {
-			if (countBatches.get(commentRoute) === batch) {
-				countBatches.delete(commentRoute)
-			}
-		}
-	}
-	batch.done = (previous?.done ?? Promise.resolve()).then(flush)
-	countBatches.set(commentRoute, batch)
-	return batch.done
-}
 
 /**
  * 设置用户对评论的赞踩状态，再按实际变化增减评论上的数量。
@@ -416,11 +378,23 @@ const mutateCommentVote = async (videoId: number, commentRoute: string, uuid: st
 	if (before === after) {
 		return false
 	}
-	await queueCountUpdate(
-		commentRoute,
-		Number(after === 'upvote') - Number(before === 'upvote'),
-		Number(after === 'downvote') - Number(before === 'downvote'),
-	)
+
+	const countDelta = {
+		upvoteCount: Number(after === 'upvote') - Number(before === 'upvote'),
+		downvoteCount: Number(after === 'downvote') - Number(before === 'downvote'),
+	}
+	try {
+		// 评论已删除时，计数更新不能重新创建评论。
+		const updated = await findOneAndUpdateData4MongoDB(
+			commentWhere, { $inc: countDelta }, comments.schemaInstance, comments.collectionName,
+		)
+		if (!updated.success) {
+			throw new Error(updated.message)
+		}
+	} catch (error) {
+		// 赞踩明细已保存。计数写入结果不确定时，重试可能会重复加减。
+		logging('ERROR', '更新评论赞踩计数失败', error, { commentRoute })
+	}
 	return true
 }
 
