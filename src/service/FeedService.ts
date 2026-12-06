@@ -392,7 +392,7 @@ export const addNewUid2FeedGroupService = async (addNewUser2FeedGroupRequest: Ad
 				editDateTime: now,
 			}
 
-			const findOneAndUpdateFeedGroupDataResult = await findOneAndUpdateData4MongoDB<FeedGroup>(feedGroupWhere, updateFeedGroupData, feedGroupSchemaInstance, feedGroupCollectionName, { session, projection: publicFeedGroupFields }, false)
+			const findOneAndUpdateFeedGroupDataResult = await findOneAndUpdateData4MongoDB<FeedGroup>(feedGroupWhere, updateFeedGroupData, feedGroupSchemaInstance, feedGroupCollectionName, { session, projection: publicFeedGroupFields, upsert: false })
 			const feedGroupResult = findOneAndUpdateFeedGroupDataResult.result
 
 			if (!findOneAndUpdateFeedGroupDataResult.success || !feedGroupResult) {
@@ -463,7 +463,7 @@ export const removeUidFromFeedGroupService = async (removeUidFromFeedGroupReques
 			$pull: { uidList: { $in: requestedUids }, uuidList: { $in: accounts.map(account => account.UUID) } },
 			$set: { editDateTime: Date.now() },
 		}
-		const updatedGroup = await findOneAndUpdateData4MongoDB<FeedGroup>(feedGroupWhere, update, schemaInstance, collectionName, { projection: publicFeedGroupFields }, false)
+		const updatedGroup = await findOneAndUpdateData4MongoDB<FeedGroup>(feedGroupWhere, update, schemaInstance, collectionName, { projection: publicFeedGroupFields, upsert: false })
 		if (!updatedGroup.success || !updatedGroup.result) {
 			logging('ERROR', '从一个动态分组中移除 UID 失败，更新的动态列表不存在或者不是由当前用户创建')
 			return { success: false, tooManyUidInOnce: false, message: '从一个动态分组中移除 UID 失败，更新的动态列表不存在或者不是由当前用户创建' }
@@ -605,7 +605,7 @@ export const updateFeedGroupCoverService = async (request: UpdateFeedGroupCoverR
 		type FeedGroup = InferSchemaType<typeof schemaInstance>
 		const where: QueryType<FeedGroup> = { feedGroupUuid, feedGroupCreatorUuid: uuid }
 		const update: UpdateType<FeedGroup> = { customCover: coverImageId, editDateTime: Date.now() }
-		const updated = await findOneAndUpdateData4MongoDB<FeedGroup>(where, update, schemaInstance, collectionName, { projection: { _id: 1 } }, false)
+		const updated = await findOneAndUpdateData4MongoDB<FeedGroup>(where, update, schemaInstance, collectionName, { projection: { _id: 1 }, upsert: false })
 		if (!updated.success || !updated.result) {
 			return { success: false, message: '分组不存在或不属于当前用户' }
 		}
@@ -651,7 +651,7 @@ export const createOrEditFeedGroupInfoService = async (createOrEditFeedGroupInfo
 			editDateTime: now,
 		}
 
-		const findOneAndUpdateFeedGroupDataResult = await findOneAndUpdateData4MongoDB<FeedGroup>(updateFeedGroupWhere, updateFeedGroupData, feedGroupSchemaInstance, feedGroupCollectionName, { projection: publicFeedGroupFields }, false)
+		const findOneAndUpdateFeedGroupDataResult = await findOneAndUpdateData4MongoDB<FeedGroup>(updateFeedGroupWhere, updateFeedGroupData, feedGroupSchemaInstance, feedGroupCollectionName, { projection: publicFeedGroupFields, upsert: false })
 
 		if (!findOneAndUpdateFeedGroupDataResult.success || !findOneAndUpdateFeedGroupDataResult.result) {
 			logging('ERROR', '创建或更新动态分组信息失败，更新失败')

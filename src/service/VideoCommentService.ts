@@ -362,7 +362,7 @@ function queueCountUpdate(commentRoute: string, upvoteDelta: number, downvoteDel
 				{ commentRoute },
 				{ $inc: { upvoteCount: batch.upvoteDelta, downvoteCount: batch.downvoteDelta } },
 				comments.schemaInstance, comments.collectionName,
-				undefined, false, // 评论已删除时，计数更新不能重新创建评论。
+				{ upsert: false }, // 评论已删除时，计数更新不能重新创建评论。
 			)
 			if (!updated.success) {
 				throw new Error(updated.message)

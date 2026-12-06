@@ -354,7 +354,7 @@ type MongoDBUpdateDocument<T> = UpdateType<T> & Omit<UpdateQueryKnownOnly<T>, '$
  * @param schema MongoDB Schema 对象
  * @param collectionName 查询数据时使用的 MongoDB 集合的名字（输入单数名词会自动创建该名词的复数形式的集合名）
  * @param options 查询选项。returnDocument 默认为 after，返回写入后的记录。设为 before 则返回这次写入前的记录。projection 指定返回哪些字段。
- * @param upsert 找不到匹配记录时是否插入。默认插入新记录，设为 false 则返回失败。
+ * @param options.upsert 找不到匹配记录时是否插入。默认插入新记录，设为 false 则返回失败。
  * @returns 写入结果。若本次插入新记录且选择 before，success 为 true，result 为空。
  */
 export const findOneAndUpdateData4MongoDB = async <T, TSchema extends Schema = Schema<T>>(
@@ -362,8 +362,7 @@ export const findOneAndUpdateData4MongoDB = async <T, TSchema extends Schema = S
 	update: MongoDBUpdateDocument<T> | UpdateWithAggregationPipeline,
 	schema: Schema<T> & TSchema,
 	collectionName: string,
-	options?: DbPoolOptions & { returnDocument?: 'before' | 'after'; projection?: SelectType<T> },
-	upsert: boolean = true,
+	options?: DbPoolOptions & { upsert?: boolean; returnDocument?: 'before' | 'after'; projection?: SelectType<T> },
 ): Promise<DbPoolResultType<T>> => {
 	try {
 		let mongoModel: Model<T>
@@ -375,18 +374,18 @@ export const findOneAndUpdateData4MongoDB = async <T, TSchema extends Schema = S
 		}
 		try {
 			// 单独用 select 设置返回字段，避免 Mongoose 重复合并投影时丢掉 _id: 0。
-			const { projection, ...queryOptions } = options ?? {}
+			const { projection, upsert = true, returnDocument = 'after', ...queryOptions } = options ?? {}
 			const updateResult = (await mongoModel.findOneAndUpdate(where, update, {
 				...queryOptions,
 				upsert,
-				returnDocument: queryOptions.returnDocument ?? 'after',
+				returnDocument,
 			}).select(projection))?.toObject() as T
 
 			if (updateResult) {
 				return { success: true, message: '数据更新成功', result: updateResult }
 			} else if (!upsert) {
 				return { success: false, message: '未匹配到可更新的记录' }
-			} else if (options?.returnDocument === 'before') {
+			} else if (returnDocument === 'before') {
 				return { success: true, message: '数据已插入，没有更新前的记录' }
 			} else {
 				logging('ERROR', '数据更新失败，没有找到返回结果', undefined, { where, update }, { recordingLogs: false })
