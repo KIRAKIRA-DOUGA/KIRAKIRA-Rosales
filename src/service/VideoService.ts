@@ -798,15 +798,14 @@ export const searchVideoByVideoTagIdService = async (searchVideoByVideoTagIdRequ
 }
 
 /**
- * 归档并删除视频。投稿者可以删除自己的稿件，管理员可以删除已公开的视频。
+ * 归档并删除当前投稿者自己的视频，包括待审核稿件。
  * @param deleteVideoRequest 删除一个视频的请求载荷
- * @param uuid 操作者的 UUID，取自登录 Cookie
- * @param token 操作者的登录凭据
+ * @param uuid 投稿者的 UUID，取自登录 Cookie
+ * @param token 投稿者的登录凭据
  * @param esClient Elasticsearch 客户端连接
- * @param options 作者入口传入 onlyOwn，省略时由管理员入口检查删除权限
  * @returns 删除一个视频的请求响应
  */
-export const deleteVideoByKvidService = async (deleteVideoRequest: DeleteVideoRequestDto, uuid: string, token: string, esClient: Client, options?: { onlyOwn: true }): Promise<DeleteVideoResponseDto> => {
+export const deleteSelfVideoService = async (deleteVideoRequest: DeleteVideoRequestDto, uuid: string, token: string, esClient: Client): Promise<DeleteVideoResponseDto> => {
 	try {
 		if (!checkDeleteVideoRequest(deleteVideoRequest) || !esClient || isEmptyObject(esClient)) {
 			return { success: false, message: '删除视频失败，参数不合法' }
@@ -827,7 +826,7 @@ export const deleteVideoByKvidService = async (deleteVideoRequest: DeleteVideoRe
 		try {
 			const videoId = deleteVideoRequest.videoId
 			type Video = InferSchemaType<typeof VideoSchema.schemaInstance>
-			const where: QueryType<Video> = options?.onlyOwn ? { videoId, uploaderUUID: uuid } : { videoId, pendingReview: false }
+			const where: QueryType<Video> = { videoId, uploaderUUID: uuid }
 			const archiveVideoSelect: SelectType<Video> = { _id: 0 }
 			const selected = await selectDataFromMongoDB<Video>(where, archiveVideoSelect, VideoSchema.schemaInstance, VideoSchema.collectionName, { session })
 			const original = selected.result?.[0]
@@ -867,6 +866,72 @@ export const deleteVideoByKvidService = async (deleteVideoRequest: DeleteVideoRe
 	}
 }
 
+
+/**
+ * 管理员归档并删除指定的已公开视频。
+ * @param deleteVideoRequest 包含视频 ID 的删除请求
+ * @param adminUuid 已通过删除接口权限检查的管理员 UUID
+ * @param adminToken 管理员的登录凭据
+ * @param esClient Elasticsearch 客户端连接
+ * @returns 删除视频的结果
+ */
+export const deleteVideoByKvidService = async (deleteVideoRequest: DeleteVideoRequestDto, adminUuid: string, adminToken: string, esClient: Client): Promise<DeleteVideoResponseDto> => {
+	try {
+		if (!checkDeleteVideoRequest(deleteVideoRequest) || !esClient || isEmptyObject(esClient)) {
+			return { success: false, message: '删除视频失败，参数不合法' }
+		}
+		if (!(await checkUserTokenByUuidService(adminUuid, adminToken)).success) {
+			return { success: false, message: '删除视频失败，用户校验未通过' }
+		}
+		const adminUid = await getUserUid(adminUuid)
+		if (adminUid === undefined) {
+			return { success: false, message: '删除视频失败，未找到操作者 UID' }
+		}
+
+		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, message: '删除视频失败，无法启动事务' }
+		}
+
+		try {
+			const videoId = deleteVideoRequest.videoId
+			type Video = InferSchemaType<typeof VideoSchema.schemaInstance>
+			const where: QueryType<Video> = { videoId, pendingReview: false }
+			const archiveVideoSelect: SelectType<Video> = { _id: 0 }
+			const selected = await selectDataFromMongoDB<Video>(where, archiveVideoSelect, VideoSchema.schemaInstance, VideoSchema.collectionName, { session })
+			const original = selected.result?.[0]
+			if (!selected.success || !original) {
+				await abortAndEndSession(session)
+				return { success: false, message: '删除视频失败，未找到视频' }
+			}
+			// 归档读取原始记录，保留详情接口未返回的字段及分 P 数据。
+			const archive = { ...original, _operatorUUID_: adminUuid, _operatorUid_: adminUid, editDateTime: Date.now() }
+			const saved = await insertData2MongoDB(archive, RemovedVideoSchema.schemaInstance, RemovedVideoSchema.collectionName, { session })
+			if (!saved.success) {
+				await abortAndEndSession(session)
+				return { success: false, message: '删除视频失败，保存副本失败' }
+			}
+			const deleted = await deleteOneDataFromMongoDB(where, VideoSchema.schemaInstance, VideoSchema.collectionName, { session })
+			if (!deleted.success || deleted.result?.deletedCount !== 1) {
+				await abortAndEndSession(session)
+				return { success: false, message: '删除视频失败，删除失败' }
+			}
+			const removedFromIndex = await deleteDataFromElasticsearchCluster(esClient, VideoDocument.indexName, { kvid: videoId })
+			if (!removedFromIndex) {
+				await abortAndEndSession(session)
+				return { success: false, message: '删除视频搜索索引失败' }
+			}
+			await commitAndEndSession(session)
+			return { success: true, message: '删除视频成功' }
+		} catch (error) {
+			await abortAndEndSession(session).catch(abortError => logging('ERROR', '删除视频后回滚事务失败', abortError))
+			throw error
+		}
+	} catch (error) {
+		logging('ERROR', '删除视频失败', error)
+		return { success: false, message: '删除视频失败' }
+	}
+}
 
 /**
  * 获取待审核视频列表
