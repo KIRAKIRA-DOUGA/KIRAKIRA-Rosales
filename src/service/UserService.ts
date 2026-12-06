@@ -12,6 +12,7 @@ import {
 	AdminGetUserInfoResponseDto,
 	ApproveUserInfoRequestDto,
 	ApproveUserInfoResponseDto,
+	BasicUserSettingsDto,
 	CheckInvitationCodeRequestDto,
 	CheckInvitationCodeResponseDto,
 	CheckUsernameRequestDto,
@@ -1025,39 +1026,6 @@ export const getUserAvatarUploadSignedUrlService = async (uuid: string, token: s
 	}
 }
 
-function toUserSettingsResponse(settings: InferSchemaType<typeof UserSettingsSchema.schemaInstance>): GetUserSettingsResponseDto['userSettings'] {
-	type UserSettings = NonNullable<GetUserSettingsResponseDto['userSettings']>
-	return {
-		uid: settings.uid,
-		editDateTime: settings.editDateTime,
-		enableCookie: settings.enableCookie,
-		themeType: settings.themeType as UserSettings['themeType'],
-		themeColor: settings.themeColor,
-		themeColorCustom: settings.themeColorCustom,
-		wallpaper: settings.wallpaper, // TODO
-		coloredSideBar: settings.coloredSideBar,
-		dataSaverMode: settings.dataSaverMode as UserSettings['dataSaverMode'],
-		noSearchRecommendations: settings.noSearchRecommendations,
-		noRelatedVideos: settings.noRelatedVideos,
-		noRecentSearch: settings.noRecentSearch,
-		noViewHistory: settings.noViewHistory,
-		openInNewWindow: settings.openInNewWindow,
-		currentLocale: settings.currentLocale,
-		timezone: settings.timezone,
-		unitSystemType: settings.unitSystemType,
-		devMode: settings.devMode,
-		userWebsitePrivacySetting: settings.userWebsitePrivacySetting as UserSettings['userWebsitePrivacySetting'],
-		userPrivaryVisibilitiesSetting: settings.userPrivaryVisibilitiesSetting?.map(({ privaryId, visibilitiesType }) => ({
-			privaryId,
-			visibilitiesType: visibilitiesType as UserSettings['userWebsitePrivacySetting'],
-		})),
-		userLinkedAccountsVisibilitiesSetting: settings.userLinkedAccountsVisibilitiesSetting?.map(({ platformId, visibilitiesType }) => ({
-			platformId,
-			visibilitiesType: visibilitiesType as UserSettings['userWebsitePrivacySetting'],
-		})),
-	}
-}
-
 /**
  * 获取用户个性设置数据
  * @param uuid 当前用户的 UUID
@@ -1086,11 +1054,39 @@ export const getUserSettingsService = async (uuid: string, token: string): Promi
 			return { success: false, message: errorMessage }
 		}
 
-		const userSettings = userSettingsResult.result[0]
+		const settings = userSettingsResult.result[0]
 		return {
 			success: true,
 			message: '获取用户设置成功！',
-			userSettings: toUserSettingsResponse(userSettings),
+			userSettings: {
+				uid: settings.uid,
+				editDateTime: settings.editDateTime,
+				enableCookie: settings.enableCookie,
+				themeType: settings.themeType as BasicUserSettingsDto['themeType'],
+				themeColor: settings.themeColor,
+				themeColorCustom: settings.themeColorCustom,
+				wallpaper: settings.wallpaper, // TODO
+				coloredSideBar: settings.coloredSideBar,
+				dataSaverMode: settings.dataSaverMode as BasicUserSettingsDto['dataSaverMode'],
+				noSearchRecommendations: settings.noSearchRecommendations,
+				noRelatedVideos: settings.noRelatedVideos,
+				noRecentSearch: settings.noRecentSearch,
+				noViewHistory: settings.noViewHistory,
+				openInNewWindow: settings.openInNewWindow,
+				currentLocale: settings.currentLocale,
+				timezone: settings.timezone,
+				unitSystemType: settings.unitSystemType,
+				devMode: settings.devMode,
+				userWebsitePrivacySetting: settings.userWebsitePrivacySetting as BasicUserSettingsDto['userWebsitePrivacySetting'],
+				userPrivaryVisibilitiesSetting: settings.userPrivaryVisibilitiesSetting?.map(({ privaryId, visibilitiesType }) => ({
+					privaryId,
+					visibilitiesType: visibilitiesType as BasicUserSettingsDto['userWebsitePrivacySetting'],
+				})),
+				userLinkedAccountsVisibilitiesSetting: settings.userLinkedAccountsVisibilitiesSetting?.map(({ platformId, visibilitiesType }) => ({
+					platformId,
+					visibilitiesType: visibilitiesType as BasicUserSettingsDto['userWebsitePrivacySetting'],
+				})),
+			},
 		}
 	} catch (error) {
 		const errorMessage = '获取用户个性设置失败，未知异常！'
@@ -1132,7 +1128,40 @@ export const updateOrCreateUserSettingsService = async (updateOrCreateUserSettin
 				}
 				const updateResult = await findOneAndUpdateData4MongoDB(updateOrCreateUserSettingsWhere, updateOrCreateUserSettingsUpdate, schemaInstance, collectionName, { upsert: true })
 				if (updateResult.success && updateResult.result) {
-					return { success: true, message: '更新或创建用户设置成功', userSettings: toUserSettingsResponse(updateResult.result) }
+					const settings = updateResult.result
+					return {
+						success: true,
+						message: '更新或创建用户设置成功',
+						userSettings: {
+							uid: settings.uid,
+							editDateTime: settings.editDateTime,
+							enableCookie: settings.enableCookie,
+							themeType: settings.themeType as BasicUserSettingsDto['themeType'],
+							themeColor: settings.themeColor,
+							themeColorCustom: settings.themeColorCustom,
+							wallpaper: settings.wallpaper, // TODO
+							coloredSideBar: settings.coloredSideBar,
+							dataSaverMode: settings.dataSaverMode as BasicUserSettingsDto['dataSaverMode'],
+							noSearchRecommendations: settings.noSearchRecommendations,
+							noRelatedVideos: settings.noRelatedVideos,
+							noRecentSearch: settings.noRecentSearch,
+							noViewHistory: settings.noViewHistory,
+							openInNewWindow: settings.openInNewWindow,
+							currentLocale: settings.currentLocale,
+							timezone: settings.timezone,
+							unitSystemType: settings.unitSystemType,
+							devMode: settings.devMode,
+							userWebsitePrivacySetting: settings.userWebsitePrivacySetting as BasicUserSettingsDto['userWebsitePrivacySetting'],
+							userPrivaryVisibilitiesSetting: settings.userPrivaryVisibilitiesSetting?.map(({ privaryId, visibilitiesType }) => ({
+								privaryId,
+								visibilitiesType: visibilitiesType as BasicUserSettingsDto['userWebsitePrivacySetting'],
+							})),
+							userLinkedAccountsVisibilitiesSetting: settings.userLinkedAccountsVisibilitiesSetting?.map(({ platformId, visibilitiesType }) => ({
+								platformId,
+								visibilitiesType: visibilitiesType as BasicUserSettingsDto['userWebsitePrivacySetting'],
+							})),
+						},
+					}
 				} else {
 					logging('ERROR', '更新或创建用户设置失败，没有返回用户设置数据')
 					return { success: false, message: '更新或创建用户设置失败，没有返回用户设置数据' }
