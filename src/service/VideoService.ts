@@ -946,7 +946,6 @@ export const approvePendingReviewVideoService = async (approvePendingReviewVideo
 			const { indexName } = VideoDocument
 			const document = {
 				title: video.title, description: video.description, kvid: video.videoId,
-				videoCategory: video.videoCategory,
 			}
 			const indexed = await insertData2ElasticsearchCluster(esClient, indexName, VideoDocument.schema, document, true, String(videoId))
 			if (!indexed.success) {

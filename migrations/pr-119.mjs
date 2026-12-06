@@ -47,7 +47,8 @@
  * 若无法取得数值型时间戳，按报错中的集合和记录 ID 核对并修复数据，再重跑迁移。
  * 视频及归档视频仅保留有序的 videoTagIds。脚本先核对标签主表，再逐条核对副本后原子替换。
  * 标签缺少布尔标记、关联不存在或副本与主表不同会中止，按错误中的记录核对并修正后重跑。
- * --search 清除视频搜索索引中的旧标签字段，可以重跑。两条命令都成功后再切换新后端。
+ * --search 清除视频搜索索引中的旧标签字段和视频分区 videoCategory。已运行过旧版 --search 的环境也需重跑一次。
+ * 两条命令都成功后再切换新后端。
  * 如需回退标签变更，恢复迁移前的视频、归档视频及搜索索引备份，再启用旧后端。
  * 恢复写入后如需回退，先将新状态迁回旧表，或恢复至经确认的备份。
  *
@@ -541,7 +542,8 @@ async function migrateVideoTags(db) {
 	return changed
 }
 
-async function removeIndexedVideoTags() {
+/** 清理旧视频搜索文档中的标签和分区，重复执行时跳过已清理的文档。 */
+async function removeIndexedVideoTagsAndCategory() {
 	const hosts = process.env.ELASTICSEARCH_CLUSTER_HOST
 	const username = process.env.ELASTICSEARCH_ADMIN_USERNAME
 	const password = process.env.ELASTICSEARCH_ADMIN_PASSWORD
@@ -555,14 +557,16 @@ async function removeIndexedVideoTags() {
 		}
 		await client.indices.refresh({ index })
 		const result = await client.updateByQuery({ index, refresh: true, script: {
-			source: `if (ctx._source.containsKey('videoTagList') || ctx._source.containsKey('videoTags')) {
-				ctx._source.remove('videoTagList'); ctx._source.remove('videoTags');
+			source: `if (ctx._source.containsKey('videoTagList') || ctx._source.containsKey('videoTags') || ctx._source.containsKey('videoCategory')) {
+				ctx._source.remove('videoTagList');
+				ctx._source.remove('videoTags');
+				ctx._source.remove('videoCategory');
 			} else { ctx.op = 'noop'; }`,
 		} })
 		if (result.timed_out || result.version_conflicts || result.failures?.length) {
 			throw new Error(`${index} 未完成清理，请保持视频写入暂停并重跑 --search`)
 		}
-		console.info(index, '本次清除标签副本的搜索文档数', result.updated)
+		console.info(index, '本次清除标签或分区的搜索文档数', result.updated)
 	} finally {
 		await client.close()
 	}
@@ -605,7 +609,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 	} else if (process.argv.length === 3 && process.argv[2] === '--list-feed-group-covers') {
 		await migrateMongoDB(true)
 	} else if (process.argv.length === 3 && process.argv[2] === '--search') {
-		await removeIndexedVideoTags()
+		await removeIndexedVideoTagsAndCategory()
 	} else {
 		throw new Error('用法：node migrations/pr-119.mjs [--list-feed-group-covers | --search]')
 	}
