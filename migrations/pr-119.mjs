@@ -29,6 +29,11 @@
  * video-comment-reactions，以 (commentRoute, UUID) 唯一标识赞踩。已迁移到 video-comment-route-votes 的环境直接读取该表。原集合保留用于回退。首次合并后按路由算出每条评论的初始赞数和踩数，包括零。
  * 已执行过旧版脚本的环境也需重跑本命令。脚本会从评论和已删除评论中移除两个版本号和待核对标记，保留已有赞数和踩数。
  * 旧版本将私人 UUID 用作用户名时，替换成不含身份信息的随机用户名。
+ * 管理员删除视频从 DELETE /video/delete 改为 DELETE /video/adminDeleteVideo。测试和生产环境均须在停写窗口
+ * 重跑 node migrations/pr-119.mjs。脚本在 rbac-api-lists 中原地改名，保留接口 UUID，并在 rbac-roles
+ * 中替换原角色的路径。核对旧路径的登记和授权均为零，新路径的角色与备份中的原角色一致，再切换后端和 Cerasus。
+ * 若两条路径均已登记、角色授权缺少登记或新路径有额外授权，先按备份核对并修正冲突，再重跑。
+ * 中断后可重跑。回退时暂停删除和权限编辑，从备份恢复该接口的登记及对应授权，再切回旧版前后端。
  * 动态分组按 user-auths 中的账号回填 feedGroupCreatorUid 和 uidList，保留现有 UUID 和成员顺序。
  * 已运行过旧版脚本的环境也要执行本命令。如果账号缺失或标识无效，按报错中的分组记录 _id 核对账号和成员关联后重跑。
  * 每次执行都会重新核对两种标识，只写入有差异的分组。回退到只写 UUID 的后端后，再次升级时须暂停分组读写并重跑本命令。
@@ -430,6 +435,38 @@ async function migrateFeedGroupCoverPermissions(db) {
 	return result.modifiedCount
 }
 
+/**
+ * 将管理员删除视频的接口登记和原角色授权迁到新路径。
+ * @param db 业务数据库
+ * @returns 本次修改的接口登记数和角色数
+ */
+async function migrateAdminDeleteVideoPermission(db) {
+	const oldPath = '/video/delete'
+	const newPath = '/video/adminDeleteVideo'
+	const apiPaths = db.collection('rbac-api-lists')
+	const roles = db.collection('rbac-roles')
+	const paths = await apiPaths.find({ apiPath: { $in: [oldPath, newPath] } }, { projection: { apiPath: 1 } }).toArray()
+	if (paths.length > 1) {
+		throw new Error('管理员删除视频的新旧路径登记冲突，请按备份核对并保留原接口登记后重跑')
+	}
+	if (paths.length === 0 && await roles.findOne({ apiPathPermissions: { $in: [oldPath, newPath] } })) {
+		throw new Error('管理员删除视频有角色授权但缺少接口登记，请按备份恢复登记后重跑')
+	}
+	if (paths[0]?.apiPath === oldPath && await roles.findOne({ apiPathPermissions: { $eq: newPath, $ne: oldPath } })) {
+		throw new Error('有角色只持有管理员删除视频的新路径，请核对并移除额外授权后重跑')
+	}
+
+	// 先改目录。若中断，重跑时继续处理仍含旧路径的角色。
+	const renamed = await apiPaths.updateOne({ apiPath: oldPath }, { $set: { apiPath: newPath } })
+	const updated = await roles.updateMany({ apiPathPermissions: oldPath }, [{ $set: {
+		apiPathPermissions: { $concatArrays: [
+			{ $filter: { input: '$apiPathPermissions', as: 'path', cond: { $not: [{ $in: ['$$path', [oldPath, newPath]] }] } } },
+			[newPath],
+		] },
+	} }])
+	return { 接口登记数: renamed.modifiedCount, 角色数: updated.modifiedCount }
+}
+
 /** 清除私有动态分组已废弃的审核标记、角色授权和接口登记。 */
 async function removeFeedGroupReview(db) {
 	const reviewPath = '/feed/administratorApproveFeedGroupInfoChange'
@@ -586,6 +623,7 @@ async function migrateMongoDB(listFeedGroupCovers = false) {
 			console.info(database, '待迁移的动态分组封面引用数', await migrateFeedGroupCovers(db, true))
 			return
 		}
+		console.info(database, '本次改名的管理员删除视频权限', await migrateAdminDeleteVideoPermission(db))
 		console.info(database, '本次迁移的动态分组封面引用数', await migrateFeedGroupCovers(db))
 		console.info(database, '本次回填创建者和成员 UID 的动态分组数', await migrateFeedGroupUids(db))
 		console.info(database, '本次追加动态分组封面权限的角色数', await migrateFeedGroupCoverPermissions(db))

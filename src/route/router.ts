@@ -463,8 +463,8 @@ router.delete('/video/deleteSelfVideo', deleteSelfVideoController) // 投稿者�
 // 	"videoId": XXX
 // }
 
-router.delete('/video/delete', deleteVideoByKvidController) // 根据视频 ID 删除视频 // WARN: 仅限管理员
-// https://localhost:30000/video/delete
+router.delete('/video/adminDeleteVideo', deleteVideoByKvidController) // 根据视频 ID 删除视频 // WARN: 仅限管理员
+// https://localhost:30000/video/adminDeleteVideo
 // cookie: uuid, token
 // {
 // 	"videoId": XXX
