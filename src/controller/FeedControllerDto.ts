@@ -287,7 +287,7 @@ export type GetFeedContentResponseDto = {
 	result?: {
 		/** 内容数量 */
 		count: number;
-		/** 内容 */
+		/** 动态中的视频条目，视频时长以毫秒为单位 */
 		content: ThumbVideoResponseDto['videos'];
 	};
 }

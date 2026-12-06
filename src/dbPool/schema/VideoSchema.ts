@@ -75,7 +75,7 @@ class VideoSchemaFactory {
 		uploaderUUID: { type: String, required: true },
 		/** 创作者 UID - 非空 */
 		uploaderId: { type: Number, required: true },
-		/** 视频时长，单位 ms - 非空 */
+		/** 视频所有分 P 的总时长，单位毫秒（ms） - 非空 */
 		duration: { type: Number, required: true },
 		/** 视频描述 */
 		description: String,

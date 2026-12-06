@@ -11,6 +11,8 @@ export type VideoPartDto = {
 	id: number;
 	/** 分 P 的稳定标识，用于读取和发送弹幕 */
 	partId?: string;
+	/** R2 视频素材 ID，用于刷新播放地址 */
+	assetId?: string;
 	/** 视频分 P 标题 */
 	videoPartTitle: string;
 	/** 视频直链 */
@@ -34,7 +36,7 @@ export type UploadVideoRequestDto = {
 	image: string;
 	/** 创作者 UID */
 	uploaderId: number;
-	/** 视频时长，单位 ms */
+	/** 视频所有分 P 的总时长，单位毫秒（ms） */
 	duration: number;
 	/** 视频描述 */
 	description?: string;
@@ -121,7 +123,7 @@ export type ThumbVideoResponseDto = {
 		uploaderNickname?: string;
 		/** 创作者 UID */
 		uploaderId?: number;
-		/** 视频时长，单位 ms */
+		/** 视频所有分 P 的总时长，单位毫秒（ms） */
 		duration?: number;
 		/** 视频描述 */
 		description?: string;
@@ -187,7 +189,7 @@ type VideoInfo = {
 	uploaderId?: number;
 	/** 视频作者信息 */
 	uploaderInfo?: UploaderInfoDto;
-	/** 视频时长，单位 ms */
+	/** 视频所有分 P 的总时长，单位毫秒（ms） */
 	duration?: number;
 	/** 视频描述 */
 	description?: string;
@@ -407,7 +409,7 @@ export type SelfVideoItemDto = {
 	watchedCount?: number;
 	/** 创作者 UID */
 	uploaderId?: number;
-	/** 视频时长，单位 ms */
+	/** 视频所有分 P 的总时长，单位毫秒（ms） */
 	duration?: number;
 	/** 视频描述 */
 	description?: string;
@@ -466,6 +468,8 @@ export type VideoAssetUploadResponseDto = {
 	provider?: 'r2' | 'cos';
 	/** 失败原因 */
 	message?: string;
+	/** 视频上传会话已失效或达到未完成会话限额 */
+	code?: 'upload_session_expired' | 'upload_limit_exceeded';
 	/** 投稿或续期时使用的素材标识 */
 	assetId?: string;
 	/** 续传时发现源文件已完成上传 */
@@ -478,6 +482,8 @@ export type VideoAssetUploadResponseDto = {
 	partSize?: number;
 	/** R2 分片上传的分片总数 */
 	partCount?: number;
+	/** 续传时由 R2 确认的已上传分片 */
+	uploadedParts?: VideoAssetUploadPartDto[];
 	/** R2 上传对象的 ETag */
 	etag?: string;
 	/** R2 原片对象大小 */
@@ -511,15 +517,15 @@ export type VideoAssetUploadPartDto = {
 }
 
 /**
- * 获取一个 R2 分片上传链接的结果
+ * 批量获取 R2 分片上传链接的结果
  */
 export type VideoAssetUploadPartResponseDto = {
 	/** 是否成功签发上传链接 */
 	success: boolean;
 	/** 失败原因 */
 	message?: string;
-	/** 当前分片的短期上传地址 */
-	uploadUrl?: string;
+	/** 按分片编号索引的短期上传地址 */
+	uploadUrls?: Record<number, string>;
 }
 
 /**
@@ -544,6 +550,8 @@ export type CompleteVideoAssetResponseDto = {
 	success: boolean;
 	/** 附加的文本消息 */
 	message: string;
+	/** 可以使用同一份分片清单重试确认 */
+	code?: 'upload_confirmation_retryable';
 	/** 视频是否已加入转码队列，封面处理成功时为兼容现有客户端也返回 true */
 	queued?: boolean;
 	/** 转码任务标识 */

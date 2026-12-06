@@ -1,23 +1,27 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { InferSchemaType } from 'mongoose'
+import { ClientSession, InferSchemaType } from 'mongoose'
 import { safeEqualString } from '../common/HashTool.js'
+import { withMongoDBTransaction } from '../common/MongoDBSessionTool.js'
 import { createR2TemporaryCredentials, requireEnvironmentVariable } from '../common/R2StorageTool.js'
 import { BASE_VIDEO_TIER, CURRENT_VIDEO_TIERS, CurrentVideoTierName, isCurrentVideoTier, LEGACY_BASE_VIDEO_TIER } from '../common/VideoTier.js'
 import { findOneAndUpdateWithOperators4MongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { VideoAssetJobSchema } from '../dbPool/schema/VideoAssetJobSchema.js'
 import { VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
 import { syncProgressiveManifest } from './VideoAssetService.js'
+import { logging } from './loggingService.js'
 
 type Job = InferSchemaType<typeof VideoAssetJobSchema.schemaInstance>
 const { schemaInstance, collectionName } = VideoAssetJobSchema
 const assetSchema = VideoAssetSchema.schemaInstance
 const assetCollection = VideoAssetSchema.collectionName
+type Asset = InferSchemaType<typeof assetSchema>
 const IDENTIFIER = /^[A-Za-z0-9_-]{1,128}$/
+const MAX_JOB_ATTEMPTS = 3
 const claimableJobs = (now: number) => ({
 	$or: [
 		{ state: 'queued' },
 		{ state: 'failed', retryAt: { $lte: now } },
-		{ state: 'processing', leaseUntil: { $lte: now } },
+		{ state: 'processing', leaseUntil: { $lte: now }, attempts: { $not: { $gte: MAX_JOB_ATTEMPTS } } },
 	],
 })
 
@@ -85,57 +89,85 @@ const leasePayload = (job: Job): Record<string, unknown> => ({
 	outputPrefix: job.outputPrefix,
 })
 
-const tryClaimCarbonJob = async (tier?: CurrentVideoTierName, preferredSourceKey?: string): Promise<Job | undefined> => {
+const isBaseTier = (tier: Job['tier']): boolean => tier === BASE_VIDEO_TIER || tier === LEGACY_BASE_VIDEO_TIER
+
+const jobAssetFilter = ({ assetId, uploadId }: Job) => ({ assetId, uploadId, kind: 'video' })
+
+const setAssetTierState = (job: Job, state: Job['state'], now: number, session: ClientSession) =>
+	findOneAndUpdateWithOperators4MongoDB<Asset>(
+		jobAssetFilter(job),
+		{ $set: {
+			[`tiers.${job.tier}.state`]: state,
+			...(state === 'processing' ? { [`tiers.${job.tier}.startedAt`]: now } : {}),
+			[`tiers.${job.tier}.updatedAt`]: now,
+			updatedAt: now,
+		} },
+		assetSchema,
+		assetCollection,
+		{ session, preserveError: true },
+	)
+
+const tryClaimCarbonJob = async (tier: CurrentVideoTierName | { $in: CurrentVideoTierName[] }, preferredSourceKey?: string): Promise<Job | undefined> => {
 	const now = Date.now()
-	const eligibility = { ...claimableJobs(now), ...(tier ? { tier } : {}) }
+	const eligibility = { ...claimableJobs(now), tier }
 	const candidates = await selectDataFromMongoDB<Job>(
 		{ ...eligibility, ...(preferredSourceKey ? { sourceKey: preferredSourceKey } : {}) },
 		{ jobId: 1, assetId: 1, uploadId: 1, tier: 1 },
 		schemaInstance,
 		collectionName,
 		{ readPreference: 'primary' },
-		{ createdAt: 1 },
+		{ createdAt: 1, jobId: 1 },
 	)
 	for (const candidate of candidates.result || []) {
-		const leaseId = randomBytes(16).toString('hex')
-		const leaseUntil = now + 90_000
-		const outputPrefix = `dash/${candidate.assetId}/${candidate.uploadId}/${candidate.tier}/${leaseId}/`
-		const updated = await findOneAndUpdateWithOperators4MongoDB<Job>(
-			{
-				jobId: candidate.jobId,
-				...eligibility,
-			},
-			{
-				$set: { state: 'processing', leaseId, leaseUntil, outputPrefix, startedAt: now, updatedAt: now },
-				$unset: { retryAt: 1 },
-				$inc: { attempts: 1 },
-			},
-			schemaInstance,
-			collectionName,
-			{ readPreference: 'primary' },
-		)
-		if (updated.success && updated.result) {
-			await findOneAndUpdateWithOperators4MongoDB<InferSchemaType<typeof VideoAssetSchema.schemaInstance>>(
-				{ assetId: updated.result.assetId, kind: 'video', uploadId: updated.result.uploadId },
-				{ $set: { [`tiers.${updated.result.tier}.state`]: 'processing', [`tiers.${updated.result.tier}.startedAt`]: now, [`tiers.${updated.result.tier}.updatedAt`]: now } },
-				assetSchema,
-				assetCollection,
+		const claimed = await withMongoDBTransaction(async session => {
+			const startedAt = Date.now()
+			const leaseId = randomBytes(16).toString('hex')
+			const leaseUntil = startedAt + 90_000
+			const outputPrefix = `dash/${candidate.assetId}/${candidate.uploadId}/${candidate.tier}/${leaseId}/`
+			const options = { session, preserveError: true }
+			const updated = await findOneAndUpdateWithOperators4MongoDB<Job>(
+				{ ...eligibility, jobId: candidate.jobId },
+				{
+					$set: { state: 'processing', leaseId, leaseUntil, outputPrefix, startedAt, updatedAt: startedAt },
+					$unset: { retryAt: 1 },
+					$inc: { attempts: 1 },
+				},
+				schemaInstance, collectionName, options,
+			)
+			if (!updated.success || !updated.result) {
+				return undefined
+			}
+			await setAssetTierState(updated.result, 'processing', startedAt, session)
+			await findOneAndUpdateWithOperators4MongoDB<Asset>(
+				{ ...jobAssetFilter(updated.result), state: 'queued' },
+				{ $set: { state: 'processing', updatedAt: startedAt } }, assetSchema, assetCollection, options,
 			)
 			return updated.result
+		})
+		if (claimed) {
+			return claimed
 		}
 	}
 	return undefined
 }
 
+const parseCarbonTiers = (header: string): CurrentVideoTierName[] | undefined => {
+	if (!header.trim()) {
+		return [...CURRENT_VIDEO_TIERS]
+	}
+	const tiers = header.split(',').map(tier => tier.trim())
+	return tiers.every(isCurrentVideoTier) ? [...new Set(tiers)] : undefined
+}
+
 /**
- * 领取一个 R2 视频分档任务并写入独占租约，优先使用 worker 已下载的原片。
+ * 领取一个 R2 视频分档任务并写入独占租约，先处理允许的基础档，再尽量复用原片。
  * @param body 可选的原片键提示 sourceKey
  * @param tierHint 可选的 X-Carbon-Tier 请求头值
  * @returns 200 和任务对象、204 或错误状态码
  */
 export const claimCarbonJobService = async (body?: unknown, tierHint = ''): Promise<{ status: number; body?: Record<string, unknown> }> => {
-	const tier = isCurrentVideoTier(tierHint) ? tierHint : undefined
-	if (tierHint && !tier) {
+	const tiers = parseCarbonTiers(tierHint)
+	if (!tiers) {
 		return { status: 400 }
 	}
 	const request = resultBody(body)
@@ -148,10 +180,20 @@ export const claimCarbonJobService = async (body?: unknown, tierHint = ''): Prom
 		|| Array.from(preferredSourceKey).some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127))) {
 		return { status: 400 }
 	}
-	// 原片提示只改变领取顺序。没有符合条件的同源任务时，继续领取队列中的其他任务。
-	const preferred = preferredSourceKey ? await tryClaimCarbonJob(tier, preferredSourceKey) : undefined
-	const claimed = preferred ?? await tryClaimCarbonJob(tier)
-	return claimed ? { status: 200, body: leasePayload(claimed) } : { status: 204 }
+	if (tiers.includes(BASE_VIDEO_TIER)) {
+		const base = await tryClaimCarbonJob(BASE_VIDEO_TIER)
+		if (base) { return { status: 200, body: leasePayload(base) } }
+	}
+	const remaining = tiers.filter(tier => tier !== BASE_VIDEO_TIER)
+	if (preferredSourceKey && remaining.length > 0) {
+		const preferred = await tryClaimCarbonJob({ $in: remaining }, preferredSourceKey)
+		if (preferred) { return { status: 200, body: leasePayload(preferred) } }
+	}
+	for (const tier of remaining) {
+		const claimed = await tryClaimCarbonJob(tier)
+		if (claimed) { return { status: 200, body: leasePayload(claimed) } }
+	}
+	return { status: 204 }
 }
 
 /**
@@ -174,11 +216,82 @@ export const renewCarbonJobService = async (body: unknown): Promise<{ status: nu
 	return updated.success ? { status: 200, body: { leaseUntil } } : { status: 409 }
 }
 
+/**
+ * 释放被中断的任务租约，任务重新排队并归还本次领取次数。
+ * @param body 任务 ID 和租约 ID
+ * @returns 204、409 或参数错误状态码
+ */
+export const releaseCarbonJobService = async (body: unknown): Promise<{ status: number }> => {
+	const value = resultBody(body)
+	if (!value || typeof value.jobId !== 'string' || typeof value.leaseId !== 'string' || !IDENTIFIER.test(value.jobId) || !IDENTIFIER.test(value.leaseId)) {
+		return { status: 400 }
+	}
+	const { jobId, leaseId } = value
+	return withMongoDBTransaction(async session => {
+		const now = Date.now()
+		const released = await findOneAndUpdateWithOperators4MongoDB<Job>(
+			{ jobId, leaseId, state: 'processing' },
+			{
+				$set: { state: 'queued', updatedAt: now },
+				$unset: { leaseId: 1, leaseUntil: 1, outputPrefix: 1 },
+				$inc: { attempts: -1 },
+			},
+			schemaInstance, collectionName, { session, preserveError: true },
+		)
+		if (!released.result) {
+			return { status: 409 }
+		}
+		await setAssetTierState(released.result, 'queued', now, session)
+		return { status: 204 }
+	})
+}
+
+const markBaseAssetFailed = async (job: Job, now: number, session: ClientSession): Promise<void> => {
+	if (isBaseTier(job.tier)) {
+		await findOneAndUpdateWithOperators4MongoDB<Asset>(
+			{ ...jobAssetFilter(job), state: { $ne: 'ready' } },
+			{ $set: { state: 'failed', updatedAt: now } },
+			assetSchema, assetCollection, { session, preserveError: true },
+		)
+	}
+}
+
+/**
+ * 回收已用尽领取次数且仍未回报的任务，并同步素材状态。
+ * @param stillOwnsLease 检查本轮调度租约仍有效
+ * @returns 完成回收的 Promise
+ */
+export const failExhaustedCarbonJobsService = async (stillOwnsLease: () => boolean): Promise<void> => {
+	const now = Date.now()
+	const expired = { state: 'processing', leaseUntil: { $lte: now }, attempts: { $gte: MAX_JOB_ATTEMPTS } }
+	const candidates = await selectDataFromMongoDB<Job>(
+		expired, { jobId: 1 }, schemaInstance, collectionName, { readPreference: 'primary' },
+	)
+	for (const { jobId } of candidates.result ?? []) {
+		if (!stillOwnsLease()) { return }
+		await withMongoDBTransaction(async session => {
+			if (!stillOwnsLease()) { return }
+			const updated = await findOneAndUpdateWithOperators4MongoDB<Job>(
+				{ ...expired, jobId },
+				{
+					$set: { state: 'failed', error: { code: 'lease_exhausted', retryable: false }, updatedAt: now },
+					$unset: { leaseUntil: 1, retryAt: 1 },
+				},
+				schemaInstance, collectionName, { session, preserveError: true },
+			)
+			if (updated.result) {
+				await setAssetTierState(updated.result, 'failed', now, session)
+				await markBaseAssetFailed(updated.result, now, session)
+			}
+		})
+	}
+}
+
 const CARBON_CREDENTIAL_TTL_SECONDS = 3600
 
 /**
  * 为仍然有效的租约签发 R2 临时凭证：只读当前任务原片、只写本次租约的 DASH 前缀。
- * Worker 不再持有长期 R2 密钥，凭证过期或租约结束后无法继续访问存储。
+ * Worker 不再持有长期 R2 密钥，且必须持有有效租约才能续领凭证。
  * @param body 任务 ID 和租约 ID
  * @returns 200 和凭证、409 或参数错误状态码
  */
@@ -209,7 +322,7 @@ export const issueCarbonJobCredentialsService = async (body: unknown): Promise<{
 	})
 	const output = createR2TemporaryCredentials({
 		bucket: requireEnvironmentVariable('VIDEO_R2_DASH_BUCKET'),
-		actions: ['PutObject'],
+		actions: ['PutObject', 'CreateMultipartUpload', 'UploadPart', 'CompleteMultipartUpload', 'AbortMultipartUpload'],
 		prefixPaths: [job.outputPrefix],
 		ttlSeconds: CARBON_CREDENTIAL_TTL_SECONDS,
 	})
@@ -235,7 +348,7 @@ export const reportCarbonJobService = async (body: unknown): Promise<{ status: n
 	if (!job) {
 		return { status: 409 }
 	}
-	const isBaseTier = job.tier === BASE_VIDEO_TIER || job.tier === LEGACY_BASE_VIDEO_TIER
+	const baseTier = isBaseTier(job.tier)
 	const requestDigest = digest(value)
 	if (job.resultDigest === requestDigest) {
 		return { status: 204 }
@@ -243,7 +356,9 @@ export const reportCarbonJobService = async (body: unknown): Promise<{ status: n
 	if (job.state !== 'processing' || job.leaseId !== value.leaseId || !job.leaseUntil || job.leaseUntil <= Date.now()) {
 		return { status: 409 }
 	}
-	const update: Record<string, unknown> = { state: status, resultDigest: requestDigest, updatedAt: Date.now(), leaseUntil: undefined }
+	const now = Date.now()
+	const update: Record<string, unknown> = { state: status, resultDigest: requestDigest, updatedAt: now }
+	let permanentFailure = false
 	if (status === 'ready') {
 		if (typeof value.durationMs !== 'number' || !Number.isSafeInteger(value.durationMs) || value.durationMs <= 0
 			|| !validKey(value.manifestKey, job.outputPrefix || '') || !Array.isArray(value.objectKeys)
@@ -255,43 +370,54 @@ export const reportCarbonJobService = async (body: unknown): Promise<{ status: n
 		update.manifestKey = value.manifestKey
 		update.objectKeys = value.objectKeys
 	} else if (status === 'skipped') {
-		if (isBaseTier || value.reason !== 'source_resolution') {
+		if (baseTier || value.reason !== 'source_resolution') {
 			return { status: 400 }
 		}
 		update.error = { code: 'source_resolution', retryable: false }
 	} else {
-		if (!value.error || typeof value.error !== 'object' || typeof (value.error as Record<string, unknown>).code !== 'string') {
+		const error = resultBody(value.error)
+		if (typeof error?.code !== 'string') {
 			return { status: 400 }
 		}
-		update.error = value.error
-		if ((value.error as Record<string, unknown>).retryable === true && (job.attempts ?? 1) < 3) {
-			update.retryAt = Date.now() + 60_000
+		permanentFailure = error.retryable !== true || (job.attempts ?? 1) >= MAX_JOB_ATTEMPTS
+		update.error = { ...error, retryable: !permanentFailure }
+		if (!permanentFailure) {
+			update.retryAt = now + 60_000
 		}
 	}
-	const saved = await findOneAndUpdateWithOperators4MongoDB<Job>(
-		{ jobId: value.jobId, leaseId: value.leaseId, state: 'processing', leaseUntil: { $gt: Date.now() } },
-		{ $set: update },
-		schemaInstance,
-		collectionName,
-	)
-	if (!saved.success || !saved.result) { return { status: 409 } }
-	const tier = job.tier
-	const tierState = status === 'ready' ? 'ready' : status === 'skipped' ? 'skipped' : 'failed'
-	const assetUpdate: Record<string, unknown> = {
-		[`tiers.${tier}.state`]: tierState,
-		[`tiers.${tier}.updatedAt`]: Date.now(),
-	}
-	if (status === 'ready' && typeof value.durationMs === 'number' && isBaseTier) {
-		assetUpdate.durationMs = value.durationMs
-	}
-	const assetResult = await findOneAndUpdateWithOperators4MongoDB<InferSchemaType<typeof VideoAssetSchema.schemaInstance>>(
-		{ assetId: job.assetId, kind: 'video', uploadId: job.uploadId },
-		{ $set: assetUpdate, $inc: { manifestRevision: 1 } },
-		assetSchema,
-		assetCollection,
-	)
-	if (assetResult.success && assetResult.result && status === 'ready') {
-		await syncProgressiveManifest(job.assetId, job.uploadId, assetResult.result)
+	const { jobId, leaseId } = value
+	const result = await withMongoDBTransaction(async session => {
+		const options = { session, preserveError: true }
+		const saved = await findOneAndUpdateWithOperators4MongoDB<Job>(
+			{ jobId, leaseId, state: 'processing', leaseUntil: { $gt: Date.now() } },
+			{ $set: update, $unset: { leaseUntil: 1, ...('retryAt' in update ? {} : { retryAt: 1 }) } },
+			schemaInstance, collectionName, options,
+		)
+		if (!saved.result) {
+			const latest = await selectDataFromMongoDB<Job>({ jobId }, { resultDigest: 1 }, schemaInstance, collectionName, options)
+			return { accepted: latest.result?.[0]?.resultDigest === requestDigest }
+		}
+		const assetResult = await findOneAndUpdateWithOperators4MongoDB<Asset>(
+			jobAssetFilter(job),
+			{
+				$set: {
+					[`tiers.${job.tier}.state`]: status,
+					[`tiers.${job.tier}.updatedAt`]: now,
+					updatedAt: now,
+					...(status === 'ready' && baseTier ? { durationMs: value.durationMs } : {}),
+				},
+				$inc: { manifestRevision: 1 },
+			},
+			assetSchema, assetCollection, options,
+		)
+		if (permanentFailure) {
+			await markBaseAssetFailed(job, now, session)
+		}
+		return { accepted: true, asset: assetResult.result }
+	})
+	if (!result.accepted) { return { status: 409 } }
+	if (result.asset && status === 'ready' && !await syncProgressiveManifest(job.assetId, job.uploadId, result.asset)) {
+		logging('WARN', 'DASH 主清单将在后台补写', undefined, { assetId: job.assetId, uploadId: job.uploadId }, { recordingLogs: false })
 	}
 	return { status: 204 }
 }
@@ -299,7 +425,7 @@ export const reportCarbonJobService = async (body: unknown): Promise<{ status: n
 /**
  * 校验 Carbon Bearer 凭证并路由任务操作。
  * @param bearer Authorization 请求头
- * @param action claim、renew、credentials 或 result
+ * @param action claim、renew、release、credentials 或 result
  * @param body 请求体
  * @param tierHint 领取时可选的 X-Carbon-Tier 请求头值
  * @returns HTTP 状态码及可选响应体
@@ -313,6 +439,9 @@ export const updateCarbonJobService = async (bearer: string, action: string, bod
 	}
 	if (action === 'renew') {
 		return renewCarbonJobService(body)
+	}
+	if (action === 'release') {
+		return releaseCarbonJobService(body)
 	}
 	if (action === 'result') {
 		return reportCarbonJobService(body)

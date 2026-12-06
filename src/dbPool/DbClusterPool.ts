@@ -2,8 +2,10 @@ import { ReadPreferenceMode } from 'mongodb'
 import mongoose, { AnyKeys, ClientSession, FilterQuery, InferSchemaType, Model, PipelineStage, Schema, UpdateQuery, UpdateWithAggregationPipeline } from 'mongoose'
 import { DbPoolResultsType, DbPoolResultType, OrderByType, QueryType, SelectType, UpdateResultType, UpdateType } from './DbClusterPoolTypes.js'
 import { SequenceValueSchema } from './schema/SequenceSchema.js'
+import { SchedulerLeaseSchema } from './schema/SchedulerLeaseSchema.js'
 import { UserInfoSchema, UserTotpAuthenticatorSchema } from './schema/UserSchema.js'
 import { VideoAssetSchema } from './schema/VideoAssetSchema.js'
+import { VideoAssetJobSchema } from './schema/VideoAssetJobSchema.js'
 import { logging } from '../service/loggingService.js'
 
 /**
@@ -127,8 +129,10 @@ export const connectMongoDBCluster = async (): Promise<void> => {
 			mongoose.model(UserInfoSchema.collectionName, UserInfoSchema.schemaInstance)
 			// 用户 TOTP 认证集合需要提前注册，否则执行事务时会出错。
 			mongoose.model(UserTotpAuthenticatorSchema.collectionName, UserTotpAuthenticatorSchema.schemaInstance)
-			// 视频素材集合需要保证 assetId 唯一索引在启动时创建完成。
-			await mongoose.model(VideoAssetSchema.collectionName, VideoAssetSchema.schemaInstance).createIndexes()
+			// 调度与上传依赖这些集合及其唯一索引，启动前确保已创建。
+			await Promise.all([VideoAssetSchema, VideoAssetJobSchema, SchedulerLeaseSchema].map(async ({ collectionName, schemaInstance }) => {
+				await mongoose.model(collectionName, schemaInstance).createIndexes()
+			}))
 
 			console.info('MongoDB Cluster Connect successfully!\n')
 		} catch (error) {
@@ -463,11 +467,11 @@ export const findOneAndUpdateData4MongoDB = async <T, P = DbPoolOptionsMarkerTyp
  * 与普通更新函数不同，这里不会再包装 $set，也不会在未匹配时插入记录。
  * 事务调用应指定 preserveError，以便驱动识别原始错误并重试。
  */
-export const findOneAndUpdateWithOperators4MongoDB = async <T, P = DbPoolOptionsMarkerType>(where: FilterQuery<T>, update: UpdateQuery<T> | UpdateWithAggregationPipeline, schema: Schema<T>, collectionName: string, options?: RetryableDbPoolOptions<T, P>): Promise<DbPoolResultType<T>> => {
+export const findOneAndUpdateWithOperators4MongoDB = async <T, P = DbPoolOptionsMarkerType>(where: FilterQuery<T>, update: UpdateQuery<T> | UpdateWithAggregationPipeline, schema: Schema<T>, collectionName: string, options?: RetryableDbPoolOptions<T, P> & { upsert?: boolean }): Promise<DbPoolResultType<T>> => {
 	try {
 		const mongoModel: Model<T> = mongoose.models[collectionName] ?? mongoose.model<T>(collectionName, schema)
 		const updated = await mongoModel.findOneAndUpdate(where, update, {
-			...getMongoDBQueryOptions(options), new: true, upsert: false,
+			...getMongoDBQueryOptions(options), new: true, upsert: options?.upsert ?? false,
 		})
 		if (!updated) { return { success: false, message: '未匹配到可更新的记录' } }
 		return { success: true, message: '数据原子更新成功', result: updated.toObject() as T }

@@ -1,4 +1,14 @@
-import { AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMultipartUploadCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client, UploadPartCommand } from '@aws-sdk/client-s3'
+import {
+	AbortMultipartUploadCommand,
+	CompleteMultipartUploadCommand,
+	CreateMultipartUploadCommand,
+	GetObjectCommand,
+	HeadObjectCommand,
+	ListPartsCommand,
+	PutObjectCommand,
+	S3Client,
+	UploadPartCommand,
+} from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { createHash, createHmac } from 'node:crypto'
 
@@ -84,6 +94,45 @@ export const createR2MultipartUpload = async ({ bucket, key, allowedPrefix }: R2
 export const abortR2MultipartUpload = async ({ bucket, key, allowedPrefix }: R2ObjectLocation, uploadId: string): Promise<void> => {
 	assertR2ObjectKey(key, allowedPrefix)
 	await client().send(new AbortMultipartUploadCommand({ Bucket: bucket, Key: key, UploadId: uploadId }))
+}
+
+/** R2 分片上传会话已不存在或已经结束。 */
+export class R2UploadSessionExpiredError extends Error {}
+
+/**
+ * 分页读取 R2 中已上传的分片。会话不存在时抛出 R2UploadSessionExpiredError。
+ * @param location 目标对象定位信息
+ * @param uploadId R2 分片上传会话 ID
+ * @returns 已上传分片的编号和 ETag
+ */
+export const listR2UploadedParts = async ({ bucket, key, allowedPrefix }: R2ObjectLocation, uploadId: string): Promise<R2UploadPart[]> => {
+	assertR2ObjectKey(key, allowedPrefix)
+	const parts: R2UploadPart[] = []
+	let marker: string | undefined
+	try {
+		while (true) {
+			const result = await client().send(new ListPartsCommand({ Bucket: bucket, Key: key, UploadId: uploadId, PartNumberMarker: marker }))
+			for (const { PartNumber, ETag } of result.Parts ?? []) {
+				const etag = ETag?.replace(/^"(.*)"$/, '$1').toLowerCase()
+				if (typeof PartNumber !== 'number' || !Number.isSafeInteger(PartNumber) || PartNumber < 1 || !etag || !/^[a-f0-9]{32}$/.test(etag)) {
+					throw new Error('R2 返回的分片元数据无效')
+				}
+				parts.push({ partNumber: PartNumber, etag })
+			}
+			if (!result.IsTruncated) {
+				return parts
+			}
+			if (!result.NextPartNumberMarker || result.NextPartNumberMarker === marker) {
+				throw new Error('R2 未返回后续分片页码')
+			}
+			marker = result.NextPartNumberMarker
+		}
+	} catch (error) {
+		if (error instanceof Error && error.name === 'NoSuchUpload') {
+			throw new R2UploadSessionExpiredError('R2 分片上传会话已失效', { cause: error })
+		}
+		throw error
+	}
 }
 
 /**

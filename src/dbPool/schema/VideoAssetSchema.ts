@@ -41,6 +41,10 @@ const schema = {
 	boundVideoId: Number,
 	/** 素材整体处理状态 - 非空 */
 	state: { type: String, enum: ['uploading', 'queued', 'processing', 'failed', 'ready'], required: true },
+	/** 素材创建时间（Unix 毫秒时间戳） */
+	createdAt: Number,
+	/** 素材最近状态变更时间（Unix 毫秒时间戳） */
+	updatedAt: Number,
 	/** 封面 COS 桶名。视频素材使用 sourceBucket。 */
 	bucket: String,
 	/** 封面 COS 对象键。视频素材使用 sourceKey。 */
@@ -96,3 +100,6 @@ export const VideoAssetSchema = {
 	/** Mongoose Schema 实例 */
 	schemaInstance: new Schema(schema),
 }
+
+VideoAssetSchema.schemaInstance.index({ ownerUUID: 1, kind: 1, state: 1, createdAt: -1 })
+VideoAssetSchema.schemaInstance.index({ kind: 1, state: 1, updatedAt: -1 })

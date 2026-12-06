@@ -42,7 +42,7 @@ import {
 	getUserBootstrapDataByHintController,
 } from '../controller/UserController.js'
 import { adminDeleteVideoCommentController, cancelVideoCommentDownvoteController, cancelVideoCommentUpvoteController, deleteSelfVideoCommentController, emitVideoCommentController, emitVideoCommentDownvoteController, emitVideoCommentUpvoteController, getVideoCommentListByKvidController } from '../controller/VideoCommentController.js'
-import { approvePendingReviewVideoController, checkVideoExistController, completeVideoAssetController, deleteSelfVideoController, deleteVideoByKvidController, editVideoController, getPendingReviewVideoController, getSelfVideosController, getThumbVideoController, getVideoAssetUploadPartController, getVideoByKvidController, getVideoByUidController, getVideoManifestController, issueVideoAssetUploadController, searchVideoByKeywordController, searchVideoByVideoTagIdController, updateVideoAssetJobController, uploadVideoController, uploaderGetVideoByKvidController } from '../controller/VideoController.js'
+import { approvePendingReviewVideoController, checkVideoExistController, completeVideoAssetController, deleteSelfVideoController, deleteVideoByKvidController, editVideoController, getPendingReviewVideoController, getSelfVideosController, getThumbVideoController, getVideoAssetUploadPartController, getVideoByKvidController, getVideoByUidController, getVideoManifestController, issueVideoAssetUploadController, refreshVideoAssetLinkController, searchVideoByKeywordController, searchVideoByVideoTagIdController, updateVideoAssetJobController, uploadVideoController, uploaderGetVideoByKvidController } from '../controller/VideoController.js'
 import { createVideoTagController, getVideoTagByTagIdController, searchVideoTagController } from '../controller/VideoTagController.js'
 import { emitVideoUpvoteController, cancelVideoUpvoteController, emitVideoDownvoteController, cancelVideoDownvoteController } from '../controller/VideoVoteController.js'
 import { adminGetUserRolesByUidController, adminUpdateUserRoleController, createRbacApiPathController, createRbacRoleController, deleteRbacApiPathController, deleteRbacRoleController, getRbacApiPathController, getRbacRoleController, updateApiPathPermissionsForRoleController } from '../controller/RbacController.js'
@@ -474,11 +474,13 @@ router.post('/video/search/tag', searchVideoByVideoTagIdController) // 根据 TA
 // }
 
 router.post('/video/asset/upload', issueVideoAssetUploadController) // 获取 R2 视频或 COS 封面上传凭证
-router.post('/video/asset/:assetId/part', getVideoAssetUploadPartController) // 签发 R2 单个原片分片的上传地址
+router.post('/video/asset/:assetId/part', getVideoAssetUploadPartController) // 批量签发 R2 原片分片的上传地址
 router.get('/video/asset/:assetId/manifest', getVideoManifestController) // 获取带腾讯云 CDN Type D 分片签名的主 MPD
+router.get('/video/asset/:assetId/refresh', refreshVideoAssetLinkController) // 刷新当前用户可播放的 MPD 地址
 router.post('/video/asset/:assetId/complete', completeVideoAssetController) // 确认视频后入队，或生成封面 JPEG
 router.post('/video/asset/carbon/jobs/claim', updateVideoAssetJobController) // Carbon 领取 R2 视频分档任务
 router.post('/video/asset/carbon/jobs/renew', updateVideoAssetJobController) // Carbon 续租
+router.post('/video/asset/carbon/jobs/release', updateVideoAssetJobController) // Carbon 释放租约
 router.post('/video/asset/carbon/jobs/result', updateVideoAssetJobController) // Carbon 回报分档结果
 router.post('/video/asset/carbon/jobs/credentials', updateVideoAssetJobController) // Carbon 获取当前租约的 R2 临时凭证
 

@@ -16,16 +16,18 @@ const SERVER_LISTEN_HOST = process.env.SERVER_LISTEN_HOST || undefined
 const SERVER_ENV = process.env.SERVER_ENV
 
 const app = new Koa()
+const allowedOrigins = new Set((process.env.CORS_ALLOWED_ORIGINS ?? '').split(',').map(origin => origin.trim()).filter(Boolean))
 
 // 配置程序 // WARN 注意：顺序很重要
 app
+	.use(cors({
+		origin: ctx => allowedOrigins.has(ctx.get('Origin')) ? ctx.get('Origin') : '',
+		credentials: true, // 允许跨域，并且允许保存跨域的 Cookie
+	}))
 	.use(elasticsearchMiddleware) // 为 ctx 附加 elasticsearchClient（elasticsearch 集群连接客户端）属性
 	.use(bodyParser()) // 解析请求体
 	.use(router.routes()) // 使用 koa-router
 	.use(router.allowedMethods()) // 自动处理 405 / 501，返回可以接受的 HTTP 方法
-	.use(cors({
-		credentials: true, // 允许跨域，并且允许保存跨域的 Cookie
-	}))
 
 // 连接 MongoDB
 await connectMongoDBCluster().catch(error => {

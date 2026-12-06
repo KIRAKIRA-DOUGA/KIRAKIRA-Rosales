@@ -771,7 +771,7 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 			return {
 				success: true,
 				message: '视频页 - 获取视频成功',
-				video: { ...video, videoPart: await getVideoPartLinksService(publicParts) },
+				video: { ...video, videoPart: await getVideoPartLinksService(publicParts, !isBlockedByOther) },
 				isBlocked: false,
 				isBlockedByOther,
 				isHidden,

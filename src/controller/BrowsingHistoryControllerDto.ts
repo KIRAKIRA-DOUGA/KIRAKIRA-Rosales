@@ -53,7 +53,7 @@ export type GetUserBrowsingHistoryWithFilterResponseDto = {
 	success: boolean;
 	/** 附加的文本消息 */
 	message?: string;
-	/** 如果成功，返回创建的这个浏览历史数据 */
+	/** 浏览历史与对应的视频信息，视频时长以毫秒为单位 */
 	result?: (
 		& BrowsingHistory
 		& {

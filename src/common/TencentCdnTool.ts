@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 
-const DEFAULT_CDN_URL_TTL_SECONDS = 3600
+const DEFAULT_CDN_URL_TTL_SECONDS = 14_400
 
 const tencentCdnOrigin = (): string => {
 	const value = process.env.VIDEO_CDN_ORIGIN || ''

@@ -1,4 +1,4 @@
-import { completeVideoAssetService, getSignedManifestService, getVideoAssetUploadPartService, issueVideoAssetUploadService } from '../service/VideoAssetService.js'
+import { completeVideoAssetService, getSignedManifestService, getVideoAssetUploadPartService, issueVideoAssetUploadService, refreshVideoAssetLinkService } from '../service/VideoAssetService.js'
 import { updateCarbonJobService } from '../service/CarbonJobService.js'
 import { isPassRbacCheck } from '../service/RbacService.js'
 import { checkUserTokenByUuidService } from '../service/UserService.js'
@@ -361,10 +361,10 @@ export const issueVideoAssetUploadController = async (ctx: koaCtx, next: koaNext
 }
 
 /**
- * 为有投稿权限的用户签发原片分片的上传地址。
- * @param ctx 含会话、素材 ID、上传代次和分片编号的请求
+ * 为有投稿权限的用户批量签发原片分片的上传地址。
+ * @param ctx 含会话、素材 ID、上传代次和分片编号列表的请求
  * @param next 后续中间件
- * @returns 写入分片预签名地址
+ * @returns 写入按分片编号索引的预签名地址
  */
 export const getVideoAssetUploadPartController = async (ctx: koaCtx, next: koaNext): Promise<void> => {
 	const uuid = ctx.cookies.get('uuid')
@@ -413,13 +413,13 @@ export const completeVideoAssetController = async (ctx: koaCtx, next: koaNext): 
 }
 
 /**
- * 处理 Carbon 分档任务的领取、续租和结果回报
+ * 处理 Carbon 分档任务的领取、续租、释放、凭证申请和结果回报
  * @param ctx 携带 Carbon Bearer 凭证和任务数据的请求
  * @param next 后续中间件
  * @returns 写入领取或处理结果的状态码
  */
 export const updateVideoAssetJobController = async (ctx: koaCtx, next: koaNext): Promise<void> => {
-	const action = ['claim', 'renew', 'result', 'credentials'].find(name => ctx.path.endsWith(`/${name}`)) ?? ''
+	const action = ['claim', 'renew', 'release', 'result', 'credentials'].find(name => ctx.path.endsWith(`/${name}`)) ?? ''
 	const response = await updateCarbonJobService(ctx.get('Authorization'), action, ctx.request.body, ctx.get('X-Carbon-Tier'))
 	ctx.status = response.status
 	if (response.body) {
@@ -446,5 +446,21 @@ export const getVideoManifestController = async (ctx: koaCtx, next: koaNext): Pr
 		ctx.set('Cache-Control', 'private, no-store')
 		ctx.body = manifest
 	}
+	await next()
+}
+
+/**
+ * 为有权观看的请求重新签发分 P 的清单地址。
+ * @param ctx 含素材 ID、稿件 ID 和可选登录会话的请求
+ * @param next 后续中间件
+ * @returns 写入清单地址或错误状态码
+ */
+export const refreshVideoAssetLinkController = async (ctx: koaCtx, next: koaNext): Promise<void> => {
+	const assetId = typeof ctx.params.assetId === 'string' ? ctx.params.assetId : ''
+	const videoId = typeof ctx.query.videoId === 'string' && /^\d+$/.test(ctx.query.videoId) ? Number(ctx.query.videoId) : NaN
+	ctx.set('Cache-Control', 'private, no-store')
+	const { status, link } = await refreshVideoAssetLinkService(assetId, videoId, ctx.cookies.get('uuid'), ctx.cookies.get('token'))
+	ctx.status = status
+	if (link) { ctx.body = { link } }
 	await next()
 }
