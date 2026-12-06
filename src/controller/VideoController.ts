@@ -187,6 +187,22 @@ export const searchVideoByVideoTagIdController = async (ctx: koaCtx, next: koaNe
 }
 
 /**
+ * 删除当前投稿者自己的视频或撤回待审核稿件
+ * @param ctx 包含视频 ID 和登录凭据的请求上下文
+ * @param next 后续中间件
+ * @returns 将删除结果写入响应
+ */
+export const deleteSelfVideoController = async (ctx: koaCtx, next: koaNext) => {
+	const uuid = ctx.cookies.get('uuid')
+	const token = ctx.cookies.get('token')
+	const data = ctx.request.body as Partial<DeleteVideoRequestDto>
+	const request: DeleteVideoRequestDto = { videoId: data?.videoId ?? -1 }
+
+	ctx.body = await deleteVideoByKvidService(request, uuid, token, ctx.elasticsearchClient, { onlyOwn: true })
+	await next()
+}
+
+/**
  * 根据视频 ID 删除视频
  * @param ctx context
  * @param next context
