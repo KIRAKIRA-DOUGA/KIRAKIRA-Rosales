@@ -620,7 +620,7 @@ export const getVideoByUidRequestService = async (getVideoByUidRequest: GetVideo
 }
 
 /**
- * 根据关键字搜索视频，并补充标签名称匹配的公开视频
+ * 根据关键字搜索已公开的视频，按 Elasticsearch 相关度返回结果
  * @param searchVideoByKeywordRequest 请求参数，搜索的关键字
  * @param client Elasticsearch 连接客户端
  * @returns 搜索视频的请求结果
@@ -632,34 +632,26 @@ export const searchVideoByKeywordService = async (searchVideoByKeywordRequest: S
 			return { success: false, message: '搜索视频失败，必要参数为空', ...empty }
 		}
 		const { indexName, schema } = VideoDocument
-		const query = { query_string: { query: searchVideoByKeywordRequest.keyword } }
+		const query = { query_string: {
+			query: searchVideoByKeywordRequest.keyword,
+			fields: Object.keys(schema),
+			lenient: true, // 同时搜索数值型 KVID 和文本字段，文字关键词仍可匹配标题等字段。
+		} }
 		const hits = await searchDataFromElasticsearchCluster(client, indexName, schema, query)
 		if (!hits.success) {
 			return { success: false, message: '搜索索引查询失败', ...empty }
 		}
-		const ids = [...new Set((hits.result ?? []).map(hit => hit.kvid))]
-		const keyword = searchVideoByKeywordRequest.keyword.trim()
-		const namePattern = new RegExp(keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')
-		type VideoTag = InferSchemaType<typeof VideoTagSchema.schemaInstance>
-		const tagNameWhere: QueryType<VideoTag> = { 'tagNameList.tagName.name': { $regex: namePattern } }
-		const tagIdSelect: SelectType<VideoTag> = { tagId: 1 }
-		const tags = await selectDataFromMongoDB<VideoTag>(
-			tagNameWhere, tagIdSelect, VideoTagSchema.schemaInstance, VideoTagSchema.collectionName,
-		)
-		if (!tags.success || !tags.result) {
-			return { success: false, message: '读取标签搜索结果失败', ...empty }
-		}
-		const tagIds = tags.result.map(tag => tag.tagId)
-		if (!ids.length && !tagIds.length) {
+		const videoIds = [...new Set((hits.result ?? []).map(hit => hit.kvid))]
+		if (!videoIds.length) {
 			return { success: true, message: '搜索成功，结果为空', ...empty }
 		}
 
-		// 优先按搜索索引的相关度排序，再用匹配标签的公开视频补满一页。
+		// MongoDB 的 $in 不保留传入顺序，按搜索结果中的位置恢复相关度排序。
 		type SearchVideo = SearchVideoByKeywordResponseDto['videos'][number]
 		const rows = await selectDataByAggregateFromMongoDB<SearchVideo>(VideoSchema.schemaInstance, VideoSchema.collectionName, [
-			{ $match: { pendingReview: false, $or: [{ videoId: { $in: ids } }, { videoTagIds: { $in: tagIds } }] } },
-			{ $set: { textHit: { $in: ['$videoId', ids] }, textOrder: { $indexOfArray: [ids, '$videoId'] } } },
-			{ $sort: { textHit: -1, textOrder: 1, videoId: 1 } },
+			{ $match: { pendingReview: false, videoId: { $in: videoIds } } },
+			{ $set: { searchOrder: { $indexOfArray: [videoIds, '$videoId'] } } },
+			{ $sort: { searchOrder: 1 } },
 			{ $lookup: { from: 'user-infos', localField: 'uploaderUUID', foreignField: 'UUID', as: 'author' } },
 			{ $unwind: '$author' },
 			{ $limit: 10 }, // 与 Elasticsearch 默认返回条数一致
