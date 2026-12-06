@@ -63,7 +63,8 @@ export const checkUserByRbac = async (params: CheckUserRbacParams, token: string
  */
 export const isPassRbacCheck = async (params: CheckUserRbacParams, ctx: koaCtx): Promise<boolean> => {
 	try {
-		const rbacCheckResult = await checkUserByRbac(params, ctx.cookies.get('token'))
+		const token = ctx.cookies.get('token')
+		const rbacCheckResult = await checkUserByRbac(params, token)
 		const { status: rbacStatus, message: rbacMessage } = rbacCheckResult
 		if (rbacStatus !== 200) {
 			ctx.status = rbacStatus
@@ -544,18 +545,22 @@ export const getRbacRoleService = async (getRbacRoleRequest: GetRbacRoleRequestD
  * @returns 为角色更新 API 路径权限的请求响应
  */
 export const updateApiPathPermissionsForRoleService = async (updateApiPathPermissionsForRoleRequest: UpdateApiPathPermissionsForRoleRequestDto, uuid: string, token: string): Promise<UpdateApiPathPermissionsForRoleResponseDto> => {
-	let session: Awaited<ReturnType<typeof createAndStartSession>> = false
+	if (!checkUpdateApiPathPermissionsForRoleRequest(updateApiPathPermissionsForRoleRequest)) {
+		logging('ERROR', '为角色更新 API 路径权限失败，参数不合法')
+		return { success: false, message: '为角色更新 API 路径权限失败，参数不合法' }
+	}
+
+	if (!(await checkUserTokenByUuidService(uuid, token)).success) {
+		logging('ERROR', '为角色更新 API 路径权限失败，用户 Token 校验未通过')
+		return { success: false, message: '为角色更新 API 路径权限失败，用户 Token 校验未通过' }
+	}
+
+	const session = await createAndStartSession()
+	if (!session) {
+		return { success: false, message: '更新角色权限失败，请稍后再试' }
+	}
+
 	try {
-		if (!checkUpdateApiPathPermissionsForRoleRequest(updateApiPathPermissionsForRoleRequest)) {
-			logging('ERROR', '为角色更新 API 路径权限失败，参数不合法')
-			return { success: false, message: '为角色更新 API 路径权限失败，参数不合法' }
-		}
-
-		if (!(await checkUserTokenByUuidService(uuid, token)).success) {
-			logging('ERROR', '为角色更新 API 路径权限失败，用户 Token 校验未通过')
-			return { success: false, message: '为角色更新 API 路径权限失败，用户 Token 校验未通过' }
-		}
-
 		const { roleName, apiPathPermissions } = updateApiPathPermissionsForRoleRequest
 		const uniqueApiPathPermissions = [...new Set(apiPathPermissions)]
 
@@ -570,19 +575,16 @@ export const updateApiPathPermissionsForRoleService = async (updateApiPathPermis
 			apiPath: 1,
 		}
 
-		session = await createAndStartSession()
-		if (!session) {
-			return { success: false, message: '更新角色权限失败，请稍后再试' }
-		}
-
 		const checkApiPathPermissionsCountResult = await selectDataFromMongoDB<RbacApiList>(checkApiPathPermissionsCountWhere, checkApiPathPermissionsCountSelect, rbacApiSchemaInstance, rbacApiCollectionName, { session })
 
 		if (!checkApiPathPermissionsCountResult.success) {
+			await abortAndEndSession(session)
 			logging('ERROR', '为角色更新 API 路径权限失败，检查 API 路径失败')
 			return { success: false, message: '为角色更新 API 路径权限失败，检查 API 路径失败' }
 		}
 
 		if (checkApiPathPermissionsCountResult.result.length !== uniqueApiPathPermissions.length) {
+			await abortAndEndSession(session)
 			logging('ERROR', '为角色更新 API 路径权限失败，检查 API 路径未通过，可能是因为将一个不存在的路径添加到角色中')
 			return { success: false, message: '为角色更新 API 路径权限失败，检查 API 路径未通过，可能是因为将一个不存在的路径添加到角色中' }
 		}
@@ -615,21 +617,17 @@ export const updateApiPathPermissionsForRoleService = async (updateApiPathPermis
 		const updateApiPathPermissions4Role = await findOneAndUpdateData4MongoDB<RbacRole>(updateApiPathPermissions4RoleWhere, updateApiPathPermissions4RoleData, _rbacRoleSchemaInstance, rbacRoleCollectionName, { session, projection: roleFields }, false)
 
 		if (!updateApiPathPermissions4Role.success || !updateApiPathPermissions4Role.result) {
+			await abortAndEndSession(session)
 			logging('ERROR', '为角色更新 API 路径权限失败，更新失败')
 			return { success: false, message: '为角色更新 API 路径权限失败，更新失败' }
 		}
 
-		const completedSession = session
-		session = false
-		await commitAndEndSession(completedSession)
+		await commitAndEndSession(session)
 		return { success: true, message: '为角色更新 API 路径权限成功', result: updateApiPathPermissions4Role.result }
 	} catch (error) {
 		logging('ERROR', '为角色更新 API 路径权限时出错，未知错误：', error)
+		await abortAndEndSession(session).catch(abortError => logging('ERROR', '为角色更新 API 路径权限失败后回滚事务出错', abortError))
 		return { success: false, message: '为角色更新 API 路径权限时出错，未知错误' }
-	} finally {
-		if (session) {
-			await abortAndEndSession(session)
-		}
 	}
 }
 
@@ -865,7 +863,7 @@ const checkGetRbacRoleRequest = (_getRbacRoleRequest: GetRbacRoleRequestDto): bo
  */
 const checkUpdateApiPathPermissionsForRoleRequest = (updateApiPathPermissionsForRoleRequest: UpdateApiPathPermissionsForRoleRequestDto): boolean => {
 	return (
-		!!updateApiPathPermissionsForRoleRequest.roleName
+		!!updateApiPathPermissionsForRoleRequest?.roleName
 		&& !!updateApiPathPermissionsForRoleRequest.apiPathPermissions && Array.isArray(updateApiPathPermissionsForRoleRequest.apiPathPermissions)
 		&& updateApiPathPermissionsForRoleRequest.apiPathPermissions.every(apiPath => !!apiPath)
 	)
