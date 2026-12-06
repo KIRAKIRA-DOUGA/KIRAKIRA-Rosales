@@ -214,7 +214,6 @@ export const adminDeleteVideoController = async (ctx: koaCtx, next: koaNext) => 
 
 	// RBAC 权限验证
 	if (!await isPassRbacCheck({ uuid: adminUuid, apiPath: ctx.path }, ctx)) {
-		ctx.body = `管理员删除视频失败，${ctx.body}`
 		return
 	}
 
