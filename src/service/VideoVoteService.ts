@@ -5,7 +5,6 @@ import { logging } from './loggingService.js'
 import { checkUserTokenByUuidService } from './UserService.js'
 
 type Direction = 'upvote' | 'downvote'
-const { schemaInstance, collectionName } = VideoVoteSchema
 
 async function setVideoVote(request: VideoVoteRequestDto, uuid: string, token: string, direction: Direction, active: boolean): Promise<VideoUpvoteResponseDto & VideoDownvoteResponseDto> {
 	const label = direction === 'upvote' ? '点赞' : '点踩'
@@ -19,6 +18,7 @@ async function setVideoVote(request: VideoVoteRequestDto, uuid: string, token: s
 		}
 
 		const { videoId } = request
+		const { schemaInstance, collectionName } = VideoVoteSchema
 		const where = { videoId, UUID: uuid }
 		if (active) {
 			const saved = await findOneAndUpdateData4MongoDB(where, { direction, editDateTime: Date.now() }, schemaInstance, collectionName, { upsert: true, returnDocument: 'before' })
