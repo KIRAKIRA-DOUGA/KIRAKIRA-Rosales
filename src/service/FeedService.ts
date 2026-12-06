@@ -898,11 +898,9 @@ export const getFeedContentService = async (getFeedContentRequest: GetFeedConten
 /**
  * 获取用户关注数和粉丝数
  * @param getFollowStatsRequest 获取用户关注数和粉丝数的请求载荷
- * @param _uuid 查看者的 UUID（可选）
- * @param _token 查看者的 token（可选）
  * @returns 获取用户关注数和粉丝数的请求响应
  */
-export const getFollowStatsService = async (getFollowStatsRequest: GetFollowStatsRequestDto, _uuid: string | undefined, _token: string | undefined): Promise<GetFollowStatsResponseDto> => {
+export const getFollowStatsService = async (getFollowStatsRequest: GetFollowStatsRequestDto): Promise<GetFollowStatsResponseDto> => {
 	try {
 		if (!checkGetFollowStatsRequest(getFollowStatsRequest)) {
 			logging('ERROR', '获取关注统计失败：参数不合法')

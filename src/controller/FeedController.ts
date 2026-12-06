@@ -270,16 +270,13 @@ export const getFeedContentController = async (ctx: koaCtx, next: koaNext) => {
  * @returns 获取用户关注数和粉丝数的请求响应
  */
 export const getFollowStatsController = async (ctx: koaCtx, next: koaNext) => {
-	const uuid = ctx.cookies.get('uuid')
-	const token = ctx.cookies.get('token')
-
 	const targetUid = parseInteger(ctx.query.targetUid)
 
 	const getFollowStatsRequest: GetFollowStatsRequestDto = {
 		targetUid: targetUid ?? -1,
 	}
 
-	ctx.body = await getFollowStatsService(getFollowStatsRequest, uuid, token)
+	ctx.body = await getFollowStatsService(getFollowStatsRequest)
 	await next()
 }
 
