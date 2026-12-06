@@ -18,7 +18,6 @@ node_modules
 npm-debug.log
 pr_body.txt
 README.md
-test/codex
 tests
 
 *.log

@@ -8,6 +8,7 @@ API 参考，请参阅 [路由](https://github.com/KIRAKIRA-DOUGA/KIRAKIRA-Rosal
 
 ## 贡献
 想要参与贡献？请参阅 [开发文档](https://github.com/KIRAKIRA-DOUGA/KIRAKIRA-Rosales/tree/develop/docs)。
+Codex 的本地测试放在 [tests/codex/](tests/codex/README.md)。
 
 遇到问题？你可以在 [此处](https://github.com/KIRAKIRA-DOUGA/KIRAKIRA-Rosales/issues) 查找可能的解决方案，或创建一个议题。
 
