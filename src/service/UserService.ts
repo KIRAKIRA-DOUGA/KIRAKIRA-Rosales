@@ -2011,6 +2011,8 @@ namespace General2FATotpVerifier {
 		 * 如果为真值或未提供该参数（即使提供的是一个‘假’值），则默认视为对已启用的 TOTP 进行验证，只有显式指定为 false 时才会对 enabled 为 false 的 TOTP 进行验证。其目的是为了用户第一次设置 TOTP 时，允许用户验证未启用的 TOTP 验证器。
 		 */
 		totpEnableStatus?: boolean,
+		/** 确认绑定时，只校验本次选择的 TOTP 设备。 */
+		otpAuth?: string,
 	}
 
 	/** 验证 TOTP 验证码的结果 */
@@ -2092,6 +2094,7 @@ export class General2FATotpVerifier {
 			}
 			const userTotpAuthenticatorSelect: SelectType<UserTotpAuthenticator> = {
 				secret: 1,
+				otpAuth: 1,
 				backupCodeHash: 1,
 				lastAttemptTime: 1,
 				attempts: 1,
@@ -2099,17 +2102,21 @@ export class General2FATotpVerifier {
 			}
 
 			const selectResult = await selectDataFromMongoDB<UserTotpAuthenticator>(userTotpAuthenticatorWhere, userTotpAuthenticatorSelect, userTotpAuthenticatorSchemaInstance, userTotpAuthenticatorCollectionName)
-			if (!selectResult.success || selectResult.result.length !== 1) {
+			if (!selectResult.success || selectResult.result?.length !== 1 || !selectResult.result[0]._id) {
 				const errorMessage = '验证 TOTP 2FA 失败，获取验证数据失败'
 				logging('ERROR', errorMessage)
 				return { success: false, message: errorMessage, isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp }
 			}
 
-			const { secret: totpSecret, backupCodeHash: listOfBackupCodeHash, recoveryCodeHash } = selectResult.result[0]
+			const { _id, secret: totpSecret, backupCodeHash: listOfBackupCodeHash, recoveryCodeHash } = selectResult.result[0]
+			if (options.otpAuth !== undefined && options.otpAuth !== selectResult.result[0].otpAuth) {
+				return { success: false, message: '验证 TOTP 2FA 失败，待绑定设备不匹配', isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp }
+			}
+			const verifiedDeviceWhere: QueryType<UserTotpAuthenticator> = { ...userTotpAuthenticatorWhere, _id }
 			const claimedAttempt = await claimTotpVerificationAttempt(
 				userTotpAuthenticatorSchemaInstance,
 				userTotpAuthenticatorCollectionName,
-				userTotpAuthenticatorWhere,
+				verifiedDeviceWhere,
 				now, maxAttempts, lockTime,
 			)
 			if (!claimedAttempt) {
@@ -2126,6 +2133,7 @@ export class General2FATotpVerifier {
 				if (!isAllowRecoveryCodeAndDeleteTotp) {
 					const errorMessage = '验证 TOTP 2FA 失败，使用恢复码验证未被允许'
 					logging('ERROR', errorMessage, undefined, { uuid: this.#uuid })
+					await abortAndEndSession(session)
 					return { success: false, message: errorMessage, isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp }
 				}
 
@@ -2133,6 +2141,7 @@ export class General2FATotpVerifier {
 				if (!isCorrectRecoveryCode) {
 					const errorMessage = '验证 TOTP 2FA 失败，恢复码错误'
 					logging('ERROR', errorMessage)
+					await abortAndEndSession(session)
 					return { success: false, message: errorMessage, isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp }
 				}
 
@@ -2150,9 +2159,7 @@ export class General2FATotpVerifier {
 				}
 
 				await commitAndEndSession(session)
-				if (!isResetAttemptsImmediately) {
-					return { success: true, message: '通过恢复码验证 TOTP 2FA 成功，并且你的 TOTP 2FA 已删除，请手动重置尝试次数', isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp, resetAttemptsCallback: this.#resetAttempts.bind(this) }
-				}
+				return { success: true, message: '通过恢复码验证 TOTP 2FA 成功，并且你的 TOTP 2FA 已删除', isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp }
 			} else { // 不大于六位数时，视为使用 TOTP 验证码或 TOTP 备份码进行验证。先视为 TOTP 验证码尝试，如果验证失败，则视为 TOTP 备份码尝试，如果都失败，则返回失败
 				if (!authenticator.check(this.#clientOtp, totpSecret)) {
 					// attempts += 1
@@ -2180,7 +2187,7 @@ export class General2FATotpVerifier {
 						lastAttemptTime: now,
 					}
 					// 使用备份码验证后，将除了已使用的备份码之外的备份码写回数据库（这样一来，备份码就无法被重复使用了）
-					const updateAuthenticatorResult = await findOneAndUpdateData4MongoDB<UserTotpAuthenticator>(userTotpAuthenticatorWhere, userLoginByBackupCodeUpdate, userTotpAuthenticatorSchemaInstance, userTotpAuthenticatorCollectionName, { session })
+					const updateAuthenticatorResult = await findOneAndUpdateData4MongoDB<UserTotpAuthenticator>(verifiedDeviceWhere, userLoginByBackupCodeUpdate, userTotpAuthenticatorSchemaInstance, userTotpAuthenticatorCollectionName, { session })
 					if (!updateAuthenticatorResult.success) {
 						const errorMessage = '验证 TOTP 2FA 失败，更新备份码失败'
 						logging('ERROR', errorMessage)
@@ -2189,20 +2196,19 @@ export class General2FATotpVerifier {
 					}
 
 					if (!isResetAttemptsImmediately) {
-						return { success: true, message: '用户使用备用码验证 TOTP 2FA 成功，请手动重置尝试次数', isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp, resetAttemptsCallback: this.#resetAttempts.bind(this) }
+						return { success: true, message: '用户使用备用码验证 TOTP 2FA 成功，请手动重置尝试次数', isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp, resetAttemptsCallback: this.#resetAttempts.bind(this, verifiedDeviceWhere) }
 					}
 				}
 
 				if (!isResetAttemptsImmediately) {
-					return { success: true, message: '验证 TOTP 2FA 成功，请手动重置尝试次数', isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp, resetAttemptsCallback: this.#resetAttempts.bind(this) }
+					return { success: true, message: '验证 TOTP 2FA 成功，请手动重置尝试次数', isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp, resetAttemptsCallback: this.#resetAttempts.bind(this, verifiedDeviceWhere) }
 				}
 			}
 
-			const resetAttemptsResult = await this.#resetAttempts()
+			const resetAttemptsResult = await this.#resetAttempts(verifiedDeviceWhere)
 			if (!resetAttemptsResult.success) {
 				const errorMessage = '验证 TOTP 2FA 失败，重置尝试次数失败'
 				logging('ERROR', errorMessage, undefined, { uuid: this.#uuid })
-				await abortAndEndSession(session)
 				return { success: false, message: errorMessage, isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp }
 			}
 
@@ -2210,6 +2216,9 @@ export class General2FATotpVerifier {
 			return { success: true, message: '验证 TOTP 2FA 成功，并且尝试次数已重置', isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp }
 		} catch (error) {
 			const errorMessage = '通用 2FA TOTP 验证码验证失败，未知错误'
+			if (this.#session) {
+				await abortAndEndSession(this.#session)
+			}
 			logging('ERROR', errorMessage, error, { uuid: this.#uuid })
 			return { success: false, message: errorMessage, isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: false, isNotAllowRecoveryCodeAndDeleteTotp: false }
 		}
@@ -2217,9 +2226,10 @@ export class General2FATotpVerifier {
 
 	/**
 	 * 重置尝试次数的私有方法
+	 * @param verifiedDeviceWhere 本次验证的设备及其启用状态
 	 * @returns 重置尝试次数的结果
 	 */
-	async #resetAttempts(): Promise<{ success: boolean, message: string }> {
+	async #resetAttempts(verifiedDeviceWhere: QueryType<InferSchemaType<typeof UserTotpAuthenticatorSchema.schemaInstance>>): Promise<{ success: boolean, message: string }> {
 		const session = this.#session
 		if (!session) {
 			const errorMessage = '通用 2FA TOTP 验证码尝试次数重置失败，内部 session 不存在'
@@ -2230,15 +2240,11 @@ export class General2FATotpVerifier {
 		try {
 			const { collectionName: userTotpAuthenticatorCollectionName, schemaInstance: userTotpAuthenticatorSchemaInstance } = UserTotpAuthenticatorSchema
 			type UserTotpAuthenticator = InferSchemaType<typeof userTotpAuthenticatorSchemaInstance>
-			const resetAttemptsWhere: QueryType<UserTotpAuthenticator> = {
-				UUID: this.#uuid,
-				enabled: true,
-			}
 			const resetAttemptsUpdate: UpdateType<UserTotpAuthenticator> = {
 				attempts: 0,
 			}
 
-			const resetAttemptsResult = await findOneAndUpdateData4MongoDB<UserTotpAuthenticator>(resetAttemptsWhere, resetAttemptsUpdate, userTotpAuthenticatorSchemaInstance, userTotpAuthenticatorCollectionName, { session })
+			const resetAttemptsResult = await findOneAndUpdateData4MongoDB<UserTotpAuthenticator>(verifiedDeviceWhere, resetAttemptsUpdate, userTotpAuthenticatorSchemaInstance, userTotpAuthenticatorCollectionName, { session })
 			if (!resetAttemptsResult.success) {
 				const errorMessage = '通用 2FA TOTP 验证码验证码尝试次数重置失败，存储尝试次数失败'
 				logging('ERROR', errorMessage, undefined, { uuid: this.#uuid })
@@ -3656,7 +3662,7 @@ export const deleteTotpAuthenticatorByTotpVerificationCodeService = async (delet
 		const TotpVerifier = new General2FATotpVerifier(uuid, clientOtp, token)
 		// ↓ isResetAttemptsImmediately 不能设置为 false，因为重置尝试次数和删除 TOTP 身份验证器操作的同一个集合的同一条记录，但未在同一个事务，会报错。
 		const totpVerificationResult = await TotpVerifier.verify({ isResetAttemptsImmediately: true, isAllowBackupCode: true, isAllowRecoveryCodeAndDeleteTotp: false })
-		if (!totpVerificationResult.success && totpVerificationResult.resetAttemptsCallback) {
+		if (!totpVerificationResult.success) {
 			const errorMessage = `已登录用户通过密码和 TOTP 验证码删除身份验证器失败：${totpVerificationResult.message}`
 			logging('ERROR', errorMessage)
 			return { success: false, message: errorMessage }
@@ -3855,18 +3861,15 @@ export const confirmUserTotpAuthenticatorService = async (confirmUserTotpAuthent
 		}
 
 		const { clientOtp, otpAuth } = confirmUserTotpAuthenticatorRequest
-
-		const session = await createAndStartSession()
-		if (!session) {
-			return { success: false, message: '确认绑定 TOTP 设备失败，请稍后再试' }
+		if (typeof otpAuth !== 'string' || !otpAuth || typeof clientOtp !== 'string' || !clientOtp) {
+			return { success: false, message: '确认绑定 TOTP 设备失败，缺少设备地址或验证码' }
 		}
 
 		const TotpVerifier = new General2FATotpVerifier(uuid, clientOtp, token)
-		const totpVerificationResult = await TotpVerifier.verify({ isResetAttemptsImmediately: true, isAllowBackupCode: false, isAllowRecoveryCodeAndDeleteTotp: false, totpEnableStatus: false })
-		if (!totpVerificationResult.success && totpVerificationResult.resetAttemptsCallback) {
+		const totpVerificationResult = await TotpVerifier.verify({ isResetAttemptsImmediately: true, isAllowBackupCode: false, isAllowRecoveryCodeAndDeleteTotp: false, totpEnableStatus: false, otpAuth })
+		if (!totpVerificationResult.success) {
 			const errorMessage = `确认绑定 TOTP 设备失败，验证失败：${totpVerificationResult.message}`
 			logging('ERROR', errorMessage)
-			await abortAndEndSession(session)
 			return { success: false, message: errorMessage }
 		}
 
@@ -3890,7 +3893,6 @@ export const confirmUserTotpAuthenticatorService = async (confirmUserTotpAuthent
 			backupCodeHash,
 			editDateTime: now,
 		}
-		const updateAuthenticatorResult = await findOneAndUpdateData4MongoDB<UserAuthenticator>(confirmUserTotpAuthenticatorWhere, confirmUserTotpAuthenticatorUpdate, userTotpAuthenticatorSchemaInstance, userTotpAuthenticatorCollectionName, { session })
 
 		const { collectionName: userAuthCollectionName, schemaInstance: userAuthSchemaInstance } = UserAuthSchema
 		type UserAuth = InferSchemaType<typeof userAuthSchemaInstance>
@@ -3902,17 +3904,27 @@ export const confirmUserTotpAuthenticatorService = async (confirmUserTotpAuthent
 			authenticatorType: 'totp',
 			editDateTime: now,
 		}
-		const updateUserAuthResult = await findOneAndUpdateData4MongoDB<UserAuth>(userAuthWhere, userAuthUpdate, userAuthSchemaInstance, userAuthCollectionName, { session })
-
-		if (!updateAuthenticatorResult.success || !updateAuthenticatorResult.result || !updateUserAuthResult.success || !updateUserAuthResult.result) {
-			const errorMessage = '确认绑定 TOTP 设备失败，更新失败'
-			logging('ERROR', errorMessage)
-			await abortAndEndSession(session)
-			return { success: false, message: errorMessage }
+		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, message: '确认绑定 TOTP 设备失败，请稍后再试' }
 		}
 
-		await commitAndEndSession(session)
-		return { success: true, result: { backupCode, recoveryCode }, message: '已绑定 TOTP 设备' }
+		try {
+			const updateAuthenticatorResult = await findOneAndUpdateData4MongoDB<UserAuthenticator>(confirmUserTotpAuthenticatorWhere, confirmUserTotpAuthenticatorUpdate, userTotpAuthenticatorSchemaInstance, userTotpAuthenticatorCollectionName, { session })
+			const updateUserAuthResult = await findOneAndUpdateData4MongoDB<UserAuth>(userAuthWhere, userAuthUpdate, userAuthSchemaInstance, userAuthCollectionName, { session })
+
+			if (!updateAuthenticatorResult.success || !updateAuthenticatorResult.result || !updateUserAuthResult.success || !updateUserAuthResult.result) {
+				const errorMessage = '确认绑定 TOTP 设备失败，更新失败'
+				logging('ERROR', errorMessage)
+				await abortAndEndSession(session)
+				return { success: false, message: errorMessage }
+			}
+			await commitAndEndSession(session)
+			return { success: true, result: { backupCode, recoveryCode }, message: '已绑定 TOTP 设备' }
+		} catch (error) {
+			await abortAndEndSession(session)
+			throw error
+		}
 	} catch (error) {
 		const errorMessage = '确认绑定 TOTP 设备时出错，未知错误'
 		logging('ERROR', errorMessage, error)
