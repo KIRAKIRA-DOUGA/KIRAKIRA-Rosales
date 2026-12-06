@@ -3919,8 +3919,10 @@ export const confirmUserTotpAuthenticatorService = async (confirmUserTotpAuthent
 			await commitAndEndSession(session)
 			return { success: true, result: { backupCode, recoveryCode }, message: '已绑定 TOTP 设备' }
 		} catch (error) {
+			const errorMessage = '确认绑定 TOTP 设备时出错，未知错误'
+			logging('ERROR', errorMessage, error)
 			await abortAndEndSession(session)
-			throw error
+			return { success: false, message: errorMessage }
 		}
 	} catch (error) {
 		const errorMessage = '确认绑定 TOTP 设备时出错，未知错误'
