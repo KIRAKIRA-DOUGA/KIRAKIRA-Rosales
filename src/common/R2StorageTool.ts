@@ -1,6 +1,6 @@
 import { AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMultipartUploadCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client, UploadPartCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
-import { createHash } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
 
 /** R2 分片上传中单个分片的编号与 ETag */
 export type R2UploadPart = {
@@ -154,6 +154,78 @@ export const completeR2MultipartUpload = async (
 		throw new Error('R2 合并对象大小或 ETag 校验失败')
 	}
 	return head
+}
+
+/** R2 临时凭证，可直接用作 S3 客户端的 access key、secret key 与 session token */
+export type R2TemporaryCredentials = {
+	/** 访问密钥 ID（沿用父凭证的 ID） */
+	accessKeyId: string;
+	/** 由签名后的 JWT 派生出的临时私钥 */
+	secretAccessKey: string;
+	/** 随每个请求发送的 X-Amz-Security-Token */
+	sessionToken: string;
+	/** 过期时间（Unix epoch 毫秒） */
+	expiresAt: number;
+}
+
+/** R2 临时凭证的授权范围 */
+export type R2TemporaryCredentialScope = {
+	/** 唯一可访问的桶 */
+	bucket: string;
+	/** 允许的 S3 操作，例如 GetObject、PutObject */
+	actions: string[];
+	/** 允许访问的对象键前缀 */
+	prefixPaths?: string[];
+	/** 允许访问的精确对象键 */
+	objectPaths?: string[];
+	/** 有效期（秒） */
+	ttlSeconds: number;
+}
+
+const base64Url = (value: Buffer | string): string => Buffer.from(value).toString('base64url')
+
+/**
+ * 用父 R2 凭证在本地签发绑定桶、操作和路径的短期 S3 凭证，无需调用 Cloudflare API。
+ * 签名格式遵循 Cloudflare R2 Temporary credentials 的本地签发方式：以父私钥 HS256 签 JWT，
+ * 临时私钥为 JWT 的 SHA-256 十六进制摘要，session token 为 base64("jwt/" + JWT)。
+ * @param scope 桶、操作、路径与有效期
+ * @returns 只在 scope 内有效的临时凭证
+ */
+export const createR2TemporaryCredentials = (scope: R2TemporaryCredentialScope): R2TemporaryCredentials => {
+	const endpoint = new URL(requireEnvironmentVariable('VIDEO_R2_ENDPOINT'))
+	const accountId = endpoint.hostname.split('.')[0]
+	const parentAccessKeyId = requireEnvironmentVariable('VIDEO_R2_ACCESS_KEY_ID')
+	const parentSecretAccessKey = requireEnvironmentVariable('VIDEO_R2_SECRET_ACCESS_KEY')
+	if (!scope.actions.length || !Number.isSafeInteger(scope.ttlSeconds) || scope.ttlSeconds < 60 || scope.ttlSeconds > 43_200) {
+		throw new Error('R2 临时凭证范围无效')
+	}
+	for (const key of [...(scope.prefixPaths ?? []), ...(scope.objectPaths ?? [])]) {
+		if (key.includes('..') || key.includes('\\') || !key) {
+			throw new Error('R2 临时凭证路径无效')
+		}
+	}
+
+	const issuedAt = Math.floor(Date.now() / 1000)
+	const expiresAt = issuedAt + scope.ttlSeconds
+	const header = base64Url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))
+	const payload = base64Url(JSON.stringify({
+		bucket: scope.bucket,
+		actions: scope.actions,
+		paths: { prefixPaths: scope.prefixPaths ?? [], objectPaths: scope.objectPaths ?? [] },
+		sub: accountId,
+		iss: parentAccessKeyId,
+		aud: endpoint.host,
+		iat: issuedAt,
+		exp: expiresAt,
+	}))
+	const signingInput = `${header}.${payload}`
+	const jwt = `${signingInput}.${createHmac('sha256', parentSecretAccessKey).update(signingInput).digest('base64url')}`
+	return {
+		accessKeyId: parentAccessKeyId,
+		secretAccessKey: createHash('sha256').update(jwt).digest('hex'),
+		sessionToken: Buffer.from(`jwt/${jwt}`).toString('base64'),
+		expiresAt: expiresAt * 1000,
+	}
 }
 
 /**

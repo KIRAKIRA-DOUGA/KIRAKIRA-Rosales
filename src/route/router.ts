@@ -480,6 +480,7 @@ router.post('/video/asset/:assetId/complete', completeVideoAssetController) // �
 router.post('/video/asset/carbon/jobs/claim', updateVideoAssetJobController) // Carbon 领取 R2 视频分档任务
 router.post('/video/asset/carbon/jobs/renew', updateVideoAssetJobController) // Carbon 续租
 router.post('/video/asset/carbon/jobs/result', updateVideoAssetJobController) // Carbon 回报分档结果
+router.post('/video/asset/carbon/jobs/credentials', updateVideoAssetJobController) // Carbon 获取当前租约的 R2 临时凭证
 
 router.delete('/video/delete', deleteVideoByKvidController) // 根据视频 ID 删除视频 // WARN: 仅限管理员
 router.delete('/video/deleteSelf', deleteSelfVideoController) // 删除当前登录用户自己上传的视频

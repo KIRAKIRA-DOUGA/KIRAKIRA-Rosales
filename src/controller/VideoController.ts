@@ -419,7 +419,7 @@ export const completeVideoAssetController = async (ctx: koaCtx, next: koaNext): 
  * @returns 写入领取或处理结果的状态码
  */
 export const updateVideoAssetJobController = async (ctx: koaCtx, next: koaNext): Promise<void> => {
-	const action = ctx.path.endsWith('/claim') ? 'claim' : ctx.path.endsWith('/renew') ? 'renew' : ctx.path.endsWith('/result') ? 'result' : ''
+	const action = ['claim', 'renew', 'result', 'credentials'].find(name => ctx.path.endsWith(`/${name}`)) ?? ''
 	const response = await updateCarbonJobService(ctx.get('Authorization'), action, ctx.request.body, ctx.get('X-Carbon-Tier'))
 	ctx.status = response.status
 	if (response.body) {

@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { InferSchemaType } from 'mongoose'
 import { safeEqualString } from '../common/HashTool.js'
+import { createR2TemporaryCredentials, requireEnvironmentVariable } from '../common/R2StorageTool.js'
 import { BASE_VIDEO_TIER, CURRENT_VIDEO_TIERS, CurrentVideoTierName, isCurrentVideoTier, LEGACY_BASE_VIDEO_TIER } from '../common/VideoTier.js'
 import { findOneAndUpdateWithOperators4MongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { VideoAssetJobSchema } from '../dbPool/schema/VideoAssetJobSchema.js'
@@ -37,6 +38,25 @@ export const listClaimableCarbonTiersService = async (): Promise<CurrentVideoTie
 		return Boolean(jobs.result?.length)
 	}))
 	return CURRENT_VIDEO_TIERS.filter((_tier, index) => claimable[index])
+}
+
+/**
+ * 从主节点查询仍有 Carbon 持有未过期租约的档位，供调度器判断是否可以停止该档 Worker。
+ * @returns 正在处理中的档位
+ */
+export const listLeasedCarbonTiersService = async (): Promise<CurrentVideoTierName[]> => {
+	const now = Date.now()
+	const leased = await Promise.all(CURRENT_VIDEO_TIERS.map(async tier => {
+		const jobs = await selectDataFromMongoDB<Job>(
+			{ state: 'processing', leaseUntil: { $gt: now }, tier }, { jobId: 1 }, schemaInstance, collectionName,
+			{ readPreference: 'primary' }, undefined, { page: 1, pageSize: 1 },
+		)
+		if (!jobs.success) {
+			throw new Error(`查询 ${tier} 处理中任务失败`)
+		}
+		return Boolean(jobs.result?.length)
+	}))
+	return CURRENT_VIDEO_TIERS.filter((_tier, index) => leased[index])
 }
 
 const authMatches = (value: string): boolean => {
@@ -154,6 +174,48 @@ export const renewCarbonJobService = async (body: unknown): Promise<{ status: nu
 	return updated.success ? { status: 200, body: { leaseUntil } } : { status: 409 }
 }
 
+const CARBON_CREDENTIAL_TTL_SECONDS = 3600
+
+/**
+ * 为仍然有效的租约签发 R2 临时凭证：只读当前任务原片、只写本次租约的 DASH 前缀。
+ * Worker 不再持有长期 R2 密钥，凭证过期或租约结束后无法继续访问存储。
+ * @param body 任务 ID 和租约 ID
+ * @returns 200 和凭证、409 或参数错误状态码
+ */
+export const issueCarbonJobCredentialsService = async (body: unknown): Promise<{ status: number; body?: Record<string, unknown> }> => {
+	const value = resultBody(body)
+	if (!value || typeof value.jobId !== 'string' || typeof value.leaseId !== 'string' || !IDENTIFIER.test(value.jobId) || !IDENTIFIER.test(value.leaseId)) {
+		return { status: 400 }
+	}
+	const current = await selectDataFromMongoDB<Job>(
+		{ jobId: value.jobId, leaseId: value.leaseId, state: 'processing', leaseUntil: { $gt: Date.now() } },
+		{ sourceKey: 1, outputPrefix: 1 },
+		schemaInstance,
+		collectionName,
+		{ readPreference: 'primary' },
+	)
+	const job = current.result?.[0]
+	if (!current.success || !job) {
+		return { status: 409 }
+	}
+	if (!validKey(job.sourceKey, 'source/') || !job.outputPrefix || !validKey(`${job.outputPrefix}x`, 'dash/')) {
+		return { status: 409 }
+	}
+	const source = createR2TemporaryCredentials({
+		bucket: requireEnvironmentVariable('VIDEO_R2_SOURCE_BUCKET'),
+		actions: ['GetObject', 'HeadObject'],
+		objectPaths: [job.sourceKey],
+		ttlSeconds: CARBON_CREDENTIAL_TTL_SECONDS,
+	})
+	const output = createR2TemporaryCredentials({
+		bucket: requireEnvironmentVariable('VIDEO_R2_DASH_BUCKET'),
+		actions: ['PutObject'],
+		prefixPaths: [job.outputPrefix],
+		ttlSeconds: CARBON_CREDENTIAL_TTL_SECONDS,
+	})
+	return { status: 200, body: { source, output } }
+}
+
 /**
  * 接收档位结果并以租约条件原子提交。
  * @param body worker 结果载荷
@@ -237,7 +299,7 @@ export const reportCarbonJobService = async (body: unknown): Promise<{ status: n
 /**
  * 校验 Carbon Bearer 凭证并路由任务操作。
  * @param bearer Authorization 请求头
- * @param action claim、renew 或 result
+ * @param action claim、renew、credentials 或 result
  * @param body 请求体
  * @param tierHint 领取时可选的 X-Carbon-Tier 请求头值
  * @returns HTTP 状态码及可选响应体
@@ -254,6 +316,9 @@ export const updateCarbonJobService = async (bearer: string, action: string, bod
 	}
 	if (action === 'result') {
 		return reportCarbonJobService(body)
+	}
+	if (action === 'credentials') {
+		return issueCarbonJobCredentialsService(body)
 	}
 	return { status: 404 }
 }
