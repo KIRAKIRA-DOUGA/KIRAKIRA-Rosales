@@ -251,7 +251,7 @@ export const userRegistrationService = async (userRegistrationRequest: UserRegis
 
 /** 撤销当前账户凭据；过期 token 不能再次撤销已轮换的凭据。 */
 export const userLogoutService = async (uuid: string, token: string): Promise<{ success: boolean, message: string }> => {
-	if (typeof uuid !== 'string' || !uuid || typeof token !== 'string' || !token) {
+	if (!checkLoginCredentialsFormat(uuid, token)) {
 		return { success: true, message: '登出成功' }
 	}
 	try {
@@ -1105,14 +1105,14 @@ export const getUserSettingsService = async (uuid: string, token: string): Promi
 export const updateOrCreateUserSettingsService = async (updateOrCreateUserSettingsRequest: UpdateOrCreateUserSettingsRequestDto, uuid: string, token: string): Promise<UpdateOrCreateUserSettingsResponseDto> => {
 	try {
 		const now = new Date().getTime()
-		if (await checkUserTokenByUUID(uuid, token)) {
-			const uid = await getUserUid(uuid)
-			if (!uid) {
-				logging('ERROR', '更新或创建用户设置失败，找不到账号')
-				return { success: false, message: '更新或创建用户设置失败，找不到账号' }
-			}
+		if (checkUpdateOrCreateUserSettingsRequest(updateOrCreateUserSettingsRequest)) {
+			if (await checkUserTokenByUUID(uuid, token)) {
+				const uid = await getUserUid(uuid)
+				if (!uid) {
+					logging('ERROR', '更新或创建用户设置失败，找不到账号')
+					return { success: false, message: '更新或创建用户设置失败，找不到账号' }
+				}
 
-			if (checkUpdateOrCreateUserSettingsRequest(updateOrCreateUserSettingsRequest)) {
 				const { collectionName, schemaInstance } = UserSettingsSchema
 				type UserSettings = InferSchemaType<typeof schemaInstance>
 				const updateOrCreateUserSettingsWhere: QueryType<UserSettings> = {
@@ -1167,12 +1167,12 @@ export const updateOrCreateUserSettingsService = async (updateOrCreateUserSettin
 					return { success: false, message: '更新或创建用户设置失败，没有返回用户设置数据' }
 				}
 			} else {
-				logging('ERROR', '更新或创建用户设置失败，未找到必要的数据，或者关联账户平台类型不合法：')
-				return { success: false, message: '更新或创建用户设置失败，必要的数据为空或关联平台信息出错' }
+				logging('ERROR', '更新或创建用户设置失败，token 校验失败，非法用户！')
+				return { success: false, message: '更新或创建用户设置失败，非法用户！' }
 			}
 		} else {
-			logging('ERROR', '更新或创建用户设置失败，token 校验失败，非法用户！')
-			return { success: false, message: '更新或创建用户设置失败，非法用户！' }
+			logging('ERROR', '更新或创建用户设置失败，未找到必要的数据，或者关联账户平台类型不合法：')
+			return { success: false, message: '更新或创建用户设置失败，必要的数据为空或关联平台信息出错' }
 		}
 	} catch (error) {
 		logging('ERROR', '更新或创建用户设置时失败，未知异常', error)
@@ -3022,13 +3022,13 @@ export const checkUserExistsByUuidService = async (checkUserExistsByUuidRequest:
  */
 export const getBlockedUserService = async (adminUUID: string, adminToken: string, GetBlockedUserRequest: GetBlockedUserRequestDto): Promise<GetBlockedUserResponseDto> => {
 	try {
-		if (await checkUserTokenByUUID(adminUUID, adminToken)) {
-			const { sortBy, sortOrder } = GetBlockedUserRequest
-			if (!checkSortVariablesForGetBlockedUserService(sortBy, sortOrder)) {
-				logging('ERROR', '获取所有被封禁用户的信息失败，排序参数不合法')
-				return { success: false, message: '获取所有被封禁用户的信息失败，排序参数不合法', totalCount: 0 }
-			}
+		const { sortBy, sortOrder } = GetBlockedUserRequest ?? {}
+		if (!checkSortVariablesForGetBlockedUserService(sortBy, sortOrder)) {
+			logging('ERROR', '获取所有被封禁用户的信息失败，排序参数不合法')
+			return { success: false, message: '获取所有被封禁用户的信息失败，排序参数不合法', totalCount: 0 }
+		}
 
+		if (await checkUserTokenByUUID(adminUUID, adminToken)) {
 			let pageSize = undefined
 			let skip = 0
 			if (GetBlockedUserRequest.pagination && GetBlockedUserRequest.pagination.page > 0 && GetBlockedUserRequest.pagination.pageSize > 0) {
@@ -3140,14 +3140,15 @@ export const adminGetUserInfoService = async (adminGetUserInfoRequest: AdminGetU
 			return { success: false, message: '管理员获取用户信息失败，请求参数不合法', totalCount: 0 }
 		}
 
-		if (!await checkUserTokenByUUID(adminUUID, adminToken)) {
-			logging('ERROR', '管理员获取用户信息失败，用户校验未通过')
-			return { success: false, message: '管理员获取用户信息失败，用户校验未通过', totalCount: 0 }
-		}
 		const { sortBy, sortOrder } = adminGetUserInfoRequest
 		if (!checkSortVariablesForAdminGetUserInfoService(sortBy, sortOrder)) {
 			logging('ERROR', '管理员获取用户信息失败，排序参数不合法')
 			return { success: false, message: '管理员获取用户信息失败，排序参数不合法', totalCount: 0 }
+		}
+
+		if (!await checkUserTokenByUUID(adminUUID, adminToken)) {
+			logging('ERROR', '管理员获取用户信息失败，用户校验未通过')
+			return { success: false, message: '管理员获取用户信息失败，用户校验未通过', totalCount: 0 }
 		}
 
 		let pageSize = undefined
@@ -3496,7 +3497,7 @@ export const getUserUid = async (uuid: string): Promise<number | undefined> => {
  */
 const checkUserTokenByUUID = async (UUID: string, token: string): Promise<boolean> => {
 	try {
-		if (typeof UUID === 'string' && UUID.length > 0 && typeof token === 'string' && token.length > 0) {
+		if (checkLoginCredentialsFormat(UUID, token)) {
 			const { collectionName, schemaInstance } = UserAuthSchema
 			type UserAuth = InferSchemaType<typeof schemaInstance>
 			const userTokenWhere: QueryType<UserAuth> = {
@@ -3539,7 +3540,7 @@ const checkUserTokenByUUID = async (UUID: string, token: string): Promise<boolea
  * @returns 与标识对应的用户 UUID，未匹配到唯一账号时返回 undefined
  */
 export const getUserUuidByBootstrapHint = async (userDataBootstrapHint: string): Promise<string | undefined> => {
-	if (typeof userDataBootstrapHint !== 'string' || !userDataBootstrapHint) {
+	if (!checkUserDataBootstrapHint(userDataBootstrapHint)) {
 		return undefined
 	}
 	try {
@@ -3851,6 +3852,9 @@ export const createUserTotpAuthenticatorService = async (uuid: string, token: st
  */
 export const confirmUserTotpAuthenticatorService = async (confirmUserTotpAuthenticatorRequest: ConfirmUserTotpAuthenticatorRequestDto, uuid: string, token: string): Promise<ConfirmUserTotpAuthenticatorResponseDto> => {
 	try {
+		if (!checkConfirmUserTotpAuthenticatorRequest(confirmUserTotpAuthenticatorRequest)) {
+			return { success: false, message: '确认绑定 TOTP 设备失败，缺少设备地址或验证码' }
+		}
 		if (!await checkUserTokenByUUID(uuid, token)) {
 			const errorMessage = '确认绑定 TOTP 设备失败，非法用户'
 			logging('ERROR', errorMessage)
@@ -3858,10 +3862,6 @@ export const confirmUserTotpAuthenticatorService = async (confirmUserTotpAuthent
 		}
 
 		const { clientOtp, otpAuth } = confirmUserTotpAuthenticatorRequest
-		if (typeof otpAuth !== 'string' || !otpAuth || typeof clientOtp !== 'string' || !clientOtp) {
-			return { success: false, message: '确认绑定 TOTP 设备失败，缺少设备地址或验证码' }
-		}
-
 		const TotpVerifier = new General2FATotpVerifier(uuid, clientOtp, token)
 		const totpVerificationResult = await TotpVerifier.verify({ isResetAttemptsImmediately: true, isAllowBackupCode: false, isAllowRecoveryCodeAndDeleteTotp: false, totpEnableStatus: false, otpAuth })
 		if (!totpVerificationResult.success) {
@@ -4405,15 +4405,10 @@ const checkUpdateOrCreateUserSettingsRequest = (updateOrCreateUserSettingsReques
 		return false
 	}
 
-	if (updateOrCreateUserSettingsRequest?.userLinkedAccountsVisibilitiesSetting?.some(account => !ALLOWED_PLATFORM_ID.includes(account.platformId))) {
-		return false
-	}
-
-	if (updateOrCreateUserSettingsRequest?.userPrivaryVisibilitiesSetting?.some(account => !ALLOWED_PRIVARY_ID.includes(account.privaryId))) {
-		return false
-	}
-
-	return true
+	const linkedAccounts = updateOrCreateUserSettingsRequest.userLinkedAccountsVisibilitiesSetting ?? []
+	const privacySettings = updateOrCreateUserSettingsRequest.userPrivaryVisibilitiesSetting ?? []
+	return Array.isArray(linkedAccounts) && linkedAccounts.every(account => ALLOWED_PLATFORM_ID.includes(account?.platformId))
+		&& Array.isArray(privacySettings) && privacySettings.every(setting => ALLOWED_PRIVARY_ID.includes(setting?.privaryId))
 }
 
 /**
@@ -4606,4 +4601,33 @@ const checkSendGeneralEmailVerificationCodeRequest = (sendGeneralEmailVerificati
 		&& !!sendGeneralEmailVerificationCodeRequest.email && !isInvalidEmail(sendGeneralEmailVerificationCodeRequest.email)
 		&& !!sendGeneralEmailVerificationCodeRequest.exclusiveBusinessName && sendGeneralEmailVerificationCodeRequest.exclusiveBusinessName !== 'unknown'
 	)
+}
+
+/**
+ * 检查登录凭据的格式。
+ * @param uuid 用户 UUID
+ * @param token 用户的登录凭据
+ * @returns 两个字段都是非空字符串时返回 true
+ */
+const checkLoginCredentialsFormat = (uuid: string, token: string): boolean => {
+	return typeof uuid === 'string' && uuid.length > 0 && typeof token === 'string' && token.length > 0
+}
+
+/**
+ * 校验页面初始化标识。
+ * @param userDataBootstrapHint 用来查询账号的页面初始化标识
+ * @returns 标识为非空字符串时返回 true
+ */
+const checkUserDataBootstrapHint = (userDataBootstrapHint: string): boolean => {
+	return typeof userDataBootstrapHint === 'string' && userDataBootstrapHint.length > 0
+}
+
+/**
+ * 校验确认绑定 TOTP 设备的请求参数。
+ * @param request 包含设备地址和客户端验证码的请求
+ * @returns 设备地址和验证码都是非空字符串时返回 true
+ */
+const checkConfirmUserTotpAuthenticatorRequest = (request: ConfirmUserTotpAuthenticatorRequestDto): boolean => {
+	return typeof request?.otpAuth === 'string' && request.otpAuth.length > 0
+		&& typeof request.clientOtp === 'string' && request.clientOtp.length > 0
 }

@@ -10,7 +10,7 @@ async function setVideoVote(request: VideoVoteRequestDto, uuid: string, token: s
 	const label = direction === 'upvote' ? '点赞' : '点踩'
 	const action = active ? label : `取消${label}`
 	try {
-		if (!Number.isSafeInteger(request?.videoId) || request.videoId <= 0 || !uuid || !token) {
+		if (!checkVideoVoteRequest(request, uuid, token)) {
 			return { success: false, message: `视频${action}失败，参数异常` }
 		}
 		if (!(await checkUserTokenByUuidService(uuid, token)).success) {
@@ -96,3 +96,14 @@ export const emitVideoDownvoteService = async (request: VideoVoteRequestDto, uui
  */
 export const cancelVideoDownvoteService = async (request: VideoVoteRequestDto, uuid: string | undefined, token: string | undefined): Promise<VideoDownvoteResponseDto> =>
 	setVideoVote(request, uuid, token, 'downvote', false)
+
+/**
+ * 检查视频 ID 是否为正安全整数，以及是否带有登录凭据。
+ * @param request 包含视频 ID 的赞踩请求
+ * @param uuid 当前用户的 UUID
+ * @param token 登录凭据
+ * @returns 视频 ID 合法且两项凭据均已提供时返回 true
+ */
+const checkVideoVoteRequest = (request: VideoVoteRequestDto, uuid: string | undefined, token: string | undefined): boolean => {
+	return Number.isSafeInteger(request?.videoId) && request.videoId > 0 && !!uuid && !!token
+}

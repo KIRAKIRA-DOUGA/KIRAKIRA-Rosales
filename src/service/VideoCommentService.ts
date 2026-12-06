@@ -339,6 +339,7 @@ export const getVideoCommentListByKvidService = async (getVideoCommentByKvidRequ
 
 
 type CommentVoteDirection = 'upvote' | 'downvote'
+type CommentVoteRequest = { videoId: number; commentRoute: string }
 
 /**
  * 设置用户对评论的赞踩状态，再按实际变化增减评论上的数量。
@@ -408,13 +409,13 @@ const mutateCommentVote = async (videoId: number, commentRoute: string, uuid: st
  * @returns 操作结果和提示信息。用户的赞踩状态已符合请求时也返回成功
  */
 const changeCommentVoteService = async (
-	request: { videoId: number; commentRoute: string },
+	request: CommentVoteRequest,
 	uuid: string,
 	token: string,
 	vote: { direction: CommentVoteDirection; active: boolean },
 ) => {
 	try {
-		if (!request || !Number.isSafeInteger(request.videoId) || request.videoId < 1 || typeof request.commentRoute !== 'string' || !request.commentRoute.trim()) {
+		if (!checkChangeCommentVoteRequest(request)) {
 			return { success: false, message: '评论点赞或点踩失败，参数异常' }
 		}
 		if (!(await checkUserTokenByUuidService(uuid, token)).success) {
@@ -704,6 +705,16 @@ export const adminDeleteVideoCommentService = async (adminDeleteVideoCommentRequ
 	}
 }
 
+
+/**
+ * 校验评论赞踩请求中的视频 ID 和评论路由
+ * @param request 要赞踩的视频评论
+ * @returns 视频 ID 为正安全整数且评论路由为非空白字符串时返回 true
+ */
+const checkChangeCommentVoteRequest = (request: CommentVoteRequest): boolean => {
+	return Number.isSafeInteger(request?.videoId) && request.videoId > 0
+		&& typeof request.commentRoute === 'string' && request.commentRoute.trim().length > 0
+}
 
 /**
  * 校验发送视频评论数据是否合法

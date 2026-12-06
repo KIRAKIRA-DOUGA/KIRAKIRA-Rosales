@@ -588,10 +588,10 @@ const feedGroupCoverStrategies = {
  */
 export const updateFeedGroupCoverService = async (request: UpdateFeedGroupCoverRequestDto, uuid: string, token: string): Promise<UpdateFeedGroupCoverResponseDto> => {
 	try {
-		const { feedGroupUuid, coverImageId } = request ?? {}
-		if (typeof feedGroupUuid !== 'string' || !feedGroupUuid || typeof coverImageId !== 'string') {
+		if (!checkUpdateFeedGroupCoverRequest(request)) {
 			return { success: false, message: '请提供分组 UUID 和封面图片 ID，恢复默认封面请传空字符串' }
 		}
+		const { feedGroupUuid, coverImageId } = request
 		if (!(await checkUserTokenByUuidService(uuid, token)).success) {
 			return { success: false, message: '更换动态分组封面失败，用户校验未通过' }
 		}
@@ -1220,6 +1220,16 @@ const checkRemoveUidFromFeedGroupRequest = (removeUidFromFeedGroupRequest: Remov
  */
 const checkDeleteFeedGroupRequest = (deleteFeedGroupRequest: DeleteFeedGroupRequestDto): boolean => {
 	return (!!deleteFeedGroupRequest.feedGroupUuid)
+}
+
+/**
+ * 校验更新动态分组封面的请求载荷
+ * @param request 分组 UUID 和封面图片 ID，图片 ID 传空字符串表示恢复默认封面
+ * @returns 分组 UUID 为非空字符串且封面图片 ID 为字符串时返回 true
+ */
+const checkUpdateFeedGroupCoverRequest = (request: UpdateFeedGroupCoverRequestDto): boolean => {
+	return typeof request?.feedGroupUuid === 'string' && request.feedGroupUuid.length > 0
+		&& typeof request.coverImageId === 'string'
 }
 
 /**
