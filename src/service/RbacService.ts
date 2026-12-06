@@ -615,7 +615,7 @@ export const updateApiPathPermissionsForRoleService = async (updateApiPathPermis
 				createDateTime: 1,
 				editDateTime: 1,
 			}
-			const updateApiPathPermissions4Role = await findOneAndUpdateData4MongoDB<RbacRole>(updateApiPathPermissions4RoleWhere, updateApiPathPermissions4RoleData, _rbacRoleSchemaInstance, rbacRoleCollectionName, { session, projection: roleFields, upsert: false })
+			const updateApiPathPermissions4Role = await findOneAndUpdateData4MongoDB<RbacRole>(updateApiPathPermissions4RoleWhere, updateApiPathPermissions4RoleData, _rbacRoleSchemaInstance, rbacRoleCollectionName, { session, projection: roleFields })
 
 			if (!updateApiPathPermissions4Role.success || !updateApiPathPermissions4Role.result) {
 				await abortAndEndSession(session)
@@ -702,7 +702,7 @@ export const adminUpdateUserRoleService = async (adminUpdateUserRoleRequest: Adm
 				editDateTime: now,
 			}
 
-			const updateRoles4UserResult = await findOneAndUpdateData4MongoDB<UserAuth>(targetUser, updateApiPathPermissions4RoleData, userAuthSchemaInstance, userAuthCollectionName, { session, upsert: false })
+			const updateRoles4UserResult = await findOneAndUpdateData4MongoDB<UserAuth>(targetUser, updateApiPathPermissions4RoleData, userAuthSchemaInstance, userAuthCollectionName, { session })
 
 			if (!updateRoles4UserResult.success) {
 				await abortAndEndSession(session)

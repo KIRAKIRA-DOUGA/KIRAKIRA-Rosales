@@ -56,7 +56,7 @@ export const createOrUpdateBrowsingHistoryService = async (createOrUpdateBrowsin
 		}
 
 		try {
-			const saved = await findOneAndUpdateData4MongoDB(BrowsingHistoryWhere, BrowsingHistoryData, schemaInstance, collectionName)
+			const saved = await findOneAndUpdateData4MongoDB(BrowsingHistoryWhere, BrowsingHistoryData, schemaInstance, collectionName, { upsert: true })
 			if (!saved.success || !saved.result) {
 				return { success: false, message: '更新或创建用户浏览历史时出错，未取得保存结果' }
 			}

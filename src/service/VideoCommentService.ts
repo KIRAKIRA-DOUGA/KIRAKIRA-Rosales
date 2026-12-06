@@ -358,11 +358,11 @@ function queueCountUpdate(commentRoute: string, upvoteDelta: number, downvoteDel
 	const flush = async () => {
 		batch.started = true
 		try {
+			// 评论已删除时，计数更新不能重新创建评论。
 			const updated = await findOneAndUpdateData4MongoDB(
 				{ commentRoute },
 				{ $inc: { upvoteCount: batch.upvoteDelta, downvoteCount: batch.downvoteDelta } },
 				comments.schemaInstance, comments.collectionName,
-				{ upsert: false }, // 评论已删除时，计数更新不能重新创建评论。
 			)
 			if (!updated.success) {
 				throw new Error(updated.message)
@@ -405,7 +405,7 @@ const mutateCommentVote = async (videoId: number, commentRoute: string, uuid: st
 	if (active) {
 		// 用唯一键定位记录，同时取得修改前的方向。并发切换时，每次只计算自己实际造成的变化。
 		const previous = await findOneAndUpdateData4MongoDB(
-			{ commentRoute, UUID: uuid }, { direction }, votes.schemaInstance, votes.collectionName, { returnDocument: 'before' },
+			{ commentRoute, UUID: uuid }, { direction }, votes.schemaInstance, votes.collectionName, { upsert: true, returnDocument: 'before' },
 		)
 		before = previous.result?.direction
 	} else {

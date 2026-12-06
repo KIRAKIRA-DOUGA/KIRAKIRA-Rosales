@@ -260,7 +260,7 @@ export const userLogoutService = async (uuid: string, token: string): Promise<{ 
 			token: generateSecureRandomString(64),
 			userDataBootstrapHint: generateSecureRandomString(64),
 			editDateTime: Date.now(),
-		}, schemaInstance, collectionName, { upsert: false })
+		}, schemaInstance, collectionName)
 		return { success: true, message: '登出成功' }
 	} catch (error) {
 		logging('ERROR', '登出失败，无法撤销用户凭据', error)
@@ -508,7 +508,7 @@ export const updateUserEmailService = async (updateUserEmailRequest: UpdateUserE
 			editDateTime: now,
 		}
 		try {
-			const updateResult = await findOneAndUpdateData4MongoDB(userAuthWhere, updateUserEmailUpdate, schemaInstance, collectionName, { session, upsert: false })
+			const updateResult = await findOneAndUpdateData4MongoDB(userAuthWhere, updateUserEmailUpdate, schemaInstance, collectionName, { session })
 
 			if (!updateResult.success) {
 				logging('ERROR', '更新用户邮箱时，更新数量为 0', undefined, { cookieUuid, oldEmail, newEmail })
@@ -587,7 +587,7 @@ export const updateOrCreateUserInfoService = async (updateOrCreateUserInfoReques
 			editOperatorUUID: uuid,
 			editDateTime: new Date().getTime(),
 		}
-		const updateResult = await findOneAndUpdateData4MongoDB(updateUserInfoWhere, updateUserInfoUpdate, schemaInstance, collectionName)
+		const updateResult = await findOneAndUpdateData4MongoDB(updateUserInfoWhere, updateUserInfoUpdate, schemaInstance, collectionName, { upsert: true })
 
 		if (!updateResult || !updateResult.success || !updateResult.result) {
 			logging('ERROR', '更新用户信息失败，没有返回用户数据', undefined, { updateOrCreateUserInfoRequest, uuid })
@@ -1130,7 +1130,7 @@ export const updateOrCreateUserSettingsService = async (updateOrCreateUserSettin
 					userLinkedAccountsVisibilitiesSetting: updateOrCreateUserSettingsRequest.userLinkedAccountsVisibilitiesSetting as UserSettings['userLinkedAccountsVisibilitiesSetting'], // TODO: Mongoose issue: #12420
 					editDateTime: now,
 				}
-				const updateResult = await findOneAndUpdateData4MongoDB(updateOrCreateUserSettingsWhere, updateOrCreateUserSettingsUpdate, schemaInstance, collectionName)
+				const updateResult = await findOneAndUpdateData4MongoDB(updateOrCreateUserSettingsWhere, updateOrCreateUserSettingsUpdate, schemaInstance, collectionName, { upsert: true })
 				if (updateResult.success && updateResult.result) {
 					return { success: true, message: '更新或创建用户设置成功', userSettings: toUserSettingsResponse(updateResult.result) }
 				} else {
@@ -1335,7 +1335,7 @@ export const sendGeneral2FAEmailVerificationCodeService = async (sendGeneral2FAE
 			editedDateTime: now,
 			editedBy: uuid,
 		}
-		const updateResult = await findOneAndUpdateData4MongoDB<General2FAEmailVerificationCode>(getGeneral2FAEmailVerificationCodeHistoryWhere, general2FAEmailVerificationCodeUpdate, general2FAEmailVerificationCodeSchemaInstance, general2FAEmailVerificationCodeCollectionName, { session })
+		const updateResult = await findOneAndUpdateData4MongoDB<General2FAEmailVerificationCode>(getGeneral2FAEmailVerificationCodeHistoryWhere, general2FAEmailVerificationCodeUpdate, general2FAEmailVerificationCodeSchemaInstance, general2FAEmailVerificationCodeCollectionName, { session, upsert: true })
 
 		if (!updateResult.success) {
 			const errorMessage = '发送通用 2FA 邮箱验证码失败，存储验证码失败'
@@ -1362,12 +1362,12 @@ const claimAttempt = async <TSchema extends Schema>(
 	maxAttempts: number,
 	update: object,
 ): Promise<boolean> => {
+	// 次数达到上限时，不能新建记录来占用验证机会。
 	const result = await findOneAndUpdateData4MongoDB(
 		{ ...where, $expr: { $lt: [count, maxAttempts] } },
 		[{ $set: update }],
 		schema,
 		collectionName,
-		{ upsert: false }, // 次数达到上限时，不能新建记录来占用验证机会。
 	)
 	return result.success && !!result.result
 }
@@ -1563,7 +1563,7 @@ export class General2FAEmailVerifier {
 			const verifyUpdate: UpdateType<General2FAEmailVerificationCode> = {
 				used: true,
 			}
-			const verifyUpdateResult = await findOneAndUpdateData4MongoDB<General2FAEmailVerificationCode>(verifyWhere, verifyUpdate, general2FAEmailVerificationCodeSchemaInstance, general2FAEmailVerificationCodeCollectionName, { session, upsert: false })
+			const verifyUpdateResult = await findOneAndUpdateData4MongoDB<General2FAEmailVerificationCode>(verifyWhere, verifyUpdate, general2FAEmailVerificationCodeSchemaInstance, general2FAEmailVerificationCodeCollectionName, { session })
 			if (!verifyUpdateResult.success) {
 				const errorMessage = '通用 2FA 邮箱验证码验证失败，更新验证码使用状态失败'
 				logging('ERROR', errorMessage, undefined, { uuid: this.#uuid })
@@ -1615,7 +1615,7 @@ export class General2FAEmailVerifier {
 				totalVerifierTimesToday: 0,
 			}
 
-			const resetAttemptsResult = await findOneAndUpdateData4MongoDB<General2FAEmailVerificationCode>(resetAttemptsWhere, resetAttemptsUpdate, general2FAEmailVerificationCodeSchemaInstance, general2FAEmailVerificationCodeCollectionName, { session, upsert: false })
+			const resetAttemptsResult = await findOneAndUpdateData4MongoDB<General2FAEmailVerificationCode>(resetAttemptsWhere, resetAttemptsUpdate, general2FAEmailVerificationCodeSchemaInstance, general2FAEmailVerificationCodeCollectionName, { session })
 			if (!resetAttemptsResult.success) {
 				const errorMessage = '通用 2FA 邮箱验证码尝试次数重置失败，存储尝试次数失败'
 				logging('ERROR', errorMessage, undefined, { uuid: this.#uuid })
@@ -1764,7 +1764,7 @@ export const sendGeneralEmailVerificationCodeService = async (sendGeneralEmailVe
 			editedDateTime: now,
 			editedBy: uuid,
 		}
-		const updateResult = await findOneAndUpdateData4MongoDB<GeneralEmailVerificationCode>(getGeneralEmailVerificationCodeHistoryWhere, generalEmailVerificationCodeUpdate, generalEmailVerificationCodeSchemaInstance, generalEmailVerificationCodeCollectionName, { session })
+		const updateResult = await findOneAndUpdateData4MongoDB<GeneralEmailVerificationCode>(getGeneralEmailVerificationCodeHistoryWhere, generalEmailVerificationCodeUpdate, generalEmailVerificationCodeSchemaInstance, generalEmailVerificationCodeCollectionName, { session, upsert: true })
 
 		if (!updateResult.success) {
 			const errorMessage = '发送通用邮箱验证码失败，存储验证码失败'
@@ -1919,7 +1919,7 @@ export class GeneralEmailVerifier {
 			const verifyUpdate: UpdateType<GeneralEmailVerificationCode> = {
 				used: true,
 			}
-			const verifyUpdateResult = await findOneAndUpdateData4MongoDB<GeneralEmailVerificationCode>(verifyWhere, verifyUpdate, generalEmailVerificationCodeSchemaInstance, generalEmailVerificationCodeCollectionName, { session, upsert: false })
+			const verifyUpdateResult = await findOneAndUpdateData4MongoDB<GeneralEmailVerificationCode>(verifyWhere, verifyUpdate, generalEmailVerificationCodeSchemaInstance, generalEmailVerificationCodeCollectionName, { session })
 			if (!verifyUpdateResult.success) {
 				const errorMessage = '通用邮箱验证码验证失败，更新验证码使用状态失败'
 				logging('ERROR', errorMessage, undefined, { uuid: this.#uuid })
@@ -1971,7 +1971,7 @@ export class GeneralEmailVerifier {
 				totalVerifierTimesToday: 0,
 			}
 
-			const resetAttemptsResult = await findOneAndUpdateData4MongoDB<GeneralEmailVerificationCode>(resetAttemptsWhere, resetAttemptsUpdate, generalEmailVerificationCodeSchemaInstance, generalEmailVerificationCodeCollectionName, { session, upsert: false })
+			const resetAttemptsResult = await findOneAndUpdateData4MongoDB<GeneralEmailVerificationCode>(resetAttemptsWhere, resetAttemptsUpdate, generalEmailVerificationCodeSchemaInstance, generalEmailVerificationCodeCollectionName, { session })
 			if (!resetAttemptsResult.success) {
 				const errorMessage = '通用邮箱验证码尝试次数重置失败，存储尝试次数失败'
 				logging('ERROR', errorMessage, undefined, { uuid: this.#uuid })
@@ -2819,7 +2819,7 @@ export const changePasswordService = async (updateUserPasswordRequest: UpdateUse
 			editDateTime: now,
 		}
 
-		const updateResult = await findOneAndUpdateData4MongoDB(changePasswordWhere, changePasswordUpdate, schemaInstance, collectionName, { session, upsert: false })
+		const updateResult = await findOneAndUpdateData4MongoDB(changePasswordWhere, changePasswordUpdate, schemaInstance, collectionName, { session })
 		if (!updateResult.success) {
 			const errorMessage = '修改密码时出错，更新密码失败'
 			logging('ERROR', errorMessage, undefined, { uuid: cookieUuid })
@@ -2888,7 +2888,7 @@ export const forgotPasswordService = async (forgotPasswordRequest: ForgotPasswor
 		}
 
 		try {
-			const updateResult = await findOneAndUpdateData4MongoDB(changePasswordWhere, changePasswordUpdate, schemaInstance, collectionName, { session, upsert: false })
+			const updateResult = await findOneAndUpdateData4MongoDB(changePasswordWhere, changePasswordUpdate, schemaInstance, collectionName, { session })
 
 			if (!updateResult.success) {
 				await abortAndEndSession(session)
@@ -3273,7 +3273,7 @@ export const approveUserInfoService = async (approveUserInfoRequest: ApproveUser
 			editDateTime: new Date().getTime(),
 		}
 		try {
-			const updateResult = await findOneAndUpdateData4MongoDB(approveUserInfoWhere, approveUserInfoUpdate, schemaInstance, collectionName, { upsert: false })
+			const updateResult = await findOneAndUpdateData4MongoDB(approveUserInfoWhere, approveUserInfoUpdate, schemaInstance, collectionName)
 			if (!updateResult.success) {
 				logging('ERROR', '管理员通过用户信息审核失败，向数据库更新数据失败')
 				return { success: false, message: '管理员通过用户信息审核失败，向数据库更新数据失败' }
@@ -3344,7 +3344,7 @@ export const adminClearUserInfoService = async (adminClearUserInfoRequest: Admin
 			editDateTime: new Date().getTime(),
 		}
 		try {
-			const updateResult = await findOneAndUpdateData4MongoDB(adminClearUserInfoWhere, adminClearUserInfoUpdate, schemaInstance, collectionName)
+			const updateResult = await findOneAndUpdateData4MongoDB(adminClearUserInfoWhere, adminClearUserInfoUpdate, schemaInstance, collectionName, { upsert: true })
 			if (!updateResult.success) {
 				logging('ERROR', '管理员清空某个用户的信息失败，向数据库更新数据失败')
 				return { success: false, message: '管理员清空某个用户的信息失败，向数据库更新数据失败' }
@@ -3405,7 +3405,7 @@ export const adminEditUserInfoService = async (adminEditUserInfoRequest: AdminEd
 			editDateTime: new Date().getTime(),
 		}
 
-		const updateUserInfoResult = await findOneAndUpdateData4MongoDB(adminEditUserInfoWhere, adminEditUserInfoUpdate, userInfoSchemaInstance, userInfoCollectionName)
+		const updateUserInfoResult = await findOneAndUpdateData4MongoDB(adminEditUserInfoWhere, adminEditUserInfoUpdate, userInfoSchemaInstance, userInfoCollectionName, { upsert: true })
 		if (!updateUserInfoResult.success) {
 			logging('ERROR', '管理员编辑用户信息失败，向数据库更新数据失败')
 			return { success: false, message: '管理员编辑用户信息失败，向数据库更新数据失败' }
@@ -3707,7 +3707,7 @@ const resetUser2FATypeByUUID = async (uuid: string, session: ClientSession): Pro
 		const userAuthWhere: QueryType<UserAuth> = { UUID: uuid }
 		const userAuthUpdate: UpdateType<UserAuth> = { authenticatorType: 'none' }
 
-		const updateResult = await findOneAndUpdateData4MongoDB<UserAuth>(userAuthWhere, userAuthUpdate, userAuthSchemaInstance, userAuthCollectionName, { session, upsert: false })
+		const updateResult = await findOneAndUpdateData4MongoDB<UserAuth>(userAuthWhere, userAuthUpdate, userAuthSchemaInstance, userAuthCollectionName, { session })
 
 		return updateResult.success
 	} catch (error) {

@@ -354,7 +354,7 @@ type MongoDBUpdateDocument<T> = UpdateType<T> & Omit<UpdateQueryKnownOnly<T>, '$
  * @param schema MongoDB Schema 对象
  * @param collectionName 查询数据时使用的 MongoDB 集合的名字（输入单数名词会自动创建该名词的复数形式的集合名）
  * @param options 查询选项。returnDocument 默认为 after，返回写入后的记录。设为 before 则返回这次写入前的记录。projection 指定返回哪些字段。
- * @param options.upsert 找不到匹配记录时是否插入。默认插入新记录，设为 false 则返回失败。
+ * @param options.upsert 找不到匹配记录时是否插入。默认返回失败，显式设为 true 才会插入新记录。
  * @returns 写入结果。若本次插入新记录且选择 before，success 为 true，result 为空。
  */
 export const findOneAndUpdateData4MongoDB = async <T, TSchema extends Schema = Schema<T>>(
@@ -374,7 +374,7 @@ export const findOneAndUpdateData4MongoDB = async <T, TSchema extends Schema = S
 		}
 		try {
 			// 单独用 select 设置返回字段，避免 Mongoose 重复合并投影时丢掉 _id: 0。
-			const { projection, upsert = true, returnDocument = 'after', ...queryOptions } = options ?? {}
+			const { projection, upsert = false, returnDocument = 'after', ...queryOptions } = options ?? {}
 			const updateResult = (await mongoModel.findOneAndUpdate(where, update, {
 				...queryOptions,
 				upsert,

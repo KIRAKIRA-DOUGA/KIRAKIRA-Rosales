@@ -961,7 +961,7 @@ export const approvePendingReviewVideoService = async (approvePendingReviewVideo
 				return { success: false, message: '通过待审核视频失败，写入搜索索引失败' }
 			}
 			const updatePendingReviewVideoData: UpdateType<Video> = { pendingReview: false }
-			const updatePendingReviewVideoResult = await findOneAndUpdateData4MongoDB<Video>(updatePendingReviewVideoWhere, updatePendingReviewVideoData, videoSchemaInstance, videoCollectionName, { upsert: false })
+			const updatePendingReviewVideoResult = await findOneAndUpdateData4MongoDB<Video>(updatePendingReviewVideoWhere, updatePendingReviewVideoData, videoSchemaInstance, videoCollectionName)
 
 			if (!updatePendingReviewVideoResult.success || !updatePendingReviewVideoResult.result) {
 				logging('ERROR', '通过一个待审核视频失败，更新失败')
@@ -1038,10 +1038,10 @@ const recordVideoWatchAndIncrementCount = async (videoId: number, uuid: string):
 			const { collectionName: videoCollectionName, schemaInstance: videoSchemaInstance } = VideoSchema
 			type Video = InferSchemaType<typeof videoSchemaInstance>
 
+			// 视频已删除时，计数更新不能重新创建视频。
 			const updateVideoResult = await findOneAndUpdateData4MongoDB<Video>(
 				{ videoId }, { $inc: { watchedCount: 1 } },
 				videoSchemaInstance, videoCollectionName,
-				{ upsert: false }, // 视频已删除时，计数更新不能重新创建视频。
 			)
 			if (!updateVideoResult.success || !updateVideoResult.result) {
 				logging('ERROR', '记录视频播放失败：增加播放量失败', undefined, { videoId })

@@ -21,7 +21,7 @@ async function setVideoVote(request: VideoVoteRequestDto, uuid: string, token: s
 		const { videoId } = request
 		const where = { videoId, UUID: uuid }
 		if (active) {
-			const saved = await findOneAndUpdateData4MongoDB(where, { direction, editDateTime: Date.now() }, schemaInstance, collectionName, { returnDocument: 'before' })
+			const saved = await findOneAndUpdateData4MongoDB(where, { direction, editDateTime: Date.now() }, schemaInstance, collectionName, { upsert: true, returnDocument: 'before' })
 			if (!saved.success) {
 				return { success: false, message: `视频${action}失败` }
 			}
