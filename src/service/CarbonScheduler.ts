@@ -13,17 +13,14 @@ const ERROR_RETRY_MS = 60_000
 const SCHEDULER_LEASE_MS = 45_000
 const CLUSTER_REQUEST_TIMEOUT_MS = 15_000
 const ACTIVE_STATES = new Set(['pending', 'deploying', 'running'])
-const CARBON_GROUPS = [
-	{ suffix: '540p-720p', tiers: ['540p', '720p'] },
-	{ suffix: '1080p', tiers: ['1080p'] },
-] as const satisfies readonly { suffix: string; tiers: readonly CurrentVideoTierName[] }[]
-
+// 集群在 pending（准备镜像）期间拒绝 stop 并返回 400；此时尚无运行实例、不产生计算费用，待进入 deploying 后再停止。
+const STOPPABLE_STATES = new Set(['deploying', 'running'])
 type ClusterConfig = {
 	apiKey: string;
 	apiKeyHeader: string;
 	groupsUrl: string;
-	groupPrefix: string;
-	maxWorkers: number;
+	/** 同时处理全部档位的单个容器组名称 */
+	groupName: string;
 }
 
 const loadConfig = (): ClusterConfig | undefined => {
@@ -31,8 +28,7 @@ const loadConfig = (): ClusterConfig | undefined => {
 	const apiKeyHeader = process.env.CARBON_CLUSTER_API_KEY_HEADER?.trim() || ''
 	const apiUrl = process.env.CARBON_CLUSTER_API_URL?.trim()
 	const project = process.env.CARBON_CLUSTER_PROJECT?.trim()
-	const groupPrefix = process.env.CARBON_CLUSTER_GROUP_PREFIX?.trim() || 'kirakira-carbon'
-	const maxWorkers = process.env.CARBON_CLUSTER_MAX_WORKERS?.trim() || '2'
+	const groupName = process.env.CARBON_CLUSTER_GROUP?.trim() || 'kirakira-carbon'
 	if (!apiKey && !apiUrl && !project) {
 		return undefined
 	}
@@ -43,18 +39,14 @@ const loadConfig = (): ClusterConfig | undefined => {
 	} catch {
 		url = undefined
 	}
-	if (!apiKey || !/^[A-Za-z0-9-]{1,64}$/.test(apiKeyHeader) || !url || url.protocol !== 'https:' || !project || !namePattern.test(project) || !namePattern.test(`${groupPrefix}-540p-720p`)) {
+	if (!apiKey || !/^[A-Za-z0-9-]{1,64}$/.test(apiKeyHeader) || !url || url.protocol !== 'https:' || !project || !namePattern.test(project) || !namePattern.test(groupName)) {
 		throw new Error('请完整配置 CARBON_CLUSTER_API_KEY、CARBON_CLUSTER_API_KEY_HEADER、CARBON_CLUSTER_API_URL 和 CARBON_CLUSTER_PROJECT')
-	}
-	if (!/^[1-2]$/.test(maxWorkers)) {
-		throw new Error('CARBON_CLUSTER_MAX_WORKERS 必须为 1 到 2 的整数')
 	}
 	return {
 		apiKey,
 		apiKeyHeader,
 		groupsUrl: `${url.href.replace(/\/+$/, '')}/projects/${project}/containers`,
-		groupPrefix,
-		maxWorkers: Number(maxWorkers),
+		groupName,
 	}
 }
 
@@ -86,68 +78,66 @@ const acquireSchedulerLease = async (ownerId: string): Promise<number> => {
 }
 
 /**
- * 按容器组覆盖的所有档位汇总队列与租约，启停预先创建的 GPU 容器组。
- * @param config 集群 API、容器组前缀和并发上限
+ * 启停预先创建的单个 GPU 容器组。该容器组领取全部档位，避免某一档分配不到节点时其余档位也无法压制。
+ * @param config 集群 API 与容器组名称
  * @param claimableTiers 当前有可领取任务的档位
  * @param leasedTiers 当前仍有压制节点持有有效租约的档位
  * @param canChangeGroup 调度租约是否还足以完成一次集群 API 调用
- * @returns 仍有容器组处于运行或部署中时返回 true
+ * @returns 容器组处于运行或部署中时返回 true
  */
-export const reconcileCarbonGroups = async (
+export const reconcileCarbonGroup = async (
 	config: ClusterConfig,
 	claimableTiers: readonly CurrentVideoTierName[],
 	leasedTiers: readonly CurrentVideoTierName[],
 	canChangeGroup: () => boolean = () => true,
 ): Promise<boolean> => {
-	const groups = await Promise.all(CARBON_GROUPS.map(async ({ suffix, tiers }) => {
-		const name = `${config.groupPrefix}-${suffix}`
-		const claimable = tiers.some(tier => claimableTiers.includes(tier))
-		const needed = claimable || tiers.some(tier => leasedTiers.includes(tier))
-		const response = await clusterRequest(config, 'GET', name)
-		if (response.status === 404) {
-			await response.body?.cancel()
-			if (claimable) {
-				logging('WARN', `缺少 ${name} Carbon 容器组`, undefined, undefined, { recordingLogs: false })
-			}
-			return { name, claimable, needed, status: undefined }
+	const name = config.groupName
+	const claimable = claimableTiers.length > 0
+	const needed = claimable || leasedTiers.length > 0
+	const response = await clusterRequest(config, 'GET', name)
+	if (response.status === 404) {
+		await response.body?.cancel()
+		if (claimable) {
+			logging('WARN', `缺少 ${name} Carbon 容器组`, undefined, undefined, { recordingLogs: false })
 		}
-		if (!response.ok) {
-			await response.body?.cancel()
-			throw new Error(`查询 ${name} Carbon 容器组失败，HTTP ${response.status}`)
-		}
-		const group: unknown = await response.json()
-		const status = typeof group === 'object' && group && 'current_state' in group && typeof group.current_state === 'object'
-			&& group.current_state && 'status' in group.current_state && typeof group.current_state.status === 'string'
-			? group.current_state.status
-			: ''
-		return { name, claimable, needed, status }
-	}))
+		return false
+	}
+	if (!response.ok) {
+		await response.body?.cancel()
+		throw new Error(`查询 ${name} Carbon 容器组失败，HTTP ${response.status}`)
+	}
+	const group: unknown = await response.json()
+	const status = typeof group === 'object' && group && 'current_state' in group && typeof group.current_state === 'object'
+		&& group.current_state && 'status' in group.current_state && typeof group.current_state.status === 'string'
+		? group.current_state.status
+		: ''
 
-	let activeCount = groups.filter(({ status }) => status && ACTIVE_STATES.has(status)).length
-	for (const { name, status, needed } of groups) {
-		if (status && ACTIVE_STATES.has(status) && !needed && canChangeGroup()) {
-			const stopped = await clusterRequest(config, 'POST', `${name}/stop`)
-			await stopped.body?.cancel()
-			if (!stopped.ok && stopped.status !== 409) {
-				throw new Error(`停止 ${name} Carbon 容器组失败，HTTP ${stopped.status}`)
-			}
-			activeCount--
+	if (STOPPABLE_STATES.has(status) && !needed && canChangeGroup()) {
+		// 队列与租约均已清空：停止容器组，回收实例，GPU 计费归零。
+		const stopped = await clusterRequest(config, 'POST', `${name}/stop`)
+		await stopped.body?.cancel()
+		if (!stopped.ok && stopped.status !== 409) {
+			throw new Error(`停止 ${name} Carbon 容器组失败，HTTP ${stopped.status}`)
 		}
+		return false
 	}
-	for (const { name, status, claimable } of groups) {
-		if (!status || !claimable || ACTIVE_STATES.has(status)) { continue }
-		if (status === 'failed') {
-			logging('ERROR', `${name} Carbon 容器组故障，仍有任务等待领取`, undefined, undefined, { recordingLogs: false })
-		} else if (activeCount < config.maxWorkers && canChangeGroup()) {
-			const started = await clusterRequest(config, 'POST', `${name}/start`)
-			await started.body?.cancel()
-			if (!started.ok && started.status !== 409) {
-				throw new Error(`启动 ${name} Carbon 容器组失败，HTTP ${started.status}`)
-			}
-			activeCount++
-		}
+	if (!claimable || ACTIVE_STATES.has(status)) {
+		return ACTIVE_STATES.has(status)
 	}
-	return activeCount > 0
+	if (status === 'failed') {
+		logging('ERROR', `${name} Carbon 容器组故障，仍有任务等待领取`, undefined, undefined, { recordingLogs: false })
+		return false
+	}
+	if (!canChangeGroup()) {
+		return false
+	}
+	const started = await clusterRequest(config, 'POST', `${name}/start`)
+	await started.body?.cancel()
+	// 其他 Rosales 实例可能已启动同一容器组，冲突同样视为已启动。
+	if (!started.ok && started.status !== 409) {
+		throw new Error(`启动 ${name} Carbon 容器组失败，HTTP ${started.status}`)
+	}
+	return true
 }
 
 /**
@@ -172,7 +162,7 @@ export const startCarbonScheduler = (): (() => void) => {
 					const claimableTiers = await listClaimableCarbonTiersService()
 					const leasedTiers = await listLeasedCarbonTiersService()
 					if (stillOwnsLease()) {
-						await reconcileCarbonGroups(config, claimableTiers, leasedTiers, () => !stopped && Date.now() + CLUSTER_REQUEST_TIMEOUT_MS < leaseUntil)
+						await reconcileCarbonGroup(config, claimableTiers, leasedTiers, () => !stopped && Date.now() + CLUSTER_REQUEST_TIMEOUT_MS < leaseUntil)
 					}
 				}
 			} finally {
