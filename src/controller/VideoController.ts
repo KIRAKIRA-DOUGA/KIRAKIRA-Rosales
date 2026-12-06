@@ -214,12 +214,13 @@ export const adminDeleteVideoController = async (ctx: koaCtx, next: koaNext) => 
 
 	// RBAC 权限验证
 	if (!await isPassRbacCheck({ uuid: adminUuid, apiPath: ctx.path }, ctx)) {
+		ctx.body = `管理员删除视频失败，${ctx.body}`
 		return
 	}
 
 	const data = ctx.request.body as Partial<DeleteVideoRequestDto>
 	const deleteVideoRequest: DeleteVideoRequestDto = {
-		videoId: data.videoId ?? -1,
+		videoId: data?.videoId ?? -1,
 	}
 
 	const esClient = ctx.elasticsearchClient

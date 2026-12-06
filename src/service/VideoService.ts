@@ -808,19 +808,19 @@ export const searchVideoByVideoTagIdService = async (searchVideoByVideoTagIdRequ
 export const deleteSelfVideoService = async (deleteVideoRequest: DeleteVideoRequestDto, uuid: string, token: string, esClient: Client): Promise<DeleteVideoResponseDto> => {
 	try {
 		if (!checkDeleteVideoRequest(deleteVideoRequest) || !esClient || isEmptyObject(esClient)) {
-			return { success: false, message: '删除视频失败，参数不合法' }
+			return { success: false, message: '删除自己的视频失败，参数不合法' }
 		}
 		if (!(await checkUserTokenByUuidService(uuid, token)).success) {
-			return { success: false, message: '删除视频失败，用户校验未通过' }
+			return { success: false, message: '删除自己的视频失败，登录校验未通过' }
 		}
 		const operatorUid = await getUserUid(uuid)
 		if (operatorUid === undefined) {
-			return { success: false, message: '删除视频失败，未找到操作者 UID' }
+			return { success: false, message: '删除自己的视频失败，未找到投稿者的 UID' }
 		}
 
 		const session = await createAndStartSession()
 		if (!session) {
-			return { success: false, message: '删除视频失败，无法启动事务' }
+			return { success: false, message: '删除自己的视频失败，无法启动事务' }
 		}
 
 		try {
@@ -832,37 +832,37 @@ export const deleteSelfVideoService = async (deleteVideoRequest: DeleteVideoRequ
 			const original = selected.result?.[0]
 			if (!selected.success || !original) {
 				await abortAndEndSession(session)
-				return { success: false, message: '删除视频失败，未找到视频' }
+				return { success: false, message: '删除自己的视频失败，未找到你的这条投稿' }
 			}
 			// 归档读取原始记录，保留详情接口未返回的字段及分 P 数据。
 			const archive = { ...original, _operatorUUID_: uuid, _operatorUid_: operatorUid, editDateTime: Date.now() }
 			const saved = await insertData2MongoDB(archive, RemovedVideoSchema.schemaInstance, RemovedVideoSchema.collectionName, { session })
 			if (!saved.success) {
 				await abortAndEndSession(session)
-				return { success: false, message: '删除视频失败，保存副本失败' }
+				return { success: false, message: '删除自己的视频失败，无法保存视频归档' }
 			}
 			const deleted = await deleteOneDataFromMongoDB(where, VideoSchema.schemaInstance, VideoSchema.collectionName, { session })
 			if (!deleted.success || deleted.result?.deletedCount !== 1) {
 				await abortAndEndSession(session)
-				return { success: false, message: '删除视频失败' }
+				return { success: false, message: '删除自己的视频失败，未能删除视频记录' }
 			}
 			// 首次投稿可能还没有搜索索引。已有索引时，待审核稿件也可能留有上次审核写入的文档。
 			if (!original.pendingReview || await esClient.indices.exists({ index: VideoDocument.indexName })) {
 				const removedFromIndex = await deleteDataFromElasticsearchCluster(esClient, VideoDocument.indexName, { kvid: videoId })
 				if (!removedFromIndex) {
 					await abortAndEndSession(session)
-					return { success: false, message: '删除视频搜索索引失败' }
+					return { success: false, message: '删除自己的视频失败，无法清理视频的搜索记录' }
 				}
 			}
 			await commitAndEndSession(session)
 			return { success: true, message: '删除视频成功' }
 		} catch (error) {
-			await abortAndEndSession(session).catch(abortError => logging('ERROR', '删除视频后回滚事务失败', abortError))
+			await abortAndEndSession(session).catch(abortError => logging('ERROR', '删除自己的视频时回滚事务失败', abortError))
 			throw error
 		}
 	} catch (error) {
-		logging('ERROR', '删除视频失败', error)
-		return { success: false, message: '删除视频失败' }
+		logging('ERROR', '删除自己的视频失败', error)
+		return { success: false, message: '删除自己的视频失败' }
 	}
 }
 
@@ -878,19 +878,19 @@ export const deleteSelfVideoService = async (deleteVideoRequest: DeleteVideoRequ
 export const adminDeleteVideoService = async (deleteVideoRequest: DeleteVideoRequestDto, adminUuid: string, adminToken: string, esClient: Client): Promise<DeleteVideoResponseDto> => {
 	try {
 		if (!checkDeleteVideoRequest(deleteVideoRequest) || !esClient || isEmptyObject(esClient)) {
-			return { success: false, message: '删除视频失败，参数不合法' }
+			return { success: false, message: '管理员删除视频失败，参数不合法' }
 		}
 		if (!(await checkUserTokenByUuidService(adminUuid, adminToken)).success) {
-			return { success: false, message: '删除视频失败，用户校验未通过' }
+			return { success: false, message: '管理员删除视频失败，登录校验未通过' }
 		}
 		const adminUid = await getUserUid(adminUuid)
 		if (adminUid === undefined) {
-			return { success: false, message: '删除视频失败，未找到操作者 UID' }
+			return { success: false, message: '管理员删除视频失败，未找到管理员的 UID' }
 		}
 
 		const session = await createAndStartSession()
 		if (!session) {
-			return { success: false, message: '删除视频失败，无法启动事务' }
+			return { success: false, message: '管理员删除视频失败，无法启动事务' }
 		}
 
 		try {
@@ -902,34 +902,34 @@ export const adminDeleteVideoService = async (deleteVideoRequest: DeleteVideoReq
 			const original = selected.result?.[0]
 			if (!selected.success || !original) {
 				await abortAndEndSession(session)
-				return { success: false, message: '删除视频失败，未找到视频' }
+				return { success: false, message: '管理员删除视频失败，未找到对应的已公开视频' }
 			}
 			// 归档读取原始记录，保留详情接口未返回的字段及分 P 数据。
 			const archive = { ...original, _operatorUUID_: adminUuid, _operatorUid_: adminUid, editDateTime: Date.now() }
 			const saved = await insertData2MongoDB(archive, RemovedVideoSchema.schemaInstance, RemovedVideoSchema.collectionName, { session })
 			if (!saved.success) {
 				await abortAndEndSession(session)
-				return { success: false, message: '删除视频失败，保存副本失败' }
+				return { success: false, message: '管理员删除视频失败，无法保存视频归档' }
 			}
 			const deleted = await deleteOneDataFromMongoDB(where, VideoSchema.schemaInstance, VideoSchema.collectionName, { session })
 			if (!deleted.success || deleted.result?.deletedCount !== 1) {
 				await abortAndEndSession(session)
-				return { success: false, message: '删除视频失败，删除失败' }
+				return { success: false, message: '管理员删除视频失败，未能删除视频记录' }
 			}
 			const removedFromIndex = await deleteDataFromElasticsearchCluster(esClient, VideoDocument.indexName, { kvid: videoId })
 			if (!removedFromIndex) {
 				await abortAndEndSession(session)
-				return { success: false, message: '删除视频搜索索引失败' }
+				return { success: false, message: '管理员删除视频失败，无法清理视频的搜索记录' }
 			}
 			await commitAndEndSession(session)
 			return { success: true, message: '删除视频成功' }
 		} catch (error) {
-			await abortAndEndSession(session).catch(abortError => logging('ERROR', '删除视频后回滚事务失败', abortError))
+			await abortAndEndSession(session).catch(abortError => logging('ERROR', '管理员删除视频时回滚事务失败', abortError))
 			throw error
 		}
 	} catch (error) {
-		logging('ERROR', '删除视频失败', error)
-		return { success: false, message: '删除视频失败' }
+		logging('ERROR', '管理员删除视频失败', error)
+		return { success: false, message: '管理员删除视频失败' }
 	}
 }
 
