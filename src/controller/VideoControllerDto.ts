@@ -7,8 +7,10 @@ export type { VideoTierName } from '../common/VideoTier.js'
  * 单个视频分 P 数据参数
  */
 export type VideoPartDto = {
-	/** 分 P ID */
+	/** 分 P 顺序 */
 	id: number;
+	/** 分 P 的稳定标识，用于读取和发送弹幕 */
+	partId?: string;
 	/** 视频分 P 标题 */
 	videoPartTitle: string;
 	/** 视频直链 */
@@ -542,7 +544,7 @@ export type CompleteVideoAssetResponseDto = {
 	success: boolean;
 	/** 附加的文本消息 */
 	message: string;
-	/** 素材版本是否已经生成转码任务 */
+	/** 视频是否已加入转码队列，封面处理成功时为兼容现有客户端也返回 true */
 	queued?: boolean;
 	/** 转码任务标识 */
 	attempt?: string;

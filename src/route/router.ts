@@ -476,7 +476,7 @@ router.post('/video/search/tag', searchVideoByVideoTagIdController) // 根据 TA
 router.post('/video/asset/upload', issueVideoAssetUploadController) // 获取 R2 视频或 COS 封面上传凭证
 router.post('/video/asset/:assetId/part', getVideoAssetUploadPartController) // 签发 R2 单个原片分片的上传地址
 router.get('/video/asset/:assetId/manifest', getVideoManifestController) // 获取带腾讯云 CDN Type D 分片签名的主 MPD
-router.post('/video/asset/:assetId/complete', completeVideoAssetController) // 确认素材上传并加入转码队列
+router.post('/video/asset/:assetId/complete', completeVideoAssetController) // 确认视频后入队，或生成封面 JPEG
 router.post('/video/asset/carbon/jobs/claim', updateVideoAssetJobController) // Carbon 领取 R2 视频分档任务
 router.post('/video/asset/carbon/jobs/renew', updateVideoAssetJobController) // Carbon 续租
 router.post('/video/asset/carbon/jobs/result', updateVideoAssetJobController) // Carbon 回报分档结果
@@ -536,16 +536,17 @@ router.post('/video/danmaku/emit', emitDanmakuController) // 发送弹幕的接�
 // cookie: uid, token, uuid
 // {
 // 	"videoId": 10,
+// 	"partId": "507f1f77bcf86cd799439011",
 // 	"time": 5,
 // 	"text": "这是一条测试弹幕",
-// 	"color": "#66CCFF",
-// 	"fontSIze": "medium",
+// 	"color": "66CCFF",
+// 	"fontSize": "medium",
 // 	"mode": "rtl",
 // 	"enableRainbow": false
 // }
 
-router.get('/video/danmaku', getDanmakuListByKvidController) // 根据视频 ID 获取弹幕
-// https://localhost:30000/video/danmaku?videoId=10
+router.get('/video/danmaku', getDanmakuListByKvidController) // 根据视频 ID 和分 P ID 获取弹幕
+// https://localhost:30000/video/danmaku?videoId=10&partId=507f1f77bcf86cd799439011
 
 
 

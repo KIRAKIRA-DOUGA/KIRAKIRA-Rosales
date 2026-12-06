@@ -103,7 +103,7 @@ export const reconcileCarbonMachine = async (config: FlyConfig, claimableTiers: 
 				env: { CARBON_TIER: tier, CARBON_MAX_JOBS: '1' },
 				auto_destroy: true,
 				restart: { policy: 'no' },
-				guest: { cpu_kind: 'shared', cpus: 8, memory_mb: 4096 },
+				guest: { cpu_kind: 'shared', cpus: 4, memory_mb: 4096 },
 				rootfs: { size_gb: 25, persist: 'never' },
 				stop_config: { signal: 'SIGTERM', timeout: '30s' },
 				services: [],

@@ -196,14 +196,14 @@ export const editVideoService = async (editVideoRequest: EditVideoRequestDto, up
 		if (cosCoverMatch) {
 			type Asset = InferSchemaType<typeof VideoAssetSchema.schemaInstance>
 			const cover = await selectDataFromMongoDB<Asset>(
-				{ assetId: cosCoverMatch[1], kind: 'cover', ownerUUID: uploaderUuid },
+				{ assetId: cosCoverMatch[1], kind: 'cover', ownerUUID: uploaderUuid, state: 'ready' },
 				{ assetId: 1 },
 				VideoAssetSchema.schemaInstance,
 				VideoAssetSchema.collectionName,
 				{ session },
 			)
 			if (!cover.success || cover.result?.length !== 1) {
-				return { success: false, message: '编辑视频信息失败，封面素材无效或无权使用' }
+				return { success: false, message: '编辑视频信息失败，封面尚未就绪或无权使用' }
 			}
 		}
 
@@ -286,6 +286,7 @@ export const editVideoService = async (editVideoRequest: EditVideoRequestDto, up
 					const moved = currentParts.indexOf(matched.existing) !== index
 					const renamed = matched.existing.videoPartTitle !== videoPartTitle
 					return {
+						_id: matched.existing._id,
 						id: index,
 						videoPartTitle,
 						...(matched.existing.link ? { link: matched.existing.link } : {}),
