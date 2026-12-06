@@ -1,5 +1,5 @@
 import { InferSchemaType, PipelineStage } from 'mongoose'
-import { AdminGetUserRolesByUidRequestDto, AdminGetUserRolesByUidResponseDto, AdminUpdateUserRoleRequestDto, AdminUpdateUserRoleResponseDto, CheckUserRbacParams, CheckUserRbacResult, CreateRbacApiPathRequestDto, CreateRbacApiPathResponseDto, CreateRbacRoleRequestDto, CreateRbacRoleResponseDto, DeleteRbacApiPathRequestDto, DeleteRbacApiPathResponseDto, DeleteRbacRoleRequestDto, DeleteRbacRoleResponseDto, GetRbacApiPathRequestDto, GetRbacApiPathResponseDto, GetRbacRoleRequestDto, GetRbacRoleResponseDto, RbacRoleWithEditors, UpdateApiPathPermissionsForRoleRequestDto, UpdateApiPathPermissionsForRoleResponseDto } from '../controller/RbacControllerDto.js'
+import { AdminGetUserRolesByUidRequestDto, AdminGetUserRolesByUidResponseDto, AdminUpdateUserRoleRequestDto, AdminUpdateUserRoleResponseDto, CheckUserRbacParams, CheckUserRbacResult, CreateRbacApiPathRequestDto, CreateRbacApiPathResponseDto, CreateRbacRoleRequestDto, CreateRbacRoleResponseDto, DeleteRbacApiPathRequestDto, DeleteRbacApiPathResponseDto, DeleteRbacRoleRequestDto, DeleteRbacRoleResponseDto, GetRbacApiPathRequestDto, GetRbacApiPathResponseDto, GetRbacRoleRequestDto, GetRbacRoleResponseDto, UpdateApiPathPermissionsForRoleRequestDto, UpdateApiPathPermissionsForRoleResponseDto } from '../controller/RbacControllerDto.js'
 import { checkUserTokenByUuidService } from './UserService.js'
 import { deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { UserAuthSchema } from '../dbPool/schema/UserSchema.js'
@@ -390,8 +390,6 @@ export const createRbacRoleService = async (createRbacRoleRequest: CreateRbacRol
 				roleColor: insertResultData.roleColor,
 				roleDescription: insertResultData.roleDescription,
 				apiPathPermissions: insertResultData.apiPathPermissions,
-				creatorUuid: insertResultData.creatorUuid,
-				lastEditorUuid: insertResultData.lastEditorUuid,
 				createDateTime: insertResultData.createDateTime,
 				editDateTime: insertResultData.editDateTime,
 			},
@@ -614,7 +612,7 @@ export const updateApiPathPermissionsForRoleService = async (updateApiPathPermis
 			editDateTime: now,
 		}
 
-		const roleFields: SelectType<RbacRoleWithEditors> = {
+		const roleFields: SelectType<UpdateApiPathPermissionsForRoleResponseDto['result']> = {
 			_id: 0,
 			roleUuid: 1,
 			roleName: 1,
@@ -622,8 +620,6 @@ export const updateApiPathPermissionsForRoleService = async (updateApiPathPermis
 			roleColor: 1,
 			roleDescription: 1,
 			apiPathPermissions: 1,
-			creatorUuid: 1,
-			lastEditorUuid: 1,
 			createDateTime: 1,
 			editDateTime: 1,
 		}
