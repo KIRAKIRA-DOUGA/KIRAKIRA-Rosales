@@ -878,8 +878,8 @@ export const getFeedContentService = async (getFeedContentRequest: GetFeedConten
 		const skip = (pagination.page - 1) * pagination.pageSize
 		const pageSize = pagination.pageSize
 
-		// 仅推送允许进入动态流、且已通过审核的视频
-		const feedContentMatchPipeline: PipelineStage[] = [
+		// 仅推送允许进入动态流、且已通过审核的视频；count/list 共用 join，避免缺用户信息时总数与列表不一致
+		const feedContentBasePipeline: PipelineStage[] = [
 			{
 				$match: {
 					uploaderUUID: { $in: uploaderUuidList },
@@ -887,22 +887,6 @@ export const getFeedContentService = async (getFeedContentRequest: GetFeedConten
 					pendingReview: false,
 				},
 			},
-		]
-
-		const countFeedContentPipeline: PipelineStage[] = feedContentMatchPipeline.concat([
-			{
-				$count: 'totalCount',
-			},
-		])
-
-		const getFeedContentPipeline: PipelineStage[] = feedContentMatchPipeline.concat([
-			{
-				$sort: {
-					uploadDate: -1,
-				},
-			},
-			{ $skip: skip },
-			{ $limit: pageSize },
 			{
 				$lookup: {
 					from: 'user-infos',
@@ -914,6 +898,22 @@ export const getFeedContentService = async (getFeedContentRequest: GetFeedConten
 			{
 				$unwind: '$uploader_info',
 			},
+		]
+
+		const countFeedContentPipeline: PipelineStage[] = feedContentBasePipeline.concat([
+			{
+				$count: 'totalCount',
+			},
+		])
+
+		const getFeedContentPipeline: PipelineStage[] = feedContentBasePipeline.concat([
+			{
+				$sort: {
+					uploadDate: -1,
+				},
+			},
+			{ $skip: skip },
+			{ $limit: pageSize },
 			{
 				$project: {
 					videoId: 1,
@@ -1339,9 +1339,11 @@ const filterBlockedUploaderUuidsForFeed = async (uploaderUuidList: string[], vie
 	const { collectionName: blockListCollectionName, schemaInstance: blockListSchemaInstance } = BlockListSchema
 	type BlockList = InferSchemaType<typeof blockListSchemaInstance>
 
+	// 只查与候选 UP 主相关的拉黑关系，避免扫描整份黑名单
 	const blockedByMeWhere: QueryType<BlockList> = {
 		operatorUUID: viewerUuid,
 		type: 'block',
+		value: { $in: uploaderUuidList },
 	}
 	const blockedByMeSelect: SelectType<BlockList> = {
 		value: 1,
@@ -1350,6 +1352,7 @@ const filterBlockedUploaderUuidsForFeed = async (uploaderUuidList: string[], vie
 	const blockedMeWhere: QueryType<BlockList> = {
 		value: viewerUuid,
 		type: 'block',
+		operatorUUID: { $in: uploaderUuidList },
 	}
 	const blockedMeSelect: SelectType<BlockList> = {
 		operatorUUID: 1,
