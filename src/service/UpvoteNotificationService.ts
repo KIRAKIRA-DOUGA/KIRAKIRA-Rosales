@@ -4,6 +4,9 @@ import { insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMon
 import { BlockListSchema } from '../dbPool/schema/BlockSchema.js'
 import { UpvoteNotificationSchema } from '../dbPool/schema/UpvoteNotificationSchema.js'
 import {
+	CascadeSoftDeleteUpvoteNotificationResponseDto,
+	CreateOrRestoreUpvoteNotificationRequestDto,
+	CreateOrRestoreUpvoteNotificationResponseDto,
 	GetUnreadUpvoteNotificationCountRequestDto,
 	GetUnreadUpvoteNotificationCountResponseDto,
 	GetUpvoteNotificationListRequestDto,
@@ -12,6 +15,8 @@ import {
 	MarkAllUpvoteNotificationReadResponseDto,
 	MarkUpvoteNotificationReadByIdsRequestDto,
 	MarkUpvoteNotificationReadByIdsResponseDto,
+	SoftDeleteUpvoteNotificationRequestDto,
+	SoftDeleteUpvoteNotificationResponseDto,
 	UpvoteNotificationCategory,
 	UpvoteNotificationItemDto,
 } from '../controller/UpvoteNotificationControllerDto.js'
@@ -20,18 +25,62 @@ import { checkUserTokenByUuidService } from './UserService.js'
 
 type UpvoteNotification = InferSchemaType<typeof UpvoteNotificationSchema.schemaInstance> & { _id?: string }
 
+type UpvoteNotificationListRow = UpvoteNotification & {
+	_id?: string | Types.ObjectId
+	liker_info?: {
+		username?: string
+		userNickname?: string
+		avatar?: string
+	}
+}
+
+type FilteredLikerUuidsResult = {
+	success: boolean
+	message?: string
+	uuids?: string[]
+}
+
+/**
+ * 将存储中的 category 收窄为对外枚举
+ * @param value 原始 category 字符串
+ * @returns 合法枚举；无法识别时回退为 video
+ */
+const normalizeUpvoteNotificationCategory = (value: string): UpvoteNotificationCategory => {
+	if (value === 'video' || value === 'video_comment') {
+		return value
+	}
+	return 'video'
+}
+
+/**
+ * 将通知文档映射为对外列表项（不含 UUID）
+ * @param doc 聚合后的通知文档（可含 liker_info）
+ * @returns 对外列表项
+ */
+const mapNotificationItem = (doc: UpvoteNotificationListRow): UpvoteNotificationItemDto => ({
+	notificationId: String(doc._id),
+	receiverUid: doc.receiverUid,
+	likerUid: doc.likerUid,
+	username: doc.liker_info?.username,
+	userNickname: doc.liker_info?.userNickname,
+	avatar: doc.liker_info?.avatar,
+	category: normalizeUpvoteNotificationCategory(String(doc.category)),
+	targetId: doc.targetId,
+	videoId: doc.videoId,
+	commentId: doc.commentId ?? undefined,
+	isRead: doc.isRead,
+	upvoteTime: doc.upvoteTime,
+	createDateTime: doc.createDateTime,
+})
+
 /**
  * 创建或恢复一条点赞通知（自赞不建；恢复时不改 isRead）
+ * @param params 创建或恢复点赞通知的请求载荷
+ * @returns 创建或恢复结果
  */
-export const createOrRestoreUpvoteNotificationService = async (params: {
-	receiverUuid: string;
-	receiverUid: number;
-	likerUuid: string;
-	likerUid: number;
-	category: UpvoteNotificationCategory;
-	videoId: number;
-	commentId?: string;
-}): Promise<{ success: boolean; message: string }> => {
+export const createOrRestoreUpvoteNotificationService = async (
+	params: CreateOrRestoreUpvoteNotificationRequestDto,
+): Promise<CreateOrRestoreUpvoteNotificationResponseDto> => {
 	try {
 		const { receiverUuid, receiverUid, likerUuid, likerUid, category, videoId, commentId } = params
 
@@ -134,14 +183,12 @@ export const createOrRestoreUpvoteNotificationService = async (params: {
 
 /**
  * 软删一条点赞通知（取消赞）；不改 isRead
+ * @param params 软删点赞通知的请求载荷
+ * @returns 软删结果（无匹配记录时仍视为成功）
  */
-export const softDeleteUpvoteNotificationService = async (params: {
-	receiverUuid: string;
-	likerUuid: string;
-	category: UpvoteNotificationCategory;
-	videoId: number;
-	commentId?: string;
-}): Promise<{ success: boolean; message: string }> => {
+export const softDeleteUpvoteNotificationService = async (
+	params: SoftDeleteUpvoteNotificationRequestDto,
+): Promise<SoftDeleteUpvoteNotificationResponseDto> => {
 	try {
 		const { receiverUuid, likerUuid, category, videoId, commentId } = params
 		if (!receiverUuid || !likerUuid || !category) {
@@ -183,8 +230,12 @@ export const softDeleteUpvoteNotificationService = async (params: {
 
 /**
  * 删除视频时级联软删：该 videoId 的 video 通知 + 同 videoId 的 video_comment 通知
+ * @param videoId 视频 ID
+ * @returns 级联软删结果
  */
-export const cascadeSoftDeleteUpvoteNotificationsByVideoIdService = async (videoId: number): Promise<{ success: boolean; message: string }> => {
+export const cascadeSoftDeleteUpvoteNotificationsByVideoIdService = async (
+	videoId: number,
+): Promise<CascadeSoftDeleteUpvoteNotificationResponseDto> => {
 	try {
 		if (!(videoId >= 0)) {
 			return { success: false, message: '级联软删点赞通知失败，videoId 异常' }
@@ -209,8 +260,12 @@ export const cascadeSoftDeleteUpvoteNotificationsByVideoIdService = async (video
 
 /**
  * 删除评论时级联软删：仅该 commentId
+ * @param commentId 评论 ID
+ * @returns 级联软删结果
  */
-export const cascadeSoftDeleteUpvoteNotificationsByCommentIdService = async (commentId: string): Promise<{ success: boolean; message: string }> => {
+export const cascadeSoftDeleteUpvoteNotificationsByCommentIdService = async (
+	commentId: string,
+): Promise<CascadeSoftDeleteUpvoteNotificationResponseDto> => {
 	try {
 		if (!commentId) {
 			return { success: false, message: '级联软删点赞通知失败，commentId 异常' }
@@ -240,12 +295,10 @@ export const cascadeSoftDeleteUpvoteNotificationsByCommentIdService = async (com
  * - 我 hide 的人
  * - block 了我的人
  * 查询失败时返回 success: false（调用方应报错，不得当作空列表放行）
+ * @param receiverUuid 通知接收者 UUID
+ * @returns 过滤用的点赞者 UUID 列表
  */
-export const getFilteredLikerUuidsForReceiver = async (receiverUuid: string): Promise<{
-	success: boolean;
-	message?: string;
-	uuids?: string[];
-}> => {
+export const getFilteredLikerUuidsForReceiver = async (receiverUuid: string): Promise<FilteredLikerUuidsResult> => {
 	try {
 		const { collectionName, schemaInstance } = BlockListSchema
 		type BlockList = InferSchemaType<typeof schemaInstance>
@@ -294,36 +347,6 @@ export const getFilteredLikerUuidsForReceiver = async (receiverUuid: string): Pr
 	}
 }
 
-type UpvoteNotificationListRow = UpvoteNotification & {
-	_id?: string | Types.ObjectId;
-	liker_info?: {
-		username?: string;
-		userNickname?: string;
-		avatar?: string;
-	};
-}
-
-/**
- * 将通知文档映射为对外列表项（不含 UUID）
- * @param doc 聚合后的通知文档（可含 liker_info）
- * @returns 对外列表项
- */
-const mapNotificationItem = (doc: UpvoteNotificationListRow): UpvoteNotificationItemDto => ({
-	notificationId: String(doc._id),
-	receiverUid: doc.receiverUid,
-	likerUid: doc.likerUid,
-	username: doc.liker_info?.username,
-	userNickname: doc.liker_info?.userNickname,
-	avatar: doc.liker_info?.avatar,
-	category: doc.category as UpvoteNotificationCategory,
-	targetId: doc.targetId,
-	videoId: doc.videoId,
-	commentId: doc.commentId ?? undefined,
-	isRead: doc.isRead,
-	upvoteTime: doc.upvoteTime,
-	createDateTime: doc.createDateTime,
-})
-
 /**
  * 获取点赞通知列表（读时过滤 block/hide；isRead 可选，不传则返回全部未软删）
  * @param request 获取点赞通知列表的请求载荷
@@ -343,26 +366,27 @@ export const getUpvoteNotificationListService = async (
 		if (request.isRead !== undefined && typeof request.isRead !== 'boolean') {
 			return { success: false, message: '获取点赞通知列表失败，参数异常' }
 		}
-		const page = Math.max(1, request.pagination?.page ?? 1)
-		const pageSize = Math.min(Math.max(1, request.pagination?.pageSize ?? 20), 100)
+		if (!request.pagination || !Number.isFinite(request.pagination.page) || request.pagination.page < 1) {
+			return { success: false, message: '获取点赞通知列表失败，分页参数不合法' }
+		}
+		if (!Number.isFinite(request.pagination.pageSize) || request.pagination.pageSize < 1 || request.pagination.pageSize > 100) {
+			return { success: false, message: '获取点赞通知列表失败，分页参数不合法' }
+		}
+
+		const page = Math.trunc(request.pagination.page)
+		const pageSize = Math.trunc(request.pagination.pageSize)
 		const filterResult = await getFilteredLikerUuidsForReceiver(uuid)
 		if (!filterResult.success) {
 			return { success: false, message: filterResult.message ?? '获取点赞通知列表失败，屏蔽列表查询失败' }
 		}
 		const filteredLikers = filterResult.uuids ?? []
 
-		const match: Record<string, unknown> = {
+		const match: QueryType<UpvoteNotification> = {
 			receiverUuid: uuid,
 			deletedFlag: false,
-		}
-		if (typeof request.isRead === 'boolean') {
-			match.isRead = request.isRead
-		}
-		if (request.category) {
-			match.category = request.category
-		}
-		if (filteredLikers.length > 0) {
-			match.likerUuid = { $nin: filteredLikers }
+			...(typeof request.isRead === 'boolean' ? { isRead: request.isRead } : {}),
+			...(request.category ? { category: request.category } : {}),
+			...(filteredLikers.length > 0 ? { likerUuid: { $nin: filteredLikers } } : {}),
 		}
 
 		const { collectionName, schemaInstance } = UpvoteNotificationSchema
@@ -395,8 +419,8 @@ export const getUpvoteNotificationListService = async (
 		]
 
 		const aggResult = await selectDataByAggregateFromMongoDB<{
-			count: { total: number }[];
-			list: UpvoteNotificationListRow[];
+			count: { total: number }[]
+			list: UpvoteNotificationListRow[]
 		}>(schemaInstance, collectionName, pipeline)
 
 		if (!aggResult.success || !aggResult.result || aggResult.result.length === 0) {
@@ -415,6 +439,10 @@ export const getUpvoteNotificationListService = async (
 
 /**
  * 获取未读点赞通知总数（读时过滤；可按 category）
+ * @param request 获取未读点赞通知数的请求载荷
+ * @param uuid 当前用户 UUID
+ * @param token 当前用户 token
+ * @returns 未读点赞通知数响应
  */
 export const getUnreadUpvoteNotificationCountService = async (
 	request: GetUnreadUpvoteNotificationCountRequestDto,
@@ -431,16 +459,12 @@ export const getUnreadUpvoteNotificationCountService = async (
 			return { success: false, message: filterResult.message ?? '获取未读点赞通知数失败，屏蔽列表查询失败' }
 		}
 		const filteredLikers = filterResult.uuids ?? []
-		const match: Record<string, unknown> = {
+		const match: QueryType<UpvoteNotification> = {
 			receiverUuid: uuid,
 			deletedFlag: false,
 			isRead: false,
-		}
-		if (request.category) {
-			match.category = request.category
-		}
-		if (filteredLikers.length > 0) {
-			match.likerUuid = { $nin: filteredLikers }
+			...(request.category ? { category: request.category } : {}),
+			...(filteredLikers.length > 0 ? { likerUuid: { $nin: filteredLikers } } : {}),
 		}
 
 		const { collectionName, schemaInstance } = UpvoteNotificationSchema
@@ -462,6 +486,10 @@ export const getUnreadUpvoteNotificationCountService = async (
 
 /**
  * 按通知编号标记已读（不含 block/hide 过滤掉的；校验 receiver）
+ * @param request 按通知编号标记已读的请求载荷
+ * @param uuid 当前用户 UUID
+ * @param token 当前用户 token
+ * @returns 标记已读结果（含跳过明细）
  */
 export const markUpvoteNotificationReadByIdsService = async (
 	request: MarkUpvoteNotificationReadByIdsRequestDto,
@@ -472,7 +500,7 @@ export const markUpvoteNotificationReadByIdsService = async (
 		if (!uuid || !(await checkUserTokenByUuidService(uuid, token)).success) {
 			return { success: false, message: '标记点赞通知已读失败，用户校验未通过' }
 		}
-		const notificationIds = (request.notificationIds ?? []).filter(Boolean)
+		const notificationIds = (request.notificationIds ?? []).filter(Boolean).map(id => String(id).toLowerCase())
 		if (notificationIds.length === 0) {
 			return { success: false, message: '标记点赞通知已读失败，通知编号为空' }
 		}
@@ -519,7 +547,7 @@ export const markUpvoteNotificationReadByIdsService = async (
 		const foundMap = new Map<string, UpvoteNotification>()
 		if (foundResult.success && foundResult.result) {
 			for (const row of foundResult.result) {
-				foundMap.set(String(row._id), row)
+				foundMap.set(String(row._id).toLowerCase(), row)
 			}
 		}
 
@@ -579,6 +607,10 @@ export const markUpvoteNotificationReadByIdsService = async (
 
 /**
  * 全部已读：仅 deletedFlag=false 且当前可见（不含 block/hide 过滤）
+ * @param request 全部已读的请求载荷
+ * @param uuid 当前用户 UUID
+ * @param token 当前用户 token
+ * @returns 全部已读结果
  */
 export const markAllUpvoteNotificationReadService = async (
 	request: MarkAllUpvoteNotificationReadRequestDto,
@@ -598,16 +630,12 @@ export const markAllUpvoteNotificationReadService = async (
 		const now = Date.now()
 		const { collectionName, schemaInstance } = UpvoteNotificationSchema
 
-		const where: Record<string, unknown> = {
+		const where: QueryType<UpvoteNotification> = {
 			receiverUuid: uuid,
 			deletedFlag: false,
 			isRead: false,
-		}
-		if (request.category) {
-			where.category = request.category
-		}
-		if (filteredLikers.length > 0) {
-			where.likerUuid = { $nin: filteredLikers }
+			...(request.category ? { category: request.category } : {}),
+			...(filteredLikers.length > 0 ? { likerUuid: { $nin: filteredLikers } } : {}),
 		}
 
 		const updateData: UpdateType<UpvoteNotification> = {
@@ -615,7 +643,7 @@ export const markAllUpvoteNotificationReadService = async (
 			editDateTime: now,
 		}
 		const updateResult = await updateData4MongoDB(
-			where as QueryType<UpvoteNotification>,
+			where,
 			updateData,
 			schemaInstance,
 			collectionName,

@@ -4,6 +4,72 @@
 export type UpvoteNotificationCategory = 'video' | 'video_comment'
 
 /**
+ * 创建或恢复点赞通知的请求载荷（服务间内部调用）
+ */
+export type CreateOrRestoreUpvoteNotificationRequestDto = {
+	/** 通知接收者 UUID */
+	receiverUuid: string;
+	/** 通知接收者 UID */
+	receiverUid: number;
+	/** 点赞者 UUID */
+	likerUuid: string;
+	/** 点赞者 UID */
+	likerUid: number;
+	/** 媒体性质 */
+	category: UpvoteNotificationCategory;
+	/** 视频 ID */
+	videoId: number;
+	/** 评论 ID（仅 video_comment） */
+	commentId?: string;
+}
+
+/**
+ * 创建或恢复点赞通知的响应
+ */
+export type CreateOrRestoreUpvoteNotificationResponseDto = {
+	/** 执行结果 */
+	success: boolean;
+	/** 附加的文本消息 */
+	message: string;
+}
+
+/**
+ * 软删点赞通知的请求载荷（服务间内部调用）
+ */
+export type SoftDeleteUpvoteNotificationRequestDto = {
+	/** 通知接收者 UUID */
+	receiverUuid: string;
+	/** 点赞者 UUID */
+	likerUuid: string;
+	/** 媒体性质 */
+	category: UpvoteNotificationCategory;
+	/** 视频 ID */
+	videoId: number;
+	/** 评论 ID（仅 video_comment） */
+	commentId?: string;
+}
+
+/**
+ * 软删点赞通知的响应
+ */
+export type SoftDeleteUpvoteNotificationResponseDto = {
+	/** 执行结果 */
+	success: boolean;
+	/** 附加的文本消息 */
+	message: string;
+}
+
+/**
+ * 按视频或评论级联软删点赞通知的响应
+ */
+export type CascadeSoftDeleteUpvoteNotificationResponseDto = {
+	/** 执行结果 */
+	success: boolean;
+	/** 附加的文本消息 */
+	message: string;
+}
+
+/**
  * 单条点赞通知（列表项）
  * 对外不返回 UUID，仅暴露 UID；点赞者展示信息与全站用户字段命名一致
  */
@@ -47,9 +113,11 @@ export type GetUpvoteNotificationListRequestDto = {
 	isRead?: boolean;
 	/** 可选，按 category 过滤 */
 	category?: UpvoteNotificationCategory;
-	/** 分页 */
+	/** 分页查询 */
 	pagination: {
+		/** 当前在第几页 */
 		page: number;
+		/** 一页显示多少条 */
 		pageSize: number;
 	};
 }
@@ -58,10 +126,13 @@ export type GetUpvoteNotificationListRequestDto = {
  * 获取点赞通知列表的响应
  */
 export type GetUpvoteNotificationListResponseDto = {
+	/** 执行结果 */
 	success: boolean;
+	/** 附加的文本消息 */
 	message?: string;
 	/** 符合条件的总数（已应用 block/hide 过滤） */
 	count?: number;
+	/** 通知列表 */
 	result?: UpvoteNotificationItemDto[];
 }
 
@@ -77,7 +148,9 @@ export type GetUnreadUpvoteNotificationCountRequestDto = {
  * 获取未读点赞通知数的响应
  */
 export type GetUnreadUpvoteNotificationCountResponseDto = {
+	/** 执行结果 */
 	success: boolean;
+	/** 附加的文本消息 */
 	message?: string;
 	/** 未读数（已应用 block/hide 过滤） */
 	count?: number;
@@ -95,7 +168,9 @@ export type MarkUpvoteNotificationReadByIdsRequestDto = {
  * 按通知编号标记已读的响应
  */
 export type MarkUpvoteNotificationReadByIdsResponseDto = {
+	/** 执行结果 */
 	success: boolean;
+	/** 附加的文本消息 */
 	message?: string;
 	/** 成功标为已读的 ID */
 	markedIds?: string[];
@@ -119,7 +194,9 @@ export type MarkAllUpvoteNotificationReadRequestDto = {
  * 全部已读的响应
  */
 export type MarkAllUpvoteNotificationReadResponseDto = {
+	/** 执行结果 */
 	success: boolean;
+	/** 附加的文本消息 */
 	message?: string;
 	/** 实际标记为已读的数量 */
 	markedCount?: number;
