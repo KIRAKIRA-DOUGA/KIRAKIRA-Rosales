@@ -927,6 +927,7 @@ export const getFeedContentService = async (getFeedContentRequest: GetFeedConten
 					editDateTime: 1,
 					uploader: '$uploader_info.username',
 					uploaderNickname: '$uploader_info.userNickname',
+					avatar: '$uploader_info.avatar',
 				},
 			},
 		])
