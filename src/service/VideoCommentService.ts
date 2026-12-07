@@ -456,15 +456,33 @@ export const getVideoCommentListByKvidService = async (getVideoCommentByKvidRequ
 // 	}
 // }
 
-/** Apply all four comment-vote actions through the same transaction boundary. */
-const changeCommentVoteService = async (request: { videoId: number; id: string }, uid: number, token: string, direction: 'upvote' | 'downvote', active: boolean) => {
+/**
+ * 统一处理评论点赞/点踩的开通与取消，并在投票成功后同步点赞通知
+ * @param request 评论投票请求（含 videoId 与评论 id）
+ * @param uid 用户 UID
+ * @param token 用户 token
+ * @param direction 投票方向：upvote 或 downvote
+ * @param active true 表示生效该方向，false 表示取消该方向
+ * @returns 评论投票更新结果
+ */
+const changeCommentVoteService = async (
+	request: { videoId: number; id: string },
+	uid: number,
+	token: string,
+	direction: 'upvote' | 'downvote',
+	active: boolean,
+): Promise<{ success: boolean; message: string }> => {
 	try {
 		if (!request || !Number.isSafeInteger(request.videoId) || request.videoId < 1 || typeof request.id !== 'string' || !/^[a-f\d]{24}$/i.test(request.id)) {
 			return { success: false, message: '评论投票失败，参数异常' }
 		}
-		if (!(await checkUserTokenService(uid, token)).success) { return { success: false, message: '评论投票失败，用户校验未通过' } }
+		if (!(await checkUserTokenService(uid, token)).success) {
+			return { success: false, message: '评论投票失败，用户校验未通过' }
+		}
 		const UUID = await getUserUuid(uid)
-		if (!UUID) { return { success: false, message: '评论投票失败，UUID 不存在' } }
+		if (!UUID) {
+			return { success: false, message: '评论投票失败，UUID 不存在' }
+		}
 		const changed = await mutateCommentVote(request.videoId, request.id, uid, UUID, direction, active)
 
 		// 通知与投票解耦：失败只记日志，不影响投票结果
@@ -783,6 +801,8 @@ export const adminDeleteVideoCommentService = async (adminDeleteVideoCommentRequ
 
 /**
  * 根据评论 MongoDB _id 获取评论作者
+ * @param commentId 评论 ID
+ * @returns 评论作者 UUID 与 UID；不存在时返回 undefined
  */
 const getVideoCommentAuthorById = async (commentId: string): Promise<{ UUID: string; uid: number } | undefined> => {
 	try {
