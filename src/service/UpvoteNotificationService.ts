@@ -294,12 +294,27 @@ export const getFilteredLikerUuidsForReceiver = async (receiverUuid: string): Pr
 	}
 }
 
-const mapNotificationItem = (doc: UpvoteNotification & { _id?: string | Types.ObjectId }): UpvoteNotificationItemDto => ({
+type UpvoteNotificationListRow = UpvoteNotification & {
+	_id?: string | Types.ObjectId;
+	liker_info?: {
+		username?: string;
+		userNickname?: string;
+		avatar?: string;
+	};
+}
+
+/**
+ * 将通知文档映射为对外列表项（不含 UUID）
+ * @param doc 聚合后的通知文档（可含 liker_info）
+ * @returns 对外列表项
+ */
+const mapNotificationItem = (doc: UpvoteNotificationListRow): UpvoteNotificationItemDto => ({
 	notificationId: String(doc._id),
-	receiverUuid: doc.receiverUuid,
 	receiverUid: doc.receiverUid,
-	likerUuid: doc.likerUuid,
 	likerUid: doc.likerUid,
+	username: doc.liker_info?.username,
+	userNickname: doc.liker_info?.userNickname,
+	avatar: doc.liker_info?.avatar,
 	category: doc.category as UpvoteNotificationCategory,
 	targetId: doc.targetId,
 	videoId: doc.videoId,
@@ -311,6 +326,10 @@ const mapNotificationItem = (doc: UpvoteNotification & { _id?: string | Types.Ob
 
 /**
  * 获取点赞通知列表（读时过滤 block/hide；isRead 可选，不传则返回全部未软删）
+ * @param request 获取点赞通知列表的请求载荷
+ * @param uuid 当前用户 UUID
+ * @param token 当前用户 token
+ * @returns 点赞通知列表响应（不含 UUID，含点赞者昵称与头像）
  */
 export const getUpvoteNotificationListService = async (
 	request: GetUpvoteNotificationListRequestDto,
@@ -356,15 +375,29 @@ export const getUpvoteNotificationListService = async (
 						{ $sort: { upvoteTime: -1 } },
 						{ $skip: (page - 1) * pageSize },
 						{ $limit: pageSize },
+						{
+							$lookup: {
+								from: 'user-infos',
+								localField: 'likerUuid',
+								foreignField: 'UUID',
+								as: 'liker_info',
+							},
+						},
+						{
+							$unwind: {
+								path: '$liker_info',
+								preserveNullAndEmptyArrays: true,
+							},
+						},
 					],
 				},
 			},
 		]
 
-		const aggResult = await selectDataByAggregateFromMongoDB< {
+		const aggResult = await selectDataByAggregateFromMongoDB<{
 			count: { total: number }[];
-			list: UpvoteNotification[];
-		} >(schemaInstance, collectionName, pipeline)
+			list: UpvoteNotificationListRow[];
+		}>(schemaInstance, collectionName, pipeline)
 
 		if (!aggResult.success || !aggResult.result || aggResult.result.length === 0) {
 			return { success: false, message: '获取点赞通知列表失败' }

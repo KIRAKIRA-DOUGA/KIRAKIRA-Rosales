@@ -5,18 +5,21 @@ export type UpvoteNotificationCategory = 'video' | 'video_comment'
 
 /**
  * 单条点赞通知（列表项）
+ * 对外不返回 UUID，仅暴露 UID；点赞者展示信息与全站用户字段命名一致
  */
 export type UpvoteNotificationItemDto = {
 	/** 通知编号（MongoDB _id） */
 	notificationId: string;
-	/** 接收者 UUID */
-	receiverUuid: string;
 	/** 接收者 UID */
 	receiverUid: number;
-	/** 点赞者 UUID */
-	likerUuid: string;
 	/** 点赞者 UID */
 	likerUid: number;
+	/** 点赞者用户名 */
+	username?: string;
+	/** 点赞者昵称 */
+	userNickname?: string;
+	/** 点赞者头像链接 */
+	avatar?: string;
 	/** 媒体性质 */
 	category: UpvoteNotificationCategory;
 	/** 目标编号 */
