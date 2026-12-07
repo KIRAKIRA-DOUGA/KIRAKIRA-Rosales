@@ -467,12 +467,13 @@ const changeCommentVoteService = async (request: { videoId: number; id: string }
 		if (!UUID) { return { success: false, message: '评论投票失败，UUID 不存在' } }
 		const changed = await mutateCommentVote(request.videoId, request.id, uid, UUID, direction, active)
 
-		// 点赞状态实际变化后再写通知；失败只记日志，不影响投票结果
-		if (changed && direction === 'upvote') {
-			try {
-				const commentId = request.id.toLowerCase()
-				const commentAuthor = await getVideoCommentAuthorById(commentId)
-				if (commentAuthor) {
+		// 通知与投票解耦：失败只记日志，不影响投票结果
+		try {
+			const commentId = request.id.toLowerCase()
+			const commentAuthor = await getVideoCommentAuthorById(commentId)
+			if (commentAuthor) {
+				if (changed && direction === 'upvote') {
+					// 点赞状态实际变化：写入/恢复或软删点赞通知
 					if (active) {
 						await createOrRestoreUpvoteNotificationService({
 							receiverUuid: commentAuthor.UUID,
@@ -492,10 +493,19 @@ const changeCommentVoteService = async (request: { videoId: number; id: string }
 							commentId,
 						})
 					}
+				} else if (direction === 'downvote' && active) {
+					// mutateCommentVote 在点踩时会事务内取消赞，但不会走到 upvote 分支；这里补软删，避免幽灵通知
+					await softDeleteUpvoteNotificationService({
+						receiverUuid: commentAuthor.UUID,
+						likerUuid: UUID,
+						category: 'video_comment',
+						videoId: request.videoId,
+						commentId,
+					})
 				}
-			} catch (notifyError) {
-				logging('WARN', active ? '评论点赞成功，但通知写入失败' : '取消评论点赞成功，但通知软删失败', notifyError, { request, uid })
 			}
+		} catch (notifyError) {
+			logging('WARN', '评论投票成功，但点赞通知同步失败', notifyError, { request, uid, direction, active, changed })
 		}
 
 		return { success: changed, message: changed ? '评论投票更新成功' : '评论投票状态未改变' }
