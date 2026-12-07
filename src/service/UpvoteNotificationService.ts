@@ -40,11 +40,6 @@ type FilteredLikerUuidsResult = {
 	uuids?: string[]
 }
 
-/**
- * 将存储中的 category 收窄为对外枚举
- * @param value 原始 category 字符串
- * @returns 合法枚举；无法识别时回退为 video
- */
 const normalizeUpvoteNotificationCategory = (value: string): UpvoteNotificationCategory => {
 	if (value === 'video' || value === 'video_comment') {
 		return value
@@ -52,11 +47,6 @@ const normalizeUpvoteNotificationCategory = (value: string): UpvoteNotificationC
 	return 'video'
 }
 
-/**
- * 将通知文档映射为对外列表项（不含 UUID）
- * @param doc 聚合后的通知文档（可含 liker_info）
- * @returns 对外列表项
- */
 const mapNotificationItem = (doc: UpvoteNotificationListRow): UpvoteNotificationItemDto => ({
 	notificationId: String(doc._id),
 	receiverUid: doc.receiverUid,
@@ -75,26 +65,22 @@ const mapNotificationItem = (doc: UpvoteNotificationListRow): UpvoteNotification
 
 /**
  * 创建或恢复一条点赞通知（自赞不建；恢复时不改 isRead）
- * @param params 创建或恢复点赞通知的请求载荷
+ * @param request 创建或恢复点赞通知的请求载荷
  * @returns 创建或恢复结果
  */
 export const createOrRestoreUpvoteNotificationService = async (
-	params: CreateOrRestoreUpvoteNotificationRequestDto,
+	request: CreateOrRestoreUpvoteNotificationRequestDto,
 ): Promise<CreateOrRestoreUpvoteNotificationResponseDto> => {
 	try {
-		const { receiverUuid, receiverUid, likerUuid, likerUid, category, videoId, commentId } = params
-
-		if (!receiverUuid || !likerUuid || !category || !(videoId >= 0) || !(receiverUid >= 0) || !(likerUid >= 0)) {
+		if (!checkCreateOrRestoreUpvoteNotificationRequest(request)) {
 			return { success: false, message: '创建点赞通知失败，参数异常' }
 		}
+
+		const { receiverUuid, receiverUid, likerUuid, likerUid, category, videoId, commentId } = request
 
 		// 自赞不建（按接收者比）
 		if (receiverUuid === likerUuid) {
 			return { success: true, message: '自赞不创建点赞通知' }
-		}
-
-		if (category === 'video_comment' && !commentId) {
-			return { success: false, message: '创建点赞通知失败，评论赞缺少 commentId' }
 		}
 
 		const targetId = category === 'video' ? String(videoId) : String(commentId)
@@ -129,7 +115,7 @@ export const createOrRestoreUpvoteNotificationService = async (
 			}
 			const updateResult = await updateData4MongoDB(updateWhere, updateData, schemaInstance, collectionName)
 			if (!updateResult.success) {
-				logging('ERROR', '恢复点赞通知失败', undefined, { params })
+				logging('ERROR', '恢复点赞通知失败', undefined, { request })
 				return { success: false, message: '恢复点赞通知失败' }
 			}
 			return { success: true, message: '恢复点赞通知成功' }
@@ -154,7 +140,7 @@ export const createOrRestoreUpvoteNotificationService = async (
 		try {
 			const insertResult = await insertData2MongoDB(doc, schemaInstance, collectionName)
 			if (!insertResult.success) {
-				logging('ERROR', '创建点赞通知失败，插入失败', undefined, { params })
+				logging('ERROR', '创建点赞通知失败，插入失败', undefined, { request })
 				return { success: false, message: '创建点赞通知失败' }
 			}
 			return { success: true, message: '创建点赞通知成功' }
@@ -172,32 +158,29 @@ export const createOrRestoreUpvoteNotificationService = async (
 				await updateData4MongoDB(updateWhere, updateData, schemaInstance, collectionName)
 				return { success: true, message: '恢复点赞通知成功（并发）' }
 			}
-			logging('ERROR', '创建点赞通知失败，未知错误', error, { params })
+			logging('ERROR', '创建点赞通知失败，未知错误', error, { request })
 			return { success: false, message: '创建点赞通知失败，未知错误' }
 		}
 	} catch (error) {
-		logging('ERROR', '创建或恢复点赞通知失败，未知错误', error, { params })
+		logging('ERROR', '创建或恢复点赞通知失败，未知错误', error, { request })
 		return { success: false, message: '创建或恢复点赞通知失败，未知错误' }
 	}
 }
 
 /**
  * 软删一条点赞通知（取消赞）；不改 isRead
- * @param params 软删点赞通知的请求载荷
+ * @param request 软删点赞通知的请求载荷
  * @returns 软删结果（无匹配记录时仍视为成功）
  */
 export const softDeleteUpvoteNotificationService = async (
-	params: SoftDeleteUpvoteNotificationRequestDto,
+	request: SoftDeleteUpvoteNotificationRequestDto,
 ): Promise<SoftDeleteUpvoteNotificationResponseDto> => {
 	try {
-		const { receiverUuid, likerUuid, category, videoId, commentId } = params
-		if (!receiverUuid || !likerUuid || !category) {
+		if (!checkSoftDeleteUpvoteNotificationRequest(request)) {
 			return { success: false, message: '软删点赞通知失败，参数异常' }
 		}
-		if (category === 'video_comment' && !commentId) {
-			return { success: false, message: '软删点赞通知失败，评论赞缺少 commentId' }
-		}
 
+		const { receiverUuid, likerUuid, category, videoId, commentId } = request
 		const targetId = category === 'video' ? String(videoId) : String(commentId)
 		const now = Date.now()
 		const { collectionName, schemaInstance } = UpvoteNotificationSchema
@@ -219,11 +202,11 @@ export const softDeleteUpvoteNotificationService = async (
 			return { success: true, message: '软删点赞通知成功（无记录）' }
 		}
 		if (!updateResult.success) {
-			logging('WARN', '软删点赞通知未更新或失败', undefined, { params, updateResult })
+			logging('WARN', '软删点赞通知未更新或失败', undefined, { request, updateResult })
 		}
 		return { success: true, message: '软删点赞通知成功' }
 	} catch (error) {
-		logging('ERROR', '软删点赞通知失败，未知错误', error, { params })
+		logging('ERROR', '软删点赞通知失败，未知错误', error, { request })
 		return { success: false, message: '软删点赞通知失败，未知错误' }
 	}
 }
@@ -237,7 +220,7 @@ export const cascadeSoftDeleteUpvoteNotificationsByVideoIdService = async (
 	videoId: number,
 ): Promise<CascadeSoftDeleteUpvoteNotificationResponseDto> => {
 	try {
-		if (!(videoId >= 0)) {
+		if (!Number.isFinite(videoId) || videoId < 0) {
 			return { success: false, message: '级联软删点赞通知失败，videoId 异常' }
 		}
 		const now = Date.now()
@@ -290,64 +273,6 @@ export const cascadeSoftDeleteUpvoteNotificationsByCommentIdService = async (
 }
 
 /**
- * 获取应对当前接收者过滤掉的点赞者 UUID：
- * - 我 block 的人
- * - 我 hide 的人
- * - block 了我的人
- * 查询失败时返回 success: false（调用方应报错，不得当作空列表放行）
- * @param receiverUuid 通知接收者 UUID
- * @returns 过滤用的点赞者 UUID 列表
- */
-export const getFilteredLikerUuidsForReceiver = async (receiverUuid: string): Promise<FilteredLikerUuidsResult> => {
-	try {
-		const { collectionName, schemaInstance } = BlockListSchema
-		type BlockList = InferSchemaType<typeof schemaInstance>
-
-		const iBlockOrHideWhere: QueryType<BlockList> = {
-			operatorUUID: receiverUuid,
-			type: { $in: ['block', 'hide'] },
-		}
-		const iBlockOrHideSelect: SelectType<BlockList> = { value: 1 }
-		const iBlockOrHideResult = await selectDataFromMongoDB<BlockList>(iBlockOrHideWhere, iBlockOrHideSelect, schemaInstance, collectionName)
-		if (!iBlockOrHideResult.success) {
-			logging('ERROR', '获取点赞通知过滤 UUID 列表失败，查询我屏蔽/隐藏的用户失败', undefined, { receiverUuid })
-			return { success: false, message: '获取屏蔽列表失败' }
-		}
-
-		const blockedMeWhere: QueryType<BlockList> = {
-			type: 'block',
-			value: receiverUuid,
-		}
-		const blockedMeSelect: SelectType<BlockList> = { operatorUUID: 1 }
-		const blockedMeResult = await selectDataFromMongoDB<BlockList>(blockedMeWhere, blockedMeSelect, schemaInstance, collectionName)
-		if (!blockedMeResult.success) {
-			logging('ERROR', '获取点赞通知过滤 UUID 列表失败，查询屏蔽我的用户失败', undefined, { receiverUuid })
-			return { success: false, message: '获取屏蔽列表失败' }
-		}
-
-		const set = new Set<string>()
-		if (iBlockOrHideResult.result) {
-			for (const row of iBlockOrHideResult.result) {
-				if (row.value) {
-					set.add(row.value)
-				}
-			}
-		}
-		if (blockedMeResult.result) {
-			for (const row of blockedMeResult.result) {
-				if (row.operatorUUID) {
-					set.add(row.operatorUUID)
-				}
-			}
-		}
-		return { success: true, uuids: [...set] }
-	} catch (error) {
-		logging('ERROR', '获取点赞通知过滤 UUID 列表失败', error, { receiverUuid })
-		return { success: false, message: '获取屏蔽列表失败，未知错误' }
-	}
-}
-
-/**
  * 获取点赞通知列表（读时过滤 block/hide；isRead 可选，不传则返回全部未软删）
  * @param request 获取点赞通知列表的请求载荷
  * @param uuid 当前用户 UUID
@@ -360,17 +285,12 @@ export const getUpvoteNotificationListService = async (
 	token: string | undefined,
 ): Promise<GetUpvoteNotificationListResponseDto> => {
 	try {
-		if (!uuid || !(await checkUserTokenByUuidService(uuid, token)).success) {
-			return { success: false, message: '获取点赞通知列表失败，用户校验未通过' }
-		}
-		if (request.isRead !== undefined && typeof request.isRead !== 'boolean') {
+		if (!checkGetUpvoteNotificationListRequest(request)) {
 			return { success: false, message: '获取点赞通知列表失败，参数异常' }
 		}
-		if (!request.pagination || !Number.isFinite(request.pagination.page) || request.pagination.page < 1) {
-			return { success: false, message: '获取点赞通知列表失败，分页参数不合法' }
-		}
-		if (!Number.isFinite(request.pagination.pageSize) || request.pagination.pageSize < 1 || request.pagination.pageSize > 100) {
-			return { success: false, message: '获取点赞通知列表失败，分页参数不合法' }
+
+		if (!uuid || !(await checkUserTokenByUuidService(uuid, token)).success) {
+			return { success: false, message: '获取点赞通知列表失败，用户校验未通过' }
 		}
 
 		const page = Math.trunc(request.pagination.page)
@@ -450,6 +370,10 @@ export const getUnreadUpvoteNotificationCountService = async (
 	token: string | undefined,
 ): Promise<GetUnreadUpvoteNotificationCountResponseDto> => {
 	try {
+		if (!checkGetUnreadUpvoteNotificationCountRequest(request)) {
+			return { success: false, message: '获取未读点赞通知数失败，参数异常' }
+		}
+
 		if (!uuid || !(await checkUserTokenByUuidService(uuid, token)).success) {
 			return { success: false, message: '获取未读点赞通知数失败，用户校验未通过' }
 		}
@@ -497,10 +421,15 @@ export const markUpvoteNotificationReadByIdsService = async (
 	token: string | undefined,
 ): Promise<MarkUpvoteNotificationReadByIdsResponseDto> => {
 	try {
+		if (!checkMarkUpvoteNotificationReadByIdsRequest(request)) {
+			return { success: false, message: '标记点赞通知已读失败，通知编号为空' }
+		}
+
 		if (!uuid || !(await checkUserTokenByUuidService(uuid, token)).success) {
 			return { success: false, message: '标记点赞通知已读失败，用户校验未通过' }
 		}
-		const notificationIds = (request.notificationIds ?? []).filter(Boolean).map(id => String(id).toLowerCase())
+
+		const notificationIds = request.notificationIds.filter(Boolean).map(id => String(id).toLowerCase())
 		if (notificationIds.length === 0) {
 			return { success: false, message: '标记点赞通知已读失败，通知编号为空' }
 		}
@@ -573,8 +502,8 @@ export const markUpvoteNotificationReadByIdsService = async (
 				markedIds.push(id) // 已是已读，视为成功
 				continue
 			}
+			// 待更新的 ID 等写库成功后再计入 markedIds，避免更新失败却谎报已读
 			toMarkIds.push(new Types.ObjectId(id))
-			markedIds.push(id)
 		}
 
 		if (toMarkIds.length > 0) {
@@ -588,7 +517,28 @@ export const markUpvoteNotificationReadByIdsService = async (
 				isRead: true,
 				editDateTime: now,
 			}
-			await updateData4MongoDB(updateWhere, updateData, schemaInstance, collectionName)
+			const updateResult = await updateData4MongoDB(updateWhere, updateData, schemaInstance, collectionName)
+			const matchedCount = updateResult.result?.matchedCount ?? 0
+			// matchedCount 不足说明并发下部分记录已不可更新，不能把全部 toMarkIds 当成已读
+			if (!updateResult.success || matchedCount < toMarkIds.length) {
+				logging('ERROR', '按 ID 标记点赞通知已读失败，更新数据库失败或仅部分匹配', undefined, {
+					uuid,
+					toMarkCount: toMarkIds.length,
+					matchedCount,
+					updateResult,
+				})
+				return {
+					success: false,
+					message: '标记点赞通知已读失败，更新数据库失败',
+					markedIds,
+					skippedFilteredIds,
+					skippedDeletedIds,
+					skippedForbiddenOrMissingIds,
+				}
+			}
+			for (const objectId of toMarkIds) {
+				markedIds.push(String(objectId).toLowerCase())
+			}
 		}
 
 		return {
@@ -618,6 +568,10 @@ export const markAllUpvoteNotificationReadService = async (
 	token: string | undefined,
 ): Promise<MarkAllUpvoteNotificationReadResponseDto> => {
 	try {
+		if (!checkMarkAllUpvoteNotificationReadRequest(request)) {
+			return { success: false, message: '全部已读失败，参数异常' }
+		}
+
 		if (!uuid || !(await checkUserTokenByUuidService(uuid, token)).success) {
 			return { success: false, message: '全部已读失败，用户校验未通过' }
 		}
@@ -663,4 +617,153 @@ export const markAllUpvoteNotificationReadService = async (
 		logging('ERROR', '全部已读失败，未知错误', error, { request, uuid })
 		return { success: false, message: '全部已读失败，未知错误' }
 	}
+}
+
+/**
+ * 收集应对当前接收者过滤掉的点赞者 UUID：我 block/hide 的人，以及 block 了我的人。
+ * 查询失败时 success 为 false，调用方不得当作空列表放行。
+ */
+const getFilteredLikerUuidsForReceiver = async (receiverUuid: string): Promise<FilteredLikerUuidsResult> => {
+	try {
+		const { collectionName, schemaInstance } = BlockListSchema
+		type BlockList = InferSchemaType<typeof schemaInstance>
+
+		const iBlockOrHideWhere: QueryType<BlockList> = {
+			operatorUUID: receiverUuid,
+			type: { $in: ['block', 'hide'] },
+		}
+		const iBlockOrHideSelect: SelectType<BlockList> = { value: 1 }
+		const iBlockOrHideResult = await selectDataFromMongoDB<BlockList>(iBlockOrHideWhere, iBlockOrHideSelect, schemaInstance, collectionName)
+		if (!iBlockOrHideResult.success) {
+			logging('ERROR', '获取点赞通知过滤 UUID 列表失败，查询我屏蔽/隐藏的用户失败', undefined, { receiverUuid })
+			return { success: false, message: '获取屏蔽列表失败' }
+		}
+
+		const blockedMeWhere: QueryType<BlockList> = {
+			type: 'block',
+			value: receiverUuid,
+		}
+		const blockedMeSelect: SelectType<BlockList> = { operatorUUID: 1 }
+		const blockedMeResult = await selectDataFromMongoDB<BlockList>(blockedMeWhere, blockedMeSelect, schemaInstance, collectionName)
+		if (!blockedMeResult.success) {
+			logging('ERROR', '获取点赞通知过滤 UUID 列表失败，查询屏蔽我的用户失败', undefined, { receiverUuid })
+			return { success: false, message: '获取屏蔽列表失败' }
+		}
+
+		const set = new Set<string>()
+		if (iBlockOrHideResult.result) {
+			for (const row of iBlockOrHideResult.result) {
+				if (row.value) {
+					set.add(row.value)
+				}
+			}
+		}
+		if (blockedMeResult.result) {
+			for (const row of blockedMeResult.result) {
+				if (row.operatorUUID) {
+					set.add(row.operatorUUID)
+				}
+			}
+		}
+		return { success: true, uuids: [...set] }
+	} catch (error) {
+		logging('ERROR', '获取点赞通知过滤 UUID 列表失败', error, { receiverUuid })
+		return { success: false, message: '获取屏蔽列表失败，未知错误' }
+	}
+}
+
+/**
+ * 校验创建或恢复点赞通知的请求载荷
+ * @param request 创建或恢复点赞通知的请求载荷
+ * @returns 合法返回 true，不合法返回 false
+ */
+const checkCreateOrRestoreUpvoteNotificationRequest = (request: CreateOrRestoreUpvoteNotificationRequestDto): boolean => {
+	if (!request.receiverUuid || !request.likerUuid) {
+		return false
+	}
+	if (request.category !== 'video' && request.category !== 'video_comment') {
+		return false
+	}
+	if (!Number.isFinite(request.videoId) || request.videoId < 0) {
+		return false
+	}
+	if (!Number.isFinite(request.receiverUid) || request.receiverUid < 0) {
+		return false
+	}
+	if (!Number.isFinite(request.likerUid) || request.likerUid < 0) {
+		return false
+	}
+	if (request.category === 'video_comment' && !request.commentId) {
+		return false
+	}
+	return true
+}
+
+/**
+ * 校验软删点赞通知的请求载荷
+ * @param request 软删点赞通知的请求载荷
+ * @returns 合法返回 true，不合法返回 false
+ */
+const checkSoftDeleteUpvoteNotificationRequest = (request: SoftDeleteUpvoteNotificationRequestDto): boolean => {
+	if (!request.receiverUuid || !request.likerUuid) {
+		return false
+	}
+	if (request.category !== 'video' && request.category !== 'video_comment') {
+		return false
+	}
+	if (request.category === 'video_comment' && !request.commentId) {
+		return false
+	}
+	return true
+}
+
+/**
+ * 校验获取点赞通知列表的请求载荷
+ * @param request 获取点赞通知列表的请求载荷
+ * @returns 合法返回 true，不合法返回 false
+ */
+const checkGetUpvoteNotificationListRequest = (request: GetUpvoteNotificationListRequestDto): boolean => {
+	if (request.isRead !== undefined && typeof request.isRead !== 'boolean') {
+		return false
+	}
+	if (request.category !== undefined && request.category !== 'video' && request.category !== 'video_comment') {
+		return false
+	}
+	if (!request.pagination) {
+		return false
+	}
+	if (!Number.isFinite(request.pagination.page) || request.pagination.page < 1) {
+		return false
+	}
+	if (!Number.isFinite(request.pagination.pageSize) || request.pagination.pageSize < 1 || request.pagination.pageSize > 100) {
+		return false
+	}
+	return true
+}
+
+/**
+ * 校验获取未读点赞通知数的请求载荷
+ * @param request 获取未读点赞通知数的请求载荷
+ * @returns 合法返回 true，不合法返回 false
+ */
+const checkGetUnreadUpvoteNotificationCountRequest = (request: GetUnreadUpvoteNotificationCountRequestDto): boolean => {
+	return request.category === undefined || request.category === 'video' || request.category === 'video_comment'
+}
+
+/**
+ * 校验按通知编号标记已读的请求载荷
+ * @param request 按通知编号标记已读的请求载荷
+ * @returns 合法返回 true，不合法返回 false
+ */
+const checkMarkUpvoteNotificationReadByIdsRequest = (request: MarkUpvoteNotificationReadByIdsRequestDto): boolean => {
+	return Array.isArray(request.notificationIds) && request.notificationIds.length > 0
+}
+
+/**
+ * 校验全部已读的请求载荷
+ * @param request 全部已读的请求载荷
+ * @returns 合法返回 true，不合法返回 false
+ */
+const checkMarkAllUpvoteNotificationReadRequest = (request: MarkAllUpvoteNotificationReadRequestDto): boolean => {
+	return request.category === undefined || request.category === 'video' || request.category === 'video_comment'
 }

@@ -15,11 +15,6 @@ import {
 	UpvoteNotificationCategory,
 } from './UpvoteNotificationControllerDto.js'
 
-/**
- * 解析点赞通知 category 查询/请求参数
- * @param value 原始参数
- * @returns 合法 category；非法或不传返回 undefined
- */
 const parseCategory = (value: unknown): UpvoteNotificationCategory | undefined => {
 	if (value === 'video' || value === 'video_comment') {
 		return value
