@@ -257,27 +257,32 @@ export const getFeedGroupListController = async (ctx: koaCtx, next: koaNext) => 
  * 获取动态内容（关注推送流）
  * @param ctx context
  * @param next context
- * @return 获取动态内容的请求响应
+ * @returns 无直接返回值；结果写入 ctx.body
  */
-export const getFeedContentController = async (ctx: koaCtx, next: koaNext) => {
+export const getFeedContentController = async (ctx: koaCtx, next: koaNext): Promise<void> => {
 	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
 
-	const page = ctx.query.page as string
-	const pageSize = ctx.query.pageSize as string
-	const finalPageSize = limitPageSize(pageSize)
+	const page = parseInteger(ctx.query.page, 1)
+	const pageSize = limitPageSize((ctx.query.pageSize as string) || '50')
 	const feedGroupUuid = (ctx.query.feedGroupUuid as string | undefined)?.trim() || undefined
 	// 仅在未传或空白时视为「全部关注」；一旦传了非空 followingUid，非法值交给 service 校验报错，禁止静默降级
 	const followingUidRaw = ctx.query.followingUid as string | undefined
 	const followingUidProvided = followingUidRaw !== undefined && followingUidRaw !== null && String(followingUidRaw).trim() !== ''
 	const followingUid = followingUidProvided ? parseInteger(followingUidRaw) : undefined
 
+	if (!Number.isFinite(page) || page < 1) {
+		ctx.body = { success: false, message: '获取动态内容失败，page 参数不合法', isLonely: false }
+		await next()
+		return
+	}
+
 	const getFeedContentRequest: GetFeedContentRequestDto = {
 		feedGroupUuid,
 		followingUid,
 		pagination: {
-			page: parseInteger(page || '1') ?? 1,
-			pageSize: finalPageSize ?? 50,
+			page,
+			pageSize,
 		},
 	}
 

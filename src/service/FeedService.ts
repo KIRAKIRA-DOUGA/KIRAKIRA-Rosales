@@ -1414,7 +1414,9 @@ const checkGetFeedContentRequest = (getFeedContentRequest: GetFeedContentRequest
 
 	return (
 		!!pagination
+		&& Number.isFinite(pagination.page)
 		&& pagination.page >= 1
+		&& Number.isFinite(pagination.pageSize)
 		&& pagination.pageSize > 0
 		&& pagination.pageSize <= 200
 	)
