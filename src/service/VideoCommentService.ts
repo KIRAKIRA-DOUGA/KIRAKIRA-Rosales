@@ -1,6 +1,6 @@
 import mongoose, { InferSchemaType, PipelineStage } from 'mongoose'
 import { GetUserInfoByUidRequestDto } from '../controller/UserControllerDto.js'
-import { AdminDeleteVideoCommentRequestDto, AdminDeleteVideoCommentResponseDto, CancelVideoCommentDownvoteRequestDto, CancelVideoCommentDownvoteResponseDto, CancelVideoCommentUpvoteRequestDto, CancelVideoCommentUpvoteResponseDto, DeleteSelfVideoCommentRequestDto, DeleteSelfVideoCommentResponseDto, EmitVideoCommentDownvoteRequestDto, EmitVideoCommentDownvoteResponseDto, EmitVideoCommentRequestDto, EmitVideoCommentResponseDto, EmitVideoCommentUpvoteRequestDto, EmitVideoCommentUpvoteResponseDto, GetVideoCommentByKvidRequestDto, GetVideoCommentByKvidResponseDto, VideoCommentResult } from '../controller/VideoCommentControllerDto.js'
+import { AdminDeleteVideoCommentRequestDto, AdminDeleteVideoCommentResponseDto, CancelVideoCommentDownvoteRequestDto, CancelVideoCommentDownvoteResponseDto, CancelVideoCommentUpvoteRequestDto, CancelVideoCommentUpvoteResponseDto, DeleteSelfVideoCommentRequestDto, DeleteSelfVideoCommentResponseDto, EmitVideoCommentDownvoteRequestDto, EmitVideoCommentDownvoteResponseDto, EmitVideoCommentRequestDto, EmitVideoCommentResponseDto, EmitVideoCommentUpvoteRequestDto, EmitVideoCommentUpvoteResponseDto, GetSelfVideoCommentListRequestDto, GetSelfVideoCommentListResponseDto, GetVideoCommentByKvidRequestDto, GetVideoCommentByKvidResponseDto, SelfVideoCommentItemDto, VideoCommentResult } from '../controller/VideoCommentControllerDto.js'
 import { insertData2MongoDB, selectDataFromMongoDB, deleteOneDataFromMongoDB, selectDataByAggregateFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { QueryType, SelectType } from '../dbPool/DbClusterPoolTypes.js'
 import { RemovedVideoCommentSchema, VideoCommentSchema } from '../dbPool/schema/VideoCommentSchema.js'
@@ -10,6 +10,8 @@ import { buildBlockListMongooseFilter } from './BlockService.js'
 import { checkVideoBlockedByKvidService } from './VideoService.js'
 import { logging } from './loggingService.js'
 import { mutateCommentVote } from './CommentVoteMutation.js'
+import { assertVideoAllowsCommentOrDanmakuService, matchReviewKeywordsService } from './ReviewKeywordService.js'
+import { writeReviewLogService } from './ReviewService.js'
 
 /**
  * 用户发送视频评论
@@ -61,6 +63,15 @@ export const emitVideoCommentService = async (emitVideoCommentRequest: EmitVideo
 			return { success: false, message: '评论发送失败，用户已屏蔽上传者' }
 		}
 
+		const videoAllow = await assertVideoAllowsCommentOrDanmakuService(videoId)
+		if (videoAllow.allowed === false) {
+			logging('ERROR', '评论发送失败，目标视频不可评论', undefined, { videoId, uuid })
+			return { success: false, message: videoAllow.message }
+		}
+
+		const matchedKeywords = await matchReviewKeywordsService(emitVideoCommentRequest.text)
+		const pendingReview = matchedKeywords.length > 0
+
 		// 启动事务
 		const session = await mongoose.startSession()
 		session.startTransaction()
@@ -90,6 +101,9 @@ export const emitVideoCommentService = async (emitVideoCommentRequest: EmitVideo
 			downvoteCount: 0,
 			subComments: [] as VideoComment['subComments'], // TODO: Mongoose issue: #12420
 			subCommentsCount: 0,
+			pendingReview,
+			reviewHighlighted: false,
+			reviewMatchedKeywords: matchedKeywords,
 			editDateTime: nowDate,
 		}
 		try {
@@ -102,6 +116,17 @@ export const emitVideoCommentService = async (emitVideoCommentRequest: EmitVideo
 				session.endSession()
 				logging('ERROR', '视频评论发送失败，未返回结果', undefined, { videoId: emitVideoCommentRequest.videoId, uid })
 				return { success: false, message: '视频评论发送失败，存储视频评论数据失败' }
+			}
+
+			if (pendingReview) {
+				await writeReviewLogService(
+					'comment',
+					videoComment.commentRoute,
+					'keyword_hit',
+					uid,
+					uuid,
+					{ keywords: matchedKeywords },
+				)
 			}
 
 			const getUserInfoByUidRequest: GetUserInfoByUidRequestDto = { uid: videoComment.uid }
@@ -133,7 +158,11 @@ export const emitVideoCommentService = async (emitVideoCommentRequest: EmitVideo
 				}
 				await session.commitTransaction()
 				session.endSession()
-				return { success: true, message: '视频评论发送成功！', videoComment: videoCommentResult }
+				return {
+					success: true,
+					message: pendingReview ? '评论已提交审核' : '视频评论发送成功！',
+					videoComment: videoCommentResult,
+				}
 			} catch (error) {
 				if (session.inTransaction()) {
 					await session.abortTransaction()
@@ -206,13 +235,25 @@ export const getVideoCommentListByKvidService = async (getVideoCommentByKvidRequ
 			{ uid, uuid, token },
 		)
 
+		// 公众只看已过审；作者可见自己的待审评论
+		const visibilityMatch = uid
+			? {
+				videoId,
+				$or: [
+					{ pendingReview: { $nin: [true] } },
+					{ uid, pendingReview: true },
+				],
+			}
+			: {
+				videoId,
+				pendingReview: { $nin: [true] },
+			}
+
 		// 获取视频的评论总数的 pipeline
 		const countVideoCommentPipeline: PipelineStage[] = [
 			// 1. 查询评论信息
 			{
-				$match: {
-					videoId, // 通过 videoId 筛选评论
-				},
+				$match: visibilityMatch,
 			},
 			...blockListFilter.filter,
 			// 2. 统计总数量
@@ -225,9 +266,7 @@ export const getVideoCommentListByKvidService = async (getVideoCommentByKvidRequ
 		const getVideoCommentsPipeline: PipelineStage[] = [
 			// 1. 查询评论信息
 			{
-				$match: {
-					videoId, // 通过 videoId 筛选评论
-				},
+				$match: visibilityMatch,
 			},
 			...blockListFilter.filter,
 			// 2. 关联用户表获取评论发送者信息
@@ -463,6 +502,10 @@ const changeCommentVoteService = async (request: { videoId: number; id: string }
 		const changed = await mutateCommentVote(request.videoId, request.id, uid, UUID, direction, active)
 		return { success: changed, message: changed ? '评论投票更新成功' : '评论投票状态未改变' }
 	} catch (error) {
+		const detail = error instanceof Error ? error.message : ''
+		if (detail.includes('待审评论')) {
+			return { success: false, message: detail }
+		}
 		logging('ERROR', '评论投票失败，事务未完成', error, { request, uid })
 		return { success: false, message: '评论投票失败，请重试' }
 	}
@@ -572,7 +615,7 @@ export const deleteSelfVideoCommentService = async (deleteSelfVideoCommentReques
 
 				const deleteSelfVideoCommentDeleteResult = await deleteOneDataFromMongoDB<VideoComment>(deleteSelfVideoCommentWhere, videoCommentSchemaInstance, videoCommentSchemaName, { session })
 
-				if (!deleteSelfVideoCommentDeleteResult.success) {
+				if (!deleteSelfVideoCommentDeleteResult.success || !deleteSelfVideoCommentDeleteResult.result?.deletedCount) {
 					if (session.inTransaction()) {
 						await session.abortTransaction()
 					}
@@ -687,7 +730,7 @@ export const adminDeleteVideoCommentService = async (adminDeleteVideoCommentRequ
 
 				const deleteSelfVideoCommentDeleteResult = await deleteOneDataFromMongoDB<VideoComment>(deleteSelfVideoCommentWhere, videoCommentSchemaInstance, videoCommentSchemaName, { session })
 
-				if (!deleteSelfVideoCommentDeleteResult.success) {
+				if (!deleteSelfVideoCommentDeleteResult.success || !deleteSelfVideoCommentDeleteResult.result?.deletedCount) {
 					if (session.inTransaction()) {
 						await session.abortTransaction()
 					}
@@ -737,6 +780,93 @@ const checkEmitVideoCommentRequest = (emitVideoCommentRequest: EmitVideoCommentR
  */
 const checkGetVideoCommentByKvidRequest = (getVideoCommentByKvidRequest: GetVideoCommentByKvidRequestDto): boolean => {
 	return (getVideoCommentByKvidRequest.videoId !== undefined && getVideoCommentByKvidRequest.videoId !== null)
+}
+
+/**
+ * 获取本人评论三态列表（过审 + 待审 + 审核驳回）
+ * @param request 分页
+ * @param uid 用户 UID
+ * @param token 用户 token
+ * @returns 三态列表
+ */
+export const getSelfVideoCommentListService = async (
+	request: GetSelfVideoCommentListRequestDto,
+	uid: number,
+	token: string,
+): Promise<GetSelfVideoCommentListResponseDto> => {
+	try {
+		if (!(await checkUserTokenService(uid, token)).success) {
+			return { success: false, message: '获取我的评论失败，用户校验未通过', videoCommentCount: 0, videoCommentList: [] }
+		}
+
+		const page = request.page && request.page > 0 ? request.page : 1
+		const pageSize = request.pageSize && request.pageSize > 0 ? Math.min(request.pageSize, 50) : 20
+
+		const { collectionName, schemaInstance } = VideoCommentSchema
+		type VideoComment = InferSchemaType<typeof schemaInstance>
+		type RemovedVideoComment = InferSchemaType<typeof RemovedVideoCommentSchema.schemaInstance>
+
+		const liveResult = await selectDataFromMongoDB<VideoComment>(
+			{ uid } as QueryType<VideoComment>,
+			{},
+			schemaInstance,
+			collectionName,
+		)
+		const removedResult = await selectDataFromMongoDB<RemovedVideoComment>(
+			{
+				uid,
+				_reviewRejectReason_: { $exists: true, $nin: [null, ''] },
+			} as QueryType<RemovedVideoComment>,
+			{},
+			RemovedVideoCommentSchema.schemaInstance,
+			RemovedVideoCommentSchema.collectionName,
+		)
+
+		const liveItems: SelfVideoCommentItemDto[] = (liveResult.result ?? []).map(item => ({
+			commentRoute: item.commentRoute,
+			videoId: item.videoId,
+			uid: item.uid,
+			UUID: item.UUID,
+			emitTime: item.emitTime,
+			text: item.text,
+			commentIndex: item.commentIndex,
+			upvoteCount: item.upvoteCount,
+			downvoteCount: item.downvoteCount,
+			reviewState: item.pendingReview === true ? 'pending' : 'approved',
+		}))
+
+		const rejectedItems: SelfVideoCommentItemDto[] = (removedResult.result ?? []).map(item => ({
+			commentRoute: item.commentRoute,
+			videoId: item.videoId,
+			uid: item.uid,
+			UUID: item.UUID,
+			emitTime: item.emitTime,
+			text: item.text,
+			commentIndex: item.commentIndex,
+			upvoteCount: item.upvoteCount,
+			downvoteCount: item.downvoteCount,
+			reviewState: 'rejected',
+			reviewRejectReason: item._reviewRejectReason_ ?? undefined,
+			reviewRejectedAt: item._reviewRejectedAt_ ?? undefined,
+		}))
+
+		const merged = [...liveItems, ...rejectedItems].sort((a, b) => {
+			const timeA = a.reviewState === 'rejected' ? (a.reviewRejectedAt ?? a.emitTime) : a.emitTime
+			const timeB = b.reviewState === 'rejected' ? (b.reviewRejectedAt ?? b.emitTime) : b.emitTime
+			return timeB - timeA
+		})
+
+		const start = (page - 1) * pageSize
+		return {
+			success: true,
+			message: '获取我的评论成功',
+			videoCommentCount: merged.length,
+			videoCommentList: merged.slice(start, start + pageSize),
+		}
+	} catch (error) {
+		logging('ERROR', '获取我的评论列表失败', error, { uid })
+		return { success: false, message: '获取我的评论时出错', videoCommentCount: 0, videoCommentList: [] }
+	}
 }
 
 /**

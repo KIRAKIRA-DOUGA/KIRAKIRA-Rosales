@@ -1,6 +1,6 @@
 import Router from '@koa/router'
 import { createOrUpdateUserBrowsingHistoryController, getUserBrowsingHistoryWithFilterController } from '../controller/BrowsingHistoryController.js'
-import { emitDanmakuController, getDanmakuListByKvidController } from '../controller/DanmakuController.js'
+import { adminDeleteDanmakuController, deleteSelfDanmakuController, emitDanmakuController, getDanmakuListByKvidController, getSelfDanmakuListController } from '../controller/DanmakuController.js'
 import { createFavoritesController, getFavoritesController } from '../controller/FavoritesController.js'
 import { helloWorld } from '../controller/HelloWorld.js'
 import {
@@ -41,8 +41,55 @@ import {
 	adminRotationAllUserDataBootstrapHintController,
 	getUserBootstrapDataByHintController,
 } from '../controller/UserController.js'
-import { adminDeleteVideoCommentController, cancelVideoCommentDownvoteController, cancelVideoCommentUpvoteController, deleteSelfVideoCommentController, emitVideoCommentController, emitVideoCommentDownvoteController, emitVideoCommentUpvoteController, getVideoCommentListByKvidController } from '../controller/VideoCommentController.js'
+import { adminDeleteVideoCommentController, cancelVideoCommentDownvoteController, cancelVideoCommentUpvoteController, deleteSelfVideoCommentController, emitVideoCommentController, emitVideoCommentDownvoteController, emitVideoCommentUpvoteController, getSelfVideoCommentListController, getVideoCommentListByKvidController } from '../controller/VideoCommentController.js'
 import { approvePendingReviewVideoController, checkVideoExistController, deleteVideoByKvidController, getPendingReviewVideoController, getThumbVideoController, getVideoByKvidController, getVideoByUidController, getVideoCoverUploadSignedUrlController, getVideoFileTusEndpointController, searchVideoByKeywordController, searchVideoByVideoTagIdController, updateVideoController } from '../controller/VideoController.js'
+import {
+	approveReviewAppealController,
+	approveReviewCommentController,
+	approveReviewDanmakuController,
+	approveReviewVideoController,
+	claimReviewAppealByIdController,
+	claimReviewAppealController,
+	claimReviewCommentByRouteController,
+	claimReviewCommentController,
+	claimReviewDanmakuByIdController,
+	claimReviewDanmakuController,
+	claimReviewVideoByIdController,
+	claimReviewVideoController,
+	createReviewAppealController,
+	createReviewKeywordController,
+	deleteReviewHighlightCommentController,
+	deleteReviewKeywordController,
+	emitReviewHighlightCommentController,
+	getMyRejectedContentListController,
+	getMyReviewAppealListController,
+	getReviewAppealAdminMineController,
+	getReviewCommentHighlightListController,
+	getReviewCommentMineController,
+	getReviewDanmakuHighlightListController,
+	getReviewDanmakuMineController,
+	getReviewVideoHighlightListController,
+	getReviewVideoMineController,
+	highlightReviewCommentController,
+	highlightReviewDanmakuController,
+	highlightReviewVideoController,
+	listReviewHighlightCommentController,
+	listReviewKeywordController,
+	listReviewLogController,
+	rejectReviewAppealController,
+	rejectReviewCommentController,
+	rejectReviewDanmakuController,
+	rejectReviewVideoController,
+	releaseReviewAppealController,
+	releaseReviewCommentController,
+	releaseReviewDanmakuController,
+	releaseReviewVideoController,
+	unhighlightReviewCommentController,
+	unhighlightReviewDanmakuController,
+	unhighlightReviewVideoController,
+	updateReviewHighlightCommentController,
+	updateReviewKeywordController,
+} from '../controller/ReviewController.js'
 import { createVideoTagController, getVideoTagByTagIdController, searchVideoTagController } from '../controller/VideoTagController.js'
 import { emitVideoUpvoteController, cancelVideoUpvoteController, emitVideoDownvoteController, cancelVideoDownvoteController } from '../controller/VideoVoteController.js'
 import { adminGetUserRolesByUidController, adminUpdateUserRoleController, createRbacApiPathController, createRbacRoleController, deleteRbacApiPathController, deleteRbacRoleController, getRbacApiPathController, getRbacRoleController, updateApiPathPermissionsForRoleController } from '../controller/RbacController.js'
@@ -460,9 +507,61 @@ router.get('/video/pending', getPendingReviewVideoController) // 获取待审核
 // https://localhost:30000/video/pending
 // cookie: uid, token
 
-router.post('/video/pending/approved', approvePendingReviewVideoController) // 通过一个待审核视频 // WARN: 仅限管理员
+router.post('/video/pending/approved', approvePendingReviewVideoController) // 通过一个待审核视频（须本人已领取） // WARN: 仅限管理员
 // https://localhost:30000/video/pending/approved
 // cookie: uid, token
+
+router.post('/review/video/claim', claimReviewVideoController) // 随机领取待审视频 // WARN: 仅限管理员
+router.post('/review/video/claim/byId', claimReviewVideoByIdController) // 指定领取待审视频 // WARN: 仅限管理员
+router.post('/review/video/release', releaseReviewVideoController) // 退回已领取视频 // WARN: 仅限管理员
+router.get('/review/video/mine', getReviewVideoMineController) // 当前已领取视频 // WARN: 仅限管理员
+router.post('/review/video/approve', approveReviewVideoController) // 通过待审视频 // WARN: 仅限管理员
+router.post('/review/video/reject', rejectReviewVideoController) // 驳回待审视频 // WARN: 仅限管理员
+router.post('/review/video/highlight', highlightReviewVideoController) // 移入高亮池 // WARN: 仅限管理员
+router.post('/review/video/unhighlight', unhighlightReviewVideoController) // 退出高亮池 // WARN: 仅限管理员
+router.get('/review/video/highlight/list', getReviewVideoHighlightListController) // 高亮池列表 // WARN: 仅限管理员
+
+router.get('/review/keyword/list', listReviewKeywordController) // 审核关键词列表 // WARN: 仅限管理员
+router.post('/review/keyword/create', createReviewKeywordController) // 创建审核关键词 // WARN: 仅限管理员
+router.post('/review/keyword/update', updateReviewKeywordController) // 更新审核关键词 // WARN: 仅限管理员
+router.delete('/review/keyword/delete', deleteReviewKeywordController) // 删除审核关键词 // WARN: 仅限管理员
+
+router.post('/review/comment/claim', claimReviewCommentController) // 随机领取待审评论 // WARN: 仅限管理员
+router.post('/review/comment/claim/byId', claimReviewCommentByRouteController) // 指定领取待审评论 // WARN: 仅限管理员
+router.post('/review/comment/release', releaseReviewCommentController) // 退回已领取评论 // WARN: 仅限管理员
+router.get('/review/comment/mine', getReviewCommentMineController) // 当前已领取评论 // WARN: 仅限管理员
+router.post('/review/comment/approve', approveReviewCommentController) // 通过待审评论 // WARN: 仅限管理员
+router.post('/review/comment/reject', rejectReviewCommentController) // 驳回待审评论 // WARN: 仅限管理员
+router.post('/review/comment/highlight', highlightReviewCommentController) // 移入高亮池 // WARN: 仅限管理员
+router.post('/review/comment/unhighlight', unhighlightReviewCommentController) // 退出高亮池 // WARN: 仅限管理员
+router.get('/review/comment/highlight/list', getReviewCommentHighlightListController) // 高亮池列表 // WARN: 仅限管理员
+
+router.post('/review/danmaku/claim', claimReviewDanmakuController) // 随机领取待审弹幕 // WARN: 仅限管理员
+router.post('/review/danmaku/claim/byId', claimReviewDanmakuByIdController) // 指定领取待审弹幕 // WARN: 仅限管理员
+router.post('/review/danmaku/release', releaseReviewDanmakuController) // 退回已领取弹幕 // WARN: 仅限管理员
+router.get('/review/danmaku/mine', getReviewDanmakuMineController) // 当前已领取弹幕 // WARN: 仅限管理员
+router.post('/review/danmaku/approve', approveReviewDanmakuController) // 通过待审弹幕 // WARN: 仅限管理员
+router.post('/review/danmaku/reject', rejectReviewDanmakuController) // 驳回待审弹幕 // WARN: 仅限管理员
+router.post('/review/danmaku/highlight', highlightReviewDanmakuController) // 移入高亮池 // WARN: 仅限管理员
+router.post('/review/danmaku/unhighlight', unhighlightReviewDanmakuController) // 退出高亮池 // WARN: 仅限管理员
+router.get('/review/danmaku/highlight/list', getReviewDanmakuHighlightListController) // 高亮池列表 // WARN: 仅限管理员
+
+router.get('/review/highlight/comment/list', listReviewHighlightCommentController) // 高亮意见列表 // WARN: 仅限管理员
+router.post('/review/highlight/comment/emit', emitReviewHighlightCommentController) // 发表高亮意见 // WARN: 仅限管理员
+router.post('/review/highlight/comment/update', updateReviewHighlightCommentController) // 更新高亮意见 // WARN: 仅限管理员
+router.delete('/review/highlight/comment/delete', deleteReviewHighlightCommentController) // 删除高亮意见 // WARN: 仅限管理员
+
+router.get('/review/log/list', listReviewLogController) // 审核操作日志列表 // WARN: 仅限管理员
+
+router.post('/review/appeal/create', createReviewAppealController) // 作者创建申诉
+router.get('/review/appeal/mine', getMyReviewAppealListController) // 我的申诉列表
+router.get('/review/appeal/rejected/mine', getMyRejectedContentListController) // 我的已驳回内容摘要
+router.post('/review/appeal/claim', claimReviewAppealController) // 随机领取申诉 // WARN: 仅限管理员
+router.post('/review/appeal/claim/byId', claimReviewAppealByIdController) // 指定领取申诉 // WARN: 仅限管理员
+router.post('/review/appeal/release', releaseReviewAppealController) // 退回已领取申诉 // WARN: 仅限管理员
+router.get('/review/appeal/admin/mine', getReviewAppealAdminMineController) // 当前已领取申诉 // WARN: 仅限管理员
+router.post('/review/appeal/approve', approveReviewAppealController) // 通过申诉并恢复待审 // WARN: 仅限管理员
+router.post('/review/appeal/reject', rejectReviewAppealController) // 驳回申诉 // WARN: 仅限管理员
 
 router.post('/video/upvote', emitVideoUpvoteController) // 用户为视频点赞
 // https://localhost:30000/video/upvote
@@ -513,6 +612,10 @@ router.post('/video/danmaku/emit', emitDanmakuController) // 发送弹幕的接�
 
 router.get('/video/danmaku', getDanmakuListByKvidController) // 根据视频 ID 获取弹幕
 // https://localhost:30000/video/danmaku?videoId=10
+
+router.get('/video/danmaku/self', getSelfDanmakuListController) // 本人弹幕三态列表
+router.delete('/video/danmaku/adminDelete', adminDeleteDanmakuController) // 管理员删除弹幕 // WARN: 仅限管理员
+router.delete('/video/danmaku/deleteSelf', deleteSelfDanmakuController) // 作者删除自己的弹幕
 
 
 
@@ -572,6 +675,8 @@ router.delete('/video/comment/deleteSelfComment', deleteSelfVideoCommentControll
 // }
 
 router.delete('/video/comment/adminDeleteComment', adminDeleteVideoCommentController) // 管理员删除一条视频评论 // WARN: 仅限管理员
+
+router.get('/video/comment/self', getSelfVideoCommentListController) // 本人评论三态列表
 // https://localhost:30000/video/comment/adminDeleteComment
 // cookie: uid, token
 // {

@@ -1,8 +1,8 @@
 import { isPassRbacCheck } from '../service/RbacService.js'
-import { adminDeleteVideoCommentService, cancelVideoCommentDownvoteService, cancelVideoCommentUpvoteService, deleteSelfVideoCommentService, emitVideoCommentDownvoteService, emitVideoCommentService, emitVideoCommentUpvoteService, getVideoCommentListByKvidService } from '../service/VideoCommentService.js'
+import { adminDeleteVideoCommentService, cancelVideoCommentDownvoteService, cancelVideoCommentUpvoteService, deleteSelfVideoCommentService, emitVideoCommentDownvoteService, emitVideoCommentService, emitVideoCommentUpvoteService, getSelfVideoCommentListService, getVideoCommentListByKvidService } from '../service/VideoCommentService.js'
 import { koaCtx, koaNext } from '../type/koaTypes.js'
-import { AdminDeleteVideoCommentRequestDto, CancelVideoCommentDownvoteRequestDto, CancelVideoCommentUpvoteRequestDto, DeleteSelfVideoCommentRequestDto, EmitVideoCommentDownvoteRequestDto, EmitVideoCommentRequestDto, EmitVideoCommentUpvoteRequestDto, GetVideoCommentByKvidRequestDto } from './VideoCommentControllerDto.js'
-import { parseInteger } from '../common/ValidTool.js'
+import { AdminDeleteVideoCommentRequestDto, CancelVideoCommentDownvoteRequestDto, CancelVideoCommentUpvoteRequestDto, DeleteSelfVideoCommentRequestDto, EmitVideoCommentDownvoteRequestDto, EmitVideoCommentRequestDto, EmitVideoCommentUpvoteRequestDto, GetSelfVideoCommentListRequestDto, GetVideoCommentByKvidRequestDto } from './VideoCommentControllerDto.js'
+import { limitPageSize, parseInteger } from '../common/ValidTool.js'
 
 /**
  * 用户发送视频评论
@@ -177,5 +177,26 @@ export const adminDeleteVideoCommentController = async (ctx: koaCtx, next: koaNe
 	}
 	const adminDeleteVideoCommentResponse = await adminDeleteVideoCommentService(adminDeleteVideoCommentRequest, uid, token)
 	ctx.body = adminDeleteVideoCommentResponse
+	await next()
+}
+
+/**
+ * 本人评论三态列表
+ * @param ctx context
+ * @param next next
+ */
+export const getSelfVideoCommentListController = async (ctx: koaCtx, next: koaNext) => {
+	const uid = parseInteger(ctx.cookies.get('uid'))
+	const token = ctx.cookies.get('token')
+
+	if (!await isPassRbacCheck({ uid, apiPath: ctx.path }, ctx)) {
+		return
+	}
+
+	const request: GetSelfVideoCommentListRequestDto = {
+		page: ctx.query.page ? parseInteger(ctx.query.page as string) : undefined,
+		pageSize: ctx.query.pageSize ? limitPageSize(ctx.query.pageSize as string) : undefined,
+	}
+	ctx.body = await getSelfVideoCommentListService(request, uid, token)
 	await next()
 }

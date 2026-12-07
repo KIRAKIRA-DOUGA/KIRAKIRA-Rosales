@@ -19,6 +19,7 @@ export const mutateCommentVote = async (videoId: number, commentId: string, uid:
 			{ _id: commentId, videoId }, { $inc: { voteRevision: 1 } }, VideoCommentSchema.schemaInstance, VideoCommentSchema.collectionName, options,
 		)
 		if (!comment.success || !comment.result) { throw new Error('视频评论不存在') }
+		if (comment.result.pendingReview === true) { throw new Error('待审评论不可点赞或点踩') }
 
 		const target = direction === 'upvote' ? VideoCommentUpvoteSchema : VideoCommentDownvoteSchema
 		const opposite = direction === 'upvote' ? VideoCommentDownvoteSchema : VideoCommentUpvoteSchema

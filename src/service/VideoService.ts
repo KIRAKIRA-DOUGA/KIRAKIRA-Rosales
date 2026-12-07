@@ -5,8 +5,8 @@ import { isEmptyObject } from '../common/ObjectTool.js'
 import { generateSecureRandomString } from '../common/RandomTool.js'
 import { CreateOrUpdateBrowsingHistoryRequestDto } from '../controller/BrowsingHistoryControllerDto.js'
 import { ApprovePendingReviewVideoRequestDto, ApprovePendingReviewVideoResponseDto, CheckVideoBlockedByKvidResponseDto, CheckVideoExistRequestDto, CheckVideoExistResponseDto, DeleteVideoRequestDto, DeleteVideoResponseDto, GetVideoByKvidRequestDto, GetVideoByKvidResponseDto, GetVideoByUidRequestDto, GetVideoByUidResponseDto, GetVideoCoverUploadSignedUrlResponseDto, GetVideoFileTusEndpointRequestDto, PendingReviewVideoResponseDto, SearchVideoByKeywordRequestDto, SearchVideoByKeywordResponseDto, SearchVideoByVideoTagIdRequestDto, SearchVideoByVideoTagIdResponseDto, ThumbVideoResponseDto, UploadVideoRequestDto, UploadVideoResponseDto, VideoPartDto } from '../controller/VideoControllerDto.js'
-import { DbPoolOptions, deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB, findOneAndPlusByMongodbId, insertIfNotExist, isQueryResultsEmpty } from '../dbPool/DbClusterPool.js'
-import { OrderByType, QueryType, SelectType, UpdateType } from '../dbPool/DbClusterPoolTypes.js'
+import { DbPoolOptions, deleteOneDataFromMongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB, findOneAndPlusByMongodbId, insertIfNotExist, isQueryResultsEmpty } from '../dbPool/DbClusterPool.js'
+import { QueryType, SelectType } from '../dbPool/DbClusterPoolTypes.js'
 import { UserInfoSchema } from '../dbPool/schema/UserSchema.js'
 import { RemovedVideoSchema, VideoSchema } from '../dbPool/schema/VideoSchema.js'
 import { deleteDataFromElasticsearchCluster, searchDataFromElasticsearchCluster } from '../elasticsearchPool/ElasticsearchClusterPool.js'
@@ -20,6 +20,7 @@ import { logging } from './loggingService.js'
 import { VideoWatchRecordSchema } from '../dbPool/schema/VideoWatchRecordSchema.js'
 import { checkUserHasDownvoted, checkUserHasUpvoted, getVideoDownvoteCount, getVideoUpvoteCount } from './VideoVoteService.js'
 import { getTodayBeginTimestampAndEndTimestamp } from '../common/DateTool.js'
+import { approveReviewVideoService } from './ReviewService.js'
 
 /**
  * 上传视频
@@ -85,6 +86,7 @@ export const updateVideoService = async (uploadVideoRequest: UploadVideoRequestD
 					ensureOriginal: uploadVideoRequest.ensureOriginal,
 					videoTagList: videoTagList as Video['videoTagList'], // TODO: Mongoose issue: #12420
 					pendingReview: true,
+					reviewHighlighted: false,
 					editDateTime: nowDate,
 				}
 
@@ -359,12 +361,14 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 			return { success: false, message: '视频页 - 必要的请求参数为空', isBlocked: false, isBlockedByOther, isHidden }
 		}
 
-		// 构建视频查询 Pipeline
+		const isLoggedIn = !!(selectorUuid && selectorToken && (await checkUserTokenByUuidService(selectorUuid, selectorToken)).success)
+		const requesterUid = isLoggedIn ? await getUserUid(selectorUuid) : undefined
+
+		// 构建视频查询 Pipeline（先不滤 pending，后面按作者身份决定）
 		const getThumbVideoPipeline: PipelineStage[] = [
 			{
 				$match: {
 					videoId, // 通过 videoId 过滤视频
-					pendingReview: false,
 				},
 			},
 			{
@@ -399,6 +403,7 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 					videoTagList: 1,
 					ensureOriginal: 1,
 					pushToFeed: 1,
+					pendingReview: 1,
 					uploaderInfo: {
 						uid: '$uploader_info.uid',
 						username: '$uploader_info.username',
@@ -414,11 +419,103 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 		try {
 			// 使用 Pipeline 查询视频及上传者数据
 			const result = await selectDataByAggregateFromMongoDB(videoSchemaInstance, videoCollectionName, getThumbVideoPipeline)
-			const video = result.result?.[0] as GetVideoByKvidResponseDto['video']
+			const video = result.result?.[0] as (GetVideoByKvidResponseDto['video'] & { pendingReview?: boolean }) | undefined
+
+			// 活库没有时：作者可读自己的审核驳回详情
+			if ((!result.success || !video) && isLoggedIn && requesterUid) {
+				const removedPipeline: PipelineStage[] = [
+					{
+						$match: {
+							videoId,
+							uploaderId: requesterUid,
+							_reviewRejectReason_: { $exists: true, $nin: [null, ''] },
+						},
+					},
+					{ $limit: 1 },
+					{
+						$lookup: {
+							from: 'user-infos',
+							localField: 'uploaderUUID',
+							foreignField: 'UUID',
+							as: 'uploader_info',
+						},
+					},
+					{ $unwind: '$uploader_info' },
+					{
+						$project: {
+							videoId: 1,
+							videoPart: 1,
+							title: 1,
+							image: 1,
+							uploadDate: 1,
+							watchedCount: 1,
+							uploaderUUID: 1,
+							uploaderId: 1,
+							duration: 1,
+							description: 1,
+							editDateTime: 1,
+							videoCategory: 1,
+							copyright: 1,
+							videoTagList: 1,
+							ensureOriginal: 1,
+							pushToFeed: 1,
+							_reviewRejectReason_: 1,
+							_reviewRejectedAt_: 1,
+							uploaderInfo: {
+								uid: '$uploader_info.uid',
+								username: '$uploader_info.username',
+								userNickname: '$uploader_info.userNickname',
+								avatar: '$uploader_info.avatar',
+								userBannerImage: '$uploader_info.userBannerImage',
+								signature: '$uploader_info.signature',
+							},
+						},
+					},
+				]
+				const removedResult = await selectDataByAggregateFromMongoDB(
+					RemovedVideoSchema.schemaInstance,
+					RemovedVideoSchema.collectionName,
+					removedPipeline,
+				)
+				const rejectedVideo = removedResult.result?.[0] as (GetVideoByKvidResponseDto['video'] & {
+					_reviewRejectReason_?: string
+					_reviewRejectedAt_?: number
+				}) | undefined
+				if (removedResult.success && rejectedVideo) {
+					rejectedVideo.uploaderInfo.isFollowing = false
+					rejectedVideo.uploaderInfo.isSelf = true
+					rejectedVideo.videoUpvoteCount = 0
+					rejectedVideo.videoDownvoteCount = 0
+					rejectedVideo.userHasUpvoted = false
+					rejectedVideo.userHasDownvoted = false
+					rejectedVideo.reviewState = 'rejected'
+					rejectedVideo.reviewRejectReason = rejectedVideo._reviewRejectReason_
+					rejectedVideo.reviewRejectedAt = rejectedVideo._reviewRejectedAt_
+					delete (rejectedVideo as { _reviewRejectReason_?: string })._reviewRejectReason_
+					delete (rejectedVideo as { _reviewRejectedAt_?: number })._reviewRejectedAt_
+					return {
+						success: true,
+						message: '视频页 - 获取已驳回视频成功',
+						video: rejectedVideo,
+						isBlocked: false,
+						isBlockedByOther: false,
+						isHidden: false,
+					}
+				}
+			}
+
 			if (!result.success || !video) {
 				logging('ERROR', '视频页 - 获取到的视频结果或视频数组为空')
 				return { success: false, message: '视频页 - 未获取到视频', isBlocked: false, isBlockedByOther, isHidden }
 			}
+
+			const isOwner = !!(isLoggedIn && (video.uploaderUUID === selectorUuid || video.uploaderId === requesterUid))
+			if (video.pendingReview === true && !isOwner) {
+				logging('ERROR', '视频页 - 待审视频对非作者不可见')
+				return { success: false, message: '视频页 - 未获取到视频', isBlocked: false, isBlockedByOther, isHidden }
+			}
+
+			video.reviewState = video.pendingReview === true ? 'pending' : 'approved'
 
 			video.uploaderInfo.isFollowing = false // 默认没有关注上传者
 			video.uploaderInfo.isSelf = false // 默认上传者不是自己
@@ -561,10 +658,18 @@ export const getVideoByUidRequestService = async (getVideoByUidRequest: GetVideo
 
 		const { collectionName, schemaInstance } = VideoSchema
 		type Video = InferSchemaType<typeof schemaInstance>
-		const where: QueryType<Video> = {
-			uploaderId: uid,
-			pendingReview: false,
-		}
+		type RemovedVideo = InferSchemaType<typeof RemovedVideoSchema.schemaInstance>
+
+		const isSelf = !!(
+			selectorUuid
+			&& selectorToken
+			&& (await checkUserTokenByUuidService(selectorUuid, selectorToken)).success
+			&& (await getUserUid(selectorUuid)) === uid
+		)
+
+		const where: QueryType<Video> = isSelf
+			? { uploaderId: uid }
+			: { uploaderId: uid, pendingReview: false }
 		const select: SelectType<Video> = {
 			videoId: 1,
 			videoPart: 1,
@@ -576,6 +681,7 @@ export const getVideoByUidRequestService = async (getVideoByUidRequest: GetVideo
 			duration: 1,
 			description: 1,
 			editDateTime: 1,
+			pendingReview: 1,
 		}
 
 		try {
@@ -586,13 +692,68 @@ export const getVideoByUidRequestService = async (getVideoByUidRequest: GetVideo
 				return { success: false, message: '根据 UID 获取视频失败，获取的结果失败或为空', videosCount: 0, videos: [], isBlockedByOther, isBlocked: false, isHidden }
 			}
 
-			const videoResultLength = videoResult?.length
+			const videos: GetVideoByUidResponseDto['videos'] = videoResult.map(video => ({
+				videoId: video.videoId,
+				title: video.title,
+				image: video.image,
+				uploadDate: video.uploadDate,
+				watchedCount: video.watchedCount,
+				uploaderId: video.uploaderId,
+				duration: video.duration,
+				description: video.description,
+				reviewState: video.pendingReview === true ? 'pending' : 'approved',
+			}))
 
+			if (isSelf) {
+				const removedResult = await selectDataFromMongoDB<RemovedVideo>(
+					{
+						uploaderId: uid,
+						_reviewRejectReason_: { $exists: true, $nin: [null, ''] },
+					} as QueryType<RemovedVideo>,
+					{
+						videoId: 1,
+						title: 1,
+						image: 1,
+						uploadDate: 1,
+						watchedCount: 1,
+						uploaderId: 1,
+						duration: 1,
+						description: 1,
+						editDateTime: 1,
+						_reviewRejectReason_: 1,
+						_reviewRejectedAt_: 1,
+					} as SelectType<RemovedVideo>,
+					RemovedVideoSchema.schemaInstance,
+					RemovedVideoSchema.collectionName,
+				)
+				for (const item of removedResult.result ?? []) {
+					videos.push({
+						videoId: item.videoId,
+						title: item.title,
+						image: item.image,
+						uploadDate: item.uploadDate,
+						watchedCount: item.watchedCount,
+						uploaderId: item.uploaderId,
+						duration: item.duration,
+						description: item.description,
+						reviewState: 'rejected',
+						reviewRejectReason: item._reviewRejectReason_ ?? undefined,
+						reviewRejectedAt: item._reviewRejectedAt_ ?? undefined,
+					})
+				}
+				videos.sort((a, b) => {
+					const timeA = a.reviewState === 'rejected' ? (a.reviewRejectedAt ?? a.uploadDate ?? 0) : (a.uploadDate ?? 0)
+					const timeB = b.reviewState === 'rejected' ? (b.reviewRejectedAt ?? b.uploadDate ?? 0) : (b.uploadDate ?? 0)
+					return timeB - timeA
+				})
+			}
+
+			const videoResultLength = videos.length
 			if (videoResultLength <= 0) {
 				return { success: true, message: '该用户似乎未上传过视频', videosCount: 0, videos: [], isBlockedByOther, isBlocked: false, isHidden }
 			}
 
-			return { success: true, message: '根据 UID 获取视频成功', videosCount: videoResultLength, videos: videoResult, isBlockedByOther, isBlocked: false, isHidden }
+			return { success: true, message: '根据 UID 获取视频成功', videosCount: videoResultLength, videos, isBlockedByOther, isBlocked: false, isHidden }
 		} catch (error) {
 			logging('ERROR', '根据 UID 获取视频失败，检索视频出错：', error)
 			return { success: false, message: '根据 UID 获取视频失败，检索视频出错', videosCount: 0, videos: [], isBlockedByOther, isBlocked: false, isHidden }
@@ -903,17 +1064,15 @@ export const deleteVideoByKvidService = async (deleteVideoRequest: DeleteVideoRe
 
 				const option = { session }
 				try {
-					const getVideoByKvidRequest: GetVideoByKvidRequestDto = {
-						videoId,
-					}
-					const videoResult = await getVideoByKvidService(getVideoByKvidRequest)
-					const videoData = videoResult.video
-					if (videoResult.success && videoData) {
+					// 直接读活库，无视 pendingReview / 领取 / 高亮（普通删除分叉）
+					const liveVideoResult = await selectDataFromMongoDB<Video>(deleteWhere, {}, videoSchemaInstance, videoCollectionName, option)
+					const videoData = liveVideoResult.result?.[0]
+					if (liveVideoResult.success && videoData) {
+						const videoForArchive = { ...videoData } as Video & { _id?: unknown }
+						delete videoForArchive._id
 						const removedVideoData: RemovedVideo = {
-							// 保留旧删除流程的 DTO 到模型转换；字段完整性需在独立的删除流程修复中处理。
-							// eslint-disable-next-line no-restricted-syntax
-							...videoData as unknown as Video,
-							pendingReview: false, // 已删除的视频就不需要审核了...
+							...videoForArchive,
+							pendingReview: false,
 							_operatorUUID_: adminUUID,
 							_operatorUid_: adminUid,
 							editDateTime: nowDate,
@@ -921,12 +1080,7 @@ export const deleteVideoByKvidService = async (deleteVideoRequest: DeleteVideoRe
 						const saveRemovedVideo = await insertData2MongoDB<RemovedVideo>(removedVideoData, removedVideoSchemaInstance, removedVideoCollectionName, option)
 						if (saveRemovedVideo.success) {
 							const deleteResult = await deleteOneDataFromMongoDB<Video>(deleteWhere, videoSchemaInstance, videoCollectionName, option)
-							const deleteFromElasticsearchResult = await deleteDataFromElasticsearchCluster(esClient, esIndexName, conditions)
-							if (deleteResult.success && deleteFromElasticsearchResult) {
-								await session.commitTransaction()
-								session.endSession()
-								return { success: true, message: '删除视频成功' }
-							} else {
+							if (!deleteResult.success || !deleteResult.result?.deletedCount) {
 								if (session.inTransaction()) {
 									await session.abortTransaction()
 								}
@@ -934,6 +1088,18 @@ export const deleteVideoByKvidService = async (deleteVideoRequest: DeleteVideoRe
 								logging('ERROR', '删除一个视频失败，删除视频失败')
 								return { success: false, message: '删除一个视频失败，删除视频失败' }
 							}
+
+							await session.commitTransaction()
+							session.endSession()
+
+							// ES 可能本无文档（待审未过审）；不存在则忽略，不拖垮整单
+							try {
+								await deleteDataFromElasticsearchCluster(esClient, esIndexName, conditions)
+							} catch (error) {
+								logging('WARN', '删除视频后清理 ES 失败（可能本无索引）', error, { videoId })
+							}
+
+							return { success: true, message: '删除视频成功' }
 						} else {
 							if (session.inTransaction()) {
 								await session.abortTransaction()
@@ -987,57 +1153,80 @@ export const getPendingReviewVideoService = async (adminUid: number, adminToken:
 		}
 
 		const { collectionName: videoCollectionName, schemaInstance: videoSchemaInstance } = VideoSchema
-		const { collectionName: userInfoCollectionName, schemaInstance: _userInfoSchemaInstancee } = UserInfoSchema
 		type Video = InferSchemaType<typeof videoSchemaInstance>
-		type UserInfo = InferSchemaType<typeof _userInfoSchemaInstancee>
-		const where: QueryType<Video> = { pendingReview: true }
-		const select: SelectType<Video> = {
-			videoId: 1,
-			videoPart: 1,
-			title: 1,
-			image: 1,
-			uploadDate: 1,
-			watchedCount: 1,
-			uploaderId: 1,
-			duration: 1,
-			description: 1,
-			editDateTime: 1,
+		type PendingReviewVideoRow = Video & {
+			uploaderInfo?: {
+				userNickname?: string
+				username?: string
+			}
 		}
-		const orderBy: OrderByType<Video> = {
-			editDateTime: -1,
-		}
-		const uploaderInfoKey = 'uploaderInfo'
-		const option: DbPoolOptions<Video, UserInfo> = {
-			virtual: {
-				name: uploaderInfoKey, // 虚拟属性名
-				options: {
-					ref: userInfoCollectionName, // 关联的子模型
-					localField: 'uploaderId', // 父模型中用于关联的字段
-					foreignField: 'uid', // 子模型中用于关联的字段
-					justOne: true, // 如果为 true 则只一条数据关联一个文档（即使有很多符合条件的）
+
+		// 普通池可见：待审、未高亮、未被他人领取（含未领取 + 自己已领取）
+		const pendingReviewPipeline: PipelineStage[] = [
+			{
+				$match: {
+					pendingReview: true,
+					reviewHighlighted: { $nin: [true] },
+					$or: [
+						{ reviewClaimedByUid: { $exists: false } },
+						{ reviewClaimedByUid: adminUid },
+					],
 				},
 			},
-			populate: uploaderInfoKey,
-		}
+			{ $sort: { editDateTime: -1 } },
+			{
+				$lookup: {
+					from: 'user-infos',
+					localField: 'uploaderId',
+					foreignField: 'uid',
+					as: 'uploaderInfo',
+				},
+			},
+			{
+				$unwind: {
+					path: '$uploaderInfo',
+					preserveNullAndEmptyArrays: true,
+				},
+			},
+			{
+				$project: {
+					videoId: 1,
+					videoPart: 1,
+					title: 1,
+					image: 1,
+					uploadDate: 1,
+					watchedCount: 1,
+					uploaderId: 1,
+					duration: 1,
+					description: 1,
+					editDateTime: 1,
+					reviewClaimedByUid: 1,
+					reviewClaimedAt: 1,
+					reviewHighlighted: 1,
+					'uploaderInfo.userNickname': 1,
+					'uploaderInfo.username': 1,
+				},
+			},
+		]
+
 		try {
-			const result = await selectDataFromMongoDB<Video, UserInfo>(where, select, videoSchemaInstance, videoCollectionName, option, orderBy)
+			const result = await selectDataByAggregateFromMongoDB<PendingReviewVideoRow>(
+				videoSchemaInstance,
+				videoCollectionName,
+				pendingReviewPipeline,
+			)
 			const videoResult = result.result
 			if (result.success && videoResult) {
-				const videosCount = videoResult?.length
-				if (videosCount && videosCount > 0) {
+				const videosCount = videoResult.length
+				if (videosCount > 0) {
 					return {
 						success: true,
 						message: '获取待审核视频成功',
 						videosCount,
 						videos: videoResult.map(video => {
-							if (video) {
-								const uploaderInfo = uploaderInfoKey in video && video?.[uploaderInfoKey] as UserInfo
-								if (uploaderInfo) {
-									const uploader = uploaderInfo.userNickname ?? uploaderInfo.username
-									return { ...video, uploader }
-								}
-							}
-							return { ...video, uploader: undefined }
+							const uploaderInfo = video.uploaderInfo
+							const uploader = uploaderInfo?.userNickname ?? uploaderInfo?.username
+							return { ...video, uploader }
 						}),
 					}
 				} else {
@@ -1072,46 +1261,14 @@ export const approvePendingReviewVideoService = async (approvePendingReviewVideo
 			return { success: false, message: '通过一个待审核视频失败，参数校验失败' }
 		}
 
-		if (!(await checkUserTokenService(adminUid, adminToken)).success) {
-			logging('ERROR', '通过一个待审核视频失败，用户校验失败！')
-			return { success: false, message: '通过一个待审核视频失败，用户校验失败！' }
-		}
-
-		try {
-			const { videoId } = approvePendingReviewVideoRequest
-			const { collectionName: videoCollectionName, schemaInstance: videoSchemaInstance } = VideoSchema
-			type Video = InferSchemaType<typeof videoSchemaInstance>
-			const updatePendingReviewVideoWhere: QueryType<Video> = {
-				videoId,
-			}
-
-			if (!esClient) { return { success: false, message: '通过待审核视频失败，搜索服务不可用，请重试' } }
-			const selected = await selectDataFromMongoDB<Video>(updatePendingReviewVideoWhere, {}, videoSchemaInstance, videoCollectionName)
-			const video = selected.result?.[0]
-			if (!selected.success || !video) { return { success: false, message: '通过待审核视频失败，视频不存在' } }
-
-			// 先索引，再公开。索引/更新失败时仍可重试；稳定 ID 避免重复创建索引文档。
-			// 即使数据库更新失败留下旧索引，公开搜索也会再次检查数据库审核状态。
-			const { indexName } = VideoDocument
-			const document = {
-				title: video.title, description: video.description, kvid: video.videoId,
-				videoCategory: video.videoCategory, videoTagList: video.videoTagList,
-			}
-			await esClient.index({ index: indexName, id: String(videoId), document, refresh: true })
-			const updatePendingReviewVideoData: UpdateType<Video> = { pendingReview: false }
-			const updatePendingReviewVideoResult = await findOneAndUpdateData4MongoDB<Video>(updatePendingReviewVideoWhere, updatePendingReviewVideoData, videoSchemaInstance, videoCollectionName, undefined, false)
-
-			if (!updatePendingReviewVideoResult.success || !updatePendingReviewVideoResult.result) {
-				logging('ERROR', '通过一个待审核视频失败，更新失败')
-				return { success: false, message: '通过一个待审核视频失败，更新失败' }
-			}
-
-
-			return { success: true, message: '通过待审核视频成功' }
-		} catch (error) {
-			logging('ERROR', '通过一个待审核视频时出错，请求更新时出错：', error)
-			return { success: false, message: '通过一个待审核视频时出错，请求更新时出错' }
-		}
+		// 旧接口收紧：必须本人已领取；高亮池请走 POST /review/video/approve
+		return await approveReviewVideoService(
+			{ videoId: approvePendingReviewVideoRequest.videoId },
+			adminUid,
+			adminToken,
+			esClient,
+			{ requireClaimed: true },
+		)
 	} catch (error) {
 		logging('ERROR', '通过一个待审核视频时出错，未知错误：', error)
 		return { success: false, message: '通过一个待审核视频时出错，未知错误' }

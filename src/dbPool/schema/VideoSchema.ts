@@ -87,6 +87,18 @@ class VideoSchemaFactory {
 		videoTagList: { type: [VideoTagSchema], required: true },
 		/** 是否待审核 - 非空 */
 		pendingReview: { type: Boolean, required: true },
+		/** 审核领取人 UID；无领取则不存在 */
+		reviewClaimedByUid: { type: Number },
+		/** 审核领取人 UUID */
+		reviewClaimedByUUID: { type: String },
+		/** 审核领取时间戳 */
+		reviewClaimedAt: { type: Number },
+		/** 是否在高亮审核池；缺省视为 false */
+		reviewHighlighted: { type: Boolean, default: false },
+		/** 高亮操作者 UID */
+		reviewHighlightedByUid: { type: Number },
+		/** 高亮时间戳 */
+		reviewHighlightedAt: { type: Number },
 		/** 系统专用字段-最后编辑时间 - 非空 */
 		editDateTime: { type: Number, required: true },
 	}
@@ -94,6 +106,15 @@ class VideoSchemaFactory {
 	collectionName = 'video'
 	/** Mongoose Schema 实例 */
 	schemaInstance = new Schema(this.schema)
+
+	constructor() {
+		// 每类领取槽一人一条：仅当已领取（字段为 number）时唯一
+		this.schemaInstance.index(
+			{ reviewClaimedByUid: 1 },
+			{ unique: true, partialFilterExpression: { reviewClaimedByUid: { $type: 'number' } } },
+		)
+		this.schemaInstance.index({ pendingReview: 1, reviewHighlighted: 1, reviewClaimedByUid: 1 })
+	}
 }
 export const VideoSchema = new VideoSchemaFactory()
 
@@ -109,6 +130,14 @@ class RemovedVideoSchemaFactory {
 		_operatorUUID_: { type: String, required: true },
 		/** 操作者 UID - 非空 */
 		_operatorUid_: { type: Number, required: true },
+		/** 审核驳回理由；普通删除不写本字段 */
+		_reviewRejectReason_: { type: String },
+		/** 审核驳回时间戳 */
+		_reviewRejectedAt_: { type: Number },
+		/** 审核驳回操作者 UID */
+		_reviewRejectedByUid_: { type: Number },
+		/** 审核驳回操作者 UUID */
+		_reviewRejectedByUUID_: { type: String },
 	}
 	/** MongoDB 集合名 */
 	collectionName = 'removed-video'

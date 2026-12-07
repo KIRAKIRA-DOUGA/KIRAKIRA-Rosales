@@ -293,6 +293,42 @@ export type AdminDeleteVideoCommentRequestDto = {
 }
 
 /**
+ * 本人评论三态列表请求
+ */
+export type GetSelfVideoCommentListRequestDto = {
+	page?: number;
+	pageSize?: number;
+}
+
+/**
+ * 本人评论三态列表项
+ */
+export type SelfVideoCommentItemDto = {
+	commentRoute: string;
+	videoId: number;
+	uid: number;
+	UUID: string;
+	emitTime: number;
+	text: string;
+	commentIndex: number;
+	upvoteCount: number;
+	downvoteCount: number;
+	reviewState: 'approved' | 'pending' | 'rejected';
+	reviewRejectReason?: string;
+	reviewRejectedAt?: number;
+}
+
+/**
+ * 本人评论三态列表响应
+ */
+export type GetSelfVideoCommentListResponseDto = {
+	success: boolean;
+	message?: string;
+	videoCommentCount: number;
+	videoCommentList: SelfVideoCommentItemDto[];
+}
+
+/**
  * 管理员删除一个视频评论的请求响应
  */
 export type AdminDeleteVideoCommentResponseDto = {

@@ -94,6 +94,12 @@ export type ThumbVideoResponseDto = {
 		description?: string;
 		/** 是否被屏蔽 */
 		isBlockedByOther?: boolean;
+		/** 审核状态（本人列表会含 pending/rejected） */
+		reviewState?: 'approved' | 'pending' | 'rejected';
+		/** 审核驳回理由 */
+		reviewRejectReason?: string;
+		/** 审核驳回时间 */
+		reviewRejectedAt?: number;
 	}[];
 }
 
@@ -180,6 +186,12 @@ export type GetVideoByKvidResponseDto = {
 		userHasUpvoted: boolean;
 		/** 当前用户是否点踩 */
 		userHasDownvoted: boolean;
+		/** 审核状态 */
+		reviewState?: 'approved' | 'pending' | 'rejected';
+		/** 审核驳回理由 */
+		reviewRejectReason?: string;
+		/** 审核驳回时间 */
+		reviewRejectedAt?: number;
 	};
 } & BlockState
 

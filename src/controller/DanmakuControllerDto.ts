@@ -62,3 +62,49 @@ export type GetDanmakuByKvidResponseDto = {
 	/** 发送成功的话，返回弹幕的数据列表（不包含用户 ID，包含最后编辑时间） */
 	danmaku?: (GetDanmakuByKvidDto & { isBlockedByOther?: boolean })[];
 }
+
+/**
+ * 删除弹幕请求（管理员/作者）
+ */
+export type DeleteDanmakuRequestDto = {
+	/** 弹幕 Mongo _id 字符串 */
+	danmakuId: string;
+}
+
+/**
+ * 删除弹幕响应
+ */
+export type DeleteDanmakuResponseDto = {
+	success: boolean;
+	message?: string;
+}
+
+/**
+ * 本人弹幕三态列表请求
+ */
+export type GetSelfDanmakuListRequestDto = {
+	page?: number;
+	pageSize?: number;
+}
+
+/**
+ * 本人弹幕三态列表项
+ */
+export type SelfDanmakuItemDto = GetDanmakuByKvidDto & {
+	danmakuId: string;
+	uid: number;
+	UUID: string;
+	reviewState: 'approved' | 'pending' | 'rejected';
+	reviewRejectReason?: string;
+	reviewRejectedAt?: number;
+}
+
+/**
+ * 本人弹幕三态列表响应
+ */
+export type GetSelfDanmakuListResponseDto = {
+	success: boolean;
+	message?: string;
+	danmakuCount: number;
+	danmaku: SelfDanmakuItemDto[];
+}

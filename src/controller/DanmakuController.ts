@@ -1,8 +1,14 @@
-import { emitDanmakuService, getDanmakuListByKvidService } from '../service/DanmakuService.js'
-import { parseInteger } from '../common/ValidTool.js'
+import {
+	adminDeleteDanmakuService,
+	deleteSelfDanmakuService,
+	emitDanmakuService,
+	getDanmakuListByKvidService,
+	getSelfDanmakuListService,
+} from '../service/DanmakuService.js'
+import { limitPageSize, parseInteger } from '../common/ValidTool.js'
 import { isPassRbacCheck } from '../service/RbacService.js'
 import { koaCtx, koaNext } from '../type/koaTypes.js'
-import { EmitDanmakuRequestDto, GetDanmakuByKvidRequestDto } from './DanmakuControllerDto.js'
+import { DeleteDanmakuRequestDto, EmitDanmakuRequestDto, GetDanmakuByKvidRequestDto, GetSelfDanmakuListRequestDto } from './DanmakuControllerDto.js'
 
 /**
  * 用户发送弹幕
@@ -58,5 +64,69 @@ export const getDanmakuListByKvidController = async (ctx: koaCtx, next: koaNext)
 	const userDataBootstrapHint = ctx.cookies.get('user-data-bootstrap-hint')
 	const danmakuListResponse = await getDanmakuListByKvidService(getDanmakuByKvidRequest, uid, uuid, userDataBootstrapHint)
 	ctx.body = danmakuListResponse
+	await next()
+}
+
+/**
+ * 管理员删除弹幕
+ * WARN: 仅限管理员
+ * @param ctx context
+ * @param next next
+ */
+export const adminDeleteDanmakuController = async (ctx: koaCtx, next: koaNext) => {
+	const uid = parseInteger(ctx.cookies.get('uid'))
+	const token = ctx.cookies.get('token')
+
+	if (!await isPassRbacCheck({ uid, apiPath: ctx.path }, ctx)) {
+		return
+	}
+
+	const data = ctx.request.body as Partial<DeleteDanmakuRequestDto>
+	const request: DeleteDanmakuRequestDto = {
+		danmakuId: data.danmakuId ?? '',
+	}
+	ctx.body = await adminDeleteDanmakuService(request, uid, token)
+	await next()
+}
+
+/**
+ * 作者删除自己的弹幕
+ * @param ctx context
+ * @param next next
+ */
+export const deleteSelfDanmakuController = async (ctx: koaCtx, next: koaNext) => {
+	const uid = parseInteger(ctx.cookies.get('uid'))
+	const token = ctx.cookies.get('token')
+
+	if (!await isPassRbacCheck({ uid, apiPath: ctx.path }, ctx)) {
+		return
+	}
+
+	const data = ctx.request.body as Partial<DeleteDanmakuRequestDto>
+	const request: DeleteDanmakuRequestDto = {
+		danmakuId: data.danmakuId ?? '',
+	}
+	ctx.body = await deleteSelfDanmakuService(request, uid, token)
+	await next()
+}
+
+/**
+ * 本人弹幕三态列表
+ * @param ctx context
+ * @param next next
+ */
+export const getSelfDanmakuListController = async (ctx: koaCtx, next: koaNext) => {
+	const uid = parseInteger(ctx.cookies.get('uid'))
+	const token = ctx.cookies.get('token')
+
+	if (!await isPassRbacCheck({ uid, apiPath: ctx.path }, ctx)) {
+		return
+	}
+
+	const request: GetSelfDanmakuListRequestDto = {
+		page: ctx.query.page ? parseInteger(ctx.query.page as string) : undefined,
+		pageSize: ctx.query.pageSize ? limitPageSize(ctx.query.pageSize as string) : undefined,
+	}
+	ctx.body = await getSelfDanmakuListService(request, uid, token)
 	await next()
 }
