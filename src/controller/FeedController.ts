@@ -267,14 +267,14 @@ export const getFeedContentController = async (ctx: koaCtx, next: koaNext) => {
 	const pageSize = ctx.query.pageSize as string
 	const finalPageSize = limitPageSize(pageSize)
 	const feedGroupUuid = (ctx.query.feedGroupUuid as string | undefined)?.trim() || undefined
+	// 仅在未传或空白时视为「全部关注」；一旦传了非空 followingUid，非法值交给 service 校验报错，禁止静默降级
 	const followingUidRaw = ctx.query.followingUid as string | undefined
-	const followingUid = followingUidRaw !== undefined && followingUidRaw !== null && String(followingUidRaw).trim() !== ''
-		? parseInteger(followingUidRaw)
-		: undefined
+	const followingUidProvided = followingUidRaw !== undefined && followingUidRaw !== null && String(followingUidRaw).trim() !== ''
+	const followingUid = followingUidProvided ? parseInteger(followingUidRaw) : undefined
 
 	const getFeedContentRequest: GetFeedContentRequestDto = {
 		feedGroupUuid,
-		followingUid: followingUid !== undefined && !Number.isNaN(followingUid) ? followingUid : undefined,
+		followingUid,
 		pagination: {
 			page: parseInteger(page || '1') ?? 1,
 			pageSize: finalPageSize ?? 50,
