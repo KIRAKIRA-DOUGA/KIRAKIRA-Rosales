@@ -75,7 +75,13 @@ export const protectUserImage = async (image: unknown, usage: UserImageUsage, ow
  * @param usage 图片用途
  * @returns COS 成品对象键
  */
-export const imageObjectKey = (assetId: string, usage?: ImageUsage | null): string => `${usage ?? 'covers'}/${assetId}.jpg`
+export const imageObjectKey = (assetId: string, usage?: ImageUsage | null): string => {
+	const directory = !usage || usage === 'cover' ? 'covers' : usage
+	return `${directory}/${assetId}.jpg`
+}
+
+// 统一图片上传后曾在 cover/ 生成稿件封面，继续识别这些引用并回收其对象版本。
+const previousCoverObjectKey = (assetId: string): string => `cover/${assetId}.jpg`
 
 /**
  * 生成 COS 图片对外访问地址。
@@ -99,10 +105,14 @@ const verifiedOrigin = (originValue: string): string => {
  */
 export const imageAssetUrls = (assetId: string, usage?: ImageUsage | null): [string, ...string[]] => {
 	const key = imageObjectKey(assetId, usage)
-	const direct = `${verifiedOrigin(requireEnvironmentVariable('VIDEO_MEDIA_ORIGIN'))}/${key}`
+	const origin = verifiedOrigin(requireEnvironmentVariable('VIDEO_MEDIA_ORIGIN'))
+	const direct = `${origin}/${key}`
 	const gateway = process.env.VIDEO_IMAGE_DELIVERY_ORIGIN
 	if (gateway && usage === 'avatar') {
 		return [`${verifiedOrigin(gateway)}/media/image/${key}`, direct]
+	}
+	if (usage === 'cover') {
+		return [direct, `${origin}/${previousCoverObjectKey(assetId)}`]
 	}
 	return [direct]
 }
@@ -310,7 +320,7 @@ export const publishCover = async (bucket: string, objectKey: string, assetId: s
  * @param objectKey MongoDB 记录的封面原件键
  * @param assetId 封面素材标识
  * @param usage 图片用途
- * @returns 已清理两个对象键的所有版本
+ * @returns 已清理原件及成品对象键的所有版本
  */
 export const reclaimCoverAsset = async (bucket: string, objectKey: string, assetId: string, usage?: ImageUsage | null): Promise<void> => {
 	if (!/^[a-f0-9]{32}$/.test(assetId) || bucket !== process.env.VIDEO_COS_BUCKET || objectKey !== imageSourceKey(assetId, usage)) {
@@ -336,7 +346,11 @@ export const reclaimCoverAsset = async (bucket: string, objectKey: string, asset
 			break
 		}
 	}
-	for (const key of [objectKey, imageObjectKey(assetId, usage)]) {
+	const outputKeys = [imageObjectKey(assetId, usage)]
+	if (usage === 'cover') {
+		outputKeys.push(previousCoverObjectKey(assetId))
+	}
+	for (const key of [objectKey, ...outputKeys]) {
 		while (true) {
 			const page = await runCoverCosRequest('查询待回收 COS 封面版本', () => cos.listObjectVersions({
 				...target, Prefix: key,
