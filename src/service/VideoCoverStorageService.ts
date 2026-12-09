@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto'
+import { Readable } from 'node:stream'
+import { GetObjectCommand } from '@aws-sdk/client-s3'
 import COS from 'cos-nodejs-sdk-v5'
 import { ClientSession, InferSchemaType } from 'mongoose'
-import { findOneAndUpdateWithOperators4MongoDB } from '../dbPool/DbClusterPool.js'
+import { getVideoObjectStorageClient, requireEnvironmentVariable } from '../common/R2StorageTool.js'
+import { findOneAndUpdateWithOperators4MongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
+import { UserInfoSchema } from '../dbPool/schema/UserSchema.js'
 import { VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
 import { logging } from './loggingService.js'
 
@@ -21,6 +25,7 @@ const coverStorage = (): { cos: COS; region: string } => {
 }
 
 export type ImageUsage = 'cover' | 'avatar' | 'profile-banner' | 'feed-group-cover'
+type UserImageUsage = Exclude<ImageUsage, 'cover'>
 
 /**
  * 生成暂存上传原件的 COS 对象键。
@@ -39,7 +44,7 @@ export const imageSourceKey = (assetId: string, usage?: ImageUsage | null): stri
 export const getImageAssetId = (value: unknown, usage?: ImageUsage | null): string | undefined => {
 	if (typeof value !== 'string') { return undefined }
 	const id = value.match(/\/([a-f0-9]{32})\.jpg$/)?.[1]
-	return id && value === imageAssetUrl(id, usage) ? id : undefined
+	return id && imageAssetUrls(id, usage).includes(value) ? id : undefined
 }
 
 /**
@@ -50,7 +55,7 @@ export const getImageAssetId = (value: unknown, usage?: ImageUsage | null): stri
  * @param session 保存引用的事务
  * @returns 空图片或当前用户可使用的 COS 成品返回 true
  */
-export const protectUserImage = async (image: unknown, usage: Exclude<ImageUsage, 'cover'>, ownerUUID: string, session: ClientSession): Promise<boolean> => {
+export const protectUserImage = async (image: unknown, usage: UserImageUsage, ownerUUID: string, session: ClientSession): Promise<boolean> => {
 	if (image === undefined || image === '') { return true }
 	const assetId = getImageAssetId(image, usage)
 	if (!assetId) { return false }
@@ -78,12 +83,90 @@ export const imageObjectKey = (assetId: string, usage?: ImageUsage | null): stri
  * @param usage 图片用途
  * @returns 图片成品 URL
  */
-export const imageAssetUrl = (assetId: string, usage?: ImageUsage | null): string => {
-	const origin = new URL(process.env.VIDEO_MEDIA_ORIGIN || '')
+const verifiedOrigin = (originValue: string): string => {
+	const origin = new URL(originValue)
 	if (origin.protocol !== 'https:' || origin.href !== `${origin.origin}/`) {
 		throw new Error('图片分发地址必须使用 HTTPS 域名')
 	}
-	return `${origin.origin}/${imageObjectKey(assetId, usage)}`
+	return origin.origin
+}
+
+/**
+ * 获取图片的分发地址和已保存的旧地址，用于识别引用与回收。
+ * @param assetId 图片素材 ID
+ * @param usage 图片用途
+ * @returns 首项为分发地址，后续为兼容地址
+ */
+export const imageAssetUrls = (assetId: string, usage?: ImageUsage | null): [string, ...string[]] => {
+	const key = imageObjectKey(assetId, usage)
+	const direct = `${verifiedOrigin(requireEnvironmentVariable('VIDEO_MEDIA_ORIGIN'))}/${key}`
+	const gateway = process.env.VIDEO_IMAGE_DELIVERY_ORIGIN
+	if (gateway && usage === 'avatar') {
+		return [`${verifiedOrigin(gateway)}/media/image/${key}`, direct]
+	}
+	return [direct]
+}
+
+/**
+ * 生成当前供客户端使用的图片地址。
+ * @param assetId 图片素材 ID
+ * @param usage 图片用途
+ * @returns 配置的图片分发地址
+ */
+export const imageAssetUrl = (assetId: string, usage?: ImageUsage | null): string => imageAssetUrls(assetId, usage)[0]
+
+/**
+ * 从私有 COS 桶读取已绑定资料的头像，或允许上传者预览自己的头像。
+ * @param filename 请求路径中的 JPEG 文件名
+ * @param isOwner 验证当前会话是否属于上传者
+ * @returns 头像图片流、长度和可缓存状态，未授权或不存在时返回 undefined
+ */
+export const readAvatar = async (
+	filename: unknown, isOwner: (ownerUUID: string) => Promise<boolean>,
+): Promise<{ body: Readable; size: number; published: boolean } | undefined> => {
+	if (typeof filename !== 'string') {
+		return undefined
+	}
+	const assetId = /^([a-f0-9]{32})\.jpg$/.exec(filename)?.[1]
+	if (!assetId || !process.env.VIDEO_IMAGE_DELIVERY_ORIGIN) {
+		return undefined
+	}
+	const bucket = requireEnvironmentVariable('VIDEO_COS_BUCKET')
+	const { schemaInstance, collectionName } = VideoAssetSchema
+	const assets = await selectDataFromMongoDB(
+		{ assetId, kind: 'cover', imageUsage: 'avatar', state: 'ready', bucket, reclaimStartedAt: null },
+		{ ownerUUID: 1 }, schemaInstance, collectionName, { readPreference: 'primary', preserveError: true },
+	)
+	const asset = assets.result?.[0]
+	if (!assets.success || !asset?.ownerUUID) {
+		return undefined
+	}
+	const owners = await selectDataFromMongoDB(
+		{ UUID: asset.ownerUUID, avatar: { $in: imageAssetUrls(assetId, 'avatar') } },
+		{ UUID: 1 }, UserInfoSchema.schemaInstance, UserInfoSchema.collectionName, { readPreference: 'primary', preserveError: true },
+	)
+	const published = Boolean(owners.success && owners.result?.length)
+	if (!published && !await isOwner(asset.ownerUUID)) {
+		return undefined
+	}
+	try {
+		const { Body, ContentType, ContentLength } = await getVideoObjectStorageClient('cos').send(
+			new GetObjectCommand({ Bucket: bucket, Key: imageObjectKey(assetId, 'avatar') }),
+		)
+		if (!(Body instanceof Readable)) {
+			throw new Error('COS 未返回图片流')
+		}
+		if (ContentType !== 'image/jpeg' || !ContentLength || ContentLength > MAX_COVER_SOURCE_BYTES) {
+			Body.destroy()
+			throw new Error('COS 图片成品格式或大小无效')
+		}
+		return { body: Body, size: ContentLength, published }
+	} catch (error) {
+		if (error instanceof Error && (error.name === 'NoSuchKey' || error.name === 'NotFound')) {
+			return undefined
+		}
+		throw error
+	}
 }
 
 const assertSourceVersion = (versionId: string): void => {

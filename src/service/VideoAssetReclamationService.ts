@@ -8,7 +8,7 @@ import { UserInfoSchema } from '../dbPool/schema/UserSchema.js'
 import { VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
 import { ReviewVideo, VideoSchema } from '../dbPool/schema/VideoSchema.js'
 import { logging } from './loggingService.js'
-import { imageAssetUrl, reclaimCoverAsset } from './VideoCoverStorageService.js'
+import { imageAssetUrls, reclaimCoverAsset } from './VideoCoverStorageService.js'
 
 const { schemaInstance, collectionName } = VideoAssetSchema
 type Asset = InferSchemaType<typeof schemaInstance>
@@ -47,13 +47,13 @@ const protectedReferences = (asset: Asset): FilterQuery<ReviewVideo> => {
 		}
 	}
 	const origin = process.env.VIDEO_MEDIA_ORIGIN
-	const image = origin ? imageAssetUrl(assetId, asset.imageUsage) : undefined
+	const images = origin ? imageAssetUrls(assetId, asset.imageUsage) : []
 	return {
 		deletedAt: null,
 		$or: [
 			{ coverAssetId: assetId },
 			{ 'pendingRevision.coverAssetId': assetId, 'pendingRevision.status': { $ne: 'rejected' } },
-			...(image ? [{ image }, { 'pendingRevision.image': image, 'pendingRevision.status': { $ne: 'rejected' } }] : []),
+			...(images.length ? [{ image: { $in: images } }, { 'pendingRevision.image': { $in: images }, 'pendingRevision.status': { $ne: 'rejected' } }] : []),
 		],
 	}
 }
@@ -76,11 +76,11 @@ const reserveForReclamation = async (assetId: string): Promise<Asset | undefined
 		if (usage === 'avatar' || usage === 'profile-banner') {
 			const field = usage === 'avatar' ? 'avatar' : 'userBannerImage'
 			references = await countDataFromMongoDB(
-				{ UUID: asset.ownerUUID, [field]: imageAssetUrl(assetId, usage) }, UserInfoSchema.schemaInstance, UserInfoSchema.collectionName, options,
+				{ UUID: asset.ownerUUID, [field]: { $in: imageAssetUrls(assetId, usage) } }, UserInfoSchema.schemaInstance, UserInfoSchema.collectionName, options,
 			)
 		} else if (usage === 'feed-group-cover') {
 			references = await countDataFromMongoDB(
-				{ feedGroupCreatorUuid: asset.ownerUUID, customCover: imageAssetUrl(assetId, usage) }, FeedGroupSchema.schemaInstance, FeedGroupSchema.collectionName, options,
+				{ feedGroupCreatorUuid: asset.ownerUUID, customCover: { $in: imageAssetUrls(assetId, usage) } }, FeedGroupSchema.schemaInstance, FeedGroupSchema.collectionName, options,
 			)
 		} else {
 			references = await countDataFromMongoDB(protectedReferences(asset), VideoSchema.schemaInstance, VideoSchema.collectionName, options)

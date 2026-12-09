@@ -1,4 +1,4 @@
-import { completeUserImageUploadController, issueUserImageUploadController } from '../controller/ImageUploadController.js'
+import { completeUserImageUploadController, getAvatarController, issueUserImageUploadController } from '../controller/ImageUploadController.js'
 import Router from '@koa/router'
 import { createOrUpdateUserBrowsingHistoryController, getUserBrowsingHistoryWithFilterController } from '../controller/BrowsingHistoryController.js'
 import { emitDanmakuController, getDanmakuListByKvidController } from '../controller/DanmakuController.js'
@@ -481,6 +481,7 @@ router.post('/video/search/tag', searchVideoByVideoTagIdController) // 根据 TA
 
 router.post('/media/image/upload', issueUserImageUploadController)
 router.post('/media/image/:assetId/complete', completeUserImageUploadController)
+router.get('/media/image/avatar/:filename', getAvatarController)
 router.post('/video/asset/upload', issueVideoAssetUploadController) // 获取 R2 视频或 COS 封面上传凭证
 router.post('/video/asset/:assetId/part', getVideoAssetUploadPartController) // 批量签发 R2 原片分片的上传地址
 router.get('/video/asset/:assetId/manifest', getVideoManifestController) // 获取带腾讯云 CDN Type D 分片签名的主 MPD
