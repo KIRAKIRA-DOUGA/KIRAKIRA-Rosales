@@ -1,6 +1,7 @@
 import { withMongoDBTransaction } from '../common/MongoDBSessionTool.js'
 import { countDataFromMongoDB, findOneAndUpdateData4MongoDB, findOneAndUpdateWithOperators4MongoDB, insertData2MongoDB, selectDataFromMongoDB, updateData4MongoDB } from '../dbPool/DbClusterPool.js'
 import { VideoCommentSchema, VideoCommentUpvoteSchema, VideoCommentDownvoteSchema } from '../dbPool/schema/VideoCommentSchema.js'
+import { isPublicVideoId } from './PublicVideoService.js'
 
 /** Change a vote and its counters together, including legacy duplicate vote records. */
 export const mutateCommentVote = async (videoId: number, commentId: string, uid: number, UUID: string, direction: 'upvote' | 'downvote', active: boolean): Promise<boolean> => {
@@ -13,6 +14,7 @@ export const mutateCommentVote = async (videoId: number, commentId: string, uid:
 	// commits. All retries and operations share the same bounded deadline.
 	return withMongoDBTransaction(async session => {
 		const options = { session, preserveError: true }
+		if (!(await isPublicVideoId(videoId, session))) { return false }
 		// Every vote operation writes this document first. A competing transaction must
 		// retry from a fresh snapshot before checking or inserting the user's vote.
 		const comment = await findOneAndUpdateWithOperators4MongoDB(

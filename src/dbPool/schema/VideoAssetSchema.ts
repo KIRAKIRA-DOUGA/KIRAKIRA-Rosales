@@ -45,6 +45,14 @@ const schema = {
 	createdAt: Number,
 	/** 素材最近状态变更时间（Unix 毫秒时间戳） */
 	updatedAt: Number,
+	/** 不再使用的素材最早可回收时间 */
+	reclaimAfter: Number,
+	/** 一旦开始删除，素材禁止再被上传、绑定或签发 */
+	reclaimStartedAt: Number,
+	/** 回收操作租约截止时间，超时后可重试 */
+	reclaimLeaseUntil: Number,
+	/** 对象已经删除的时间，保留素材 ID 防止误用 */
+	reclaimedAt: Number,
 	/** 封面 COS 桶名。视频素材使用 sourceBucket。 */
 	bucket: String,
 	/** 封面 COS 对象键。视频素材使用 sourceKey。 */
@@ -103,3 +111,4 @@ export const VideoAssetSchema = {
 
 VideoAssetSchema.schemaInstance.index({ ownerUUID: 1, kind: 1, state: 1, createdAt: -1 })
 VideoAssetSchema.schemaInstance.index({ kind: 1, state: 1, updatedAt: -1 })
+VideoAssetSchema.schemaInstance.index({ reclaimedAt: 1, reclaimAfter: 1, assetId: 1 })

@@ -7,6 +7,7 @@ import { VideoSchema } from '../dbPool/schema/VideoSchema.js'
 import { checkUserTokenByUuidService, getUserUid } from './UserService.js'
 import { buildBlockListMongooseFilter } from './BlockService.js'
 import { checkVideoBlockedByKvidService } from './VideoService.js'
+import { isPartPublic, publicVideoFilter } from './ReviewStateService.js'
 import { logging } from './loggingService.js'
 
 const checkDanmakuTarget = ({ videoId, partId }: GetDanmakuByKvidRequestDto): boolean => {
@@ -18,10 +19,10 @@ const getPublicDanmakuPart = async ({ videoId, partId }: GetDanmakuByKvidRequest
 	const { collectionName, schemaInstance } = VideoSchema
 	// 读取实际保存的子文档 ID，避免 Mongoose 为缺少 ID 的旧子文档临时生成值。
 	const videoResult = await selectDataByAggregateFromMongoDB(schemaInstance, collectionName, [
-		{ $match: { videoId, pendingReview: false } },
-		{ $project: { 'videoPart._id': 1, 'videoPart.id': 1, 'videoPart.pendingReview': 1 } },
+		{ $match: { videoId, ...publicVideoFilter } },
+		{ $project: { 'videoPart._id': 1, 'videoPart.id': 1, 'videoPart.pendingReview': 1, 'videoPart.reviewStatus': 1 } },
 	], { readPreference: 'primary' })
-	const publicParts = videoResult.result?.[0]?.videoPart?.filter(part => part.pendingReview !== true) ?? []
+	const publicParts = videoResult.result?.[0]?.videoPart?.filter(isPartPublic) ?? []
 	// 播放列表按 id 排序，兼容读取应和播放器选中的 P1 一致。
 	const [firstPart] = publicParts.sort((left, right) => left.id - right.id)
 	const targetPart = partId === undefined ? firstPart : publicParts.find(part => part._id?.toHexString() === partId)

@@ -275,6 +275,7 @@ export const getFeedContentController = async (ctx: koaCtx, next: koaNext) => {
 		},
 	}
 
+	ctx.set('Cache-Control', 'private, no-store')
 	ctx.body = await getFeedContentService(getFeedContentRequest, uuid, token)
 	await next()
 }

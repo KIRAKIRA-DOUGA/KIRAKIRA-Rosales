@@ -25,14 +25,15 @@ import { VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
 import { VideoAssetJobSchema } from '../dbPool/schema/VideoAssetJobSchema.js'
 import { VideoSchema } from '../dbPool/schema/VideoSchema.js'
 import { logging } from './loggingService.js'
-import { checkUserByRbac } from './RbacService.js'
+import { isPartPublic, publicPartFilter, publicVideoFilter } from './ReviewStateService.js'
 import { checkUserTokenByUuidService } from './UserService.js'
 import { getCoverSourceVersion, hasPublishedCover, publishCover } from './VideoCoverStorageService.js'
 
 const { schemaInstance, collectionName } = VideoAssetSchema
 type Asset = InferSchemaType<typeof schemaInstance>
 type VideoPart = InferSchemaType<typeof VideoSchema.schemaInstance>['videoPart'][number]
-type StoredVideoPart = Pick<VideoPart, 'id' | 'videoPartTitle' | 'assetId' | 'pendingReview'> & Partial<Pick<VideoPart, '_id'>>
+type StoredVideoPart = Pick<VideoPart, 'id' | 'videoPartTitle' | 'assetId' | 'pendingReview'> & Partial<Pick<VideoPart, '_id' | 'link'>>
+type PrivatePreviewContext = { videoId: number; partId: string; slot: 'current' | 'pending'; reviewVersion: number; scope: 'admin' | 'owner' }
 
 const ID_PATTERN = /^[a-f0-9]{32}$/
 const MANIFEST_TIER_ORDER: readonly VideoTierName[] = [...VIDEO_TIERS].reverse()
@@ -47,6 +48,15 @@ const SOURCE_KEY_PREFIX = 'source/'
 const DASH_KEY_PREFIX = 'dash/'
 const MAX_CACHED_MANIFESTS = 200
 const publishedManifests = new Map<string, Promise<string>>()
+
+const touchVideoUpload = async (assetId: string, ownerUUID: string, kind: Asset['kind'], uploadId?: string): Promise<boolean> => {
+	const result = await findOneAndUpdateWithOperators4MongoDB<Asset>(
+		{ assetId, ownerUUID, kind, reclaimStartedAt: null, ...(uploadId ? { uploadId } : {}) },
+		{ $set: { updatedAt: Date.now() } },
+		schemaInstance, collectionName,
+	)
+	return result.success
+}
 
 const mediaOrigin = (origin = process.env.VIDEO_MEDIA_ORIGIN || ''): string => {
 	const url = new URL(origin)
@@ -97,7 +107,9 @@ const manifestSecret = (): Buffer => {
  * @param expires 令牌过期时间戳（Unix 秒）
  * @returns 十六进制 HMAC 令牌
  */
-const createManifestGatewayToken = (assetId: string, expires: number): string => createHmac('sha256', manifestSecret()).update(`${assetId}/${expires}`).digest('hex')
+const createManifestGatewayToken = (assetId: string, expires: number, previewContext?: string): string => createHmac('sha256', manifestSecret())
+	.update(previewContext ? `preview/${assetId}/${expires}/${previewContext}` : `${assetId}/${expires}`)
+	.digest('hex')
 
 /**
  * 校验清单网关访问令牌的有效性与过期时间。
@@ -106,11 +118,11 @@ const createManifestGatewayToken = (assetId: string, expires: number): string =>
  * @param token 请求携带的十六进制 HMAC 令牌
  * @returns 是否通过校验
  */
-const verifyManifestGatewayToken = (assetId: string, expires: number, token: string): boolean => {
+const verifyManifestGatewayToken = (assetId: string, expires: number, token: string, previewContext?: string): boolean => {
 	if (!Number.isSafeInteger(expires) || expires <= Math.floor(Date.now() / 1000) || !/^[a-f0-9]{64}$/.test(token)) {
 		return false
 	}
-	return safeEqualString(token, createManifestGatewayToken(assetId, expires))
+	return safeEqualString(token, createManifestGatewayToken(assetId, expires, previewContext))
 }
 
 const expandSegmentTemplate = (pattern: string, id: string, number: number, time: number, bandwidth: string): string => pattern
@@ -310,6 +322,11 @@ export const syncProgressiveManifest = async (assetId: string, uploadId: string,
 			)
 			const mergedXml = mergeDashManifests(tierManifests)
 			if (!canPublish()) { return false }
+			const publishable = await findOneAndUpdateWithOperators4MongoDB<Asset>(
+				{ assetId, kind: 'video', uploadId, reclaimStartedAt: null },
+				{ $set: { updatedAt: Date.now() } }, schemaInstance, collectionName,
+			)
+			if (!publishable.success) { return false }
 			await putR2ObjectText(dashObject(manifestKey), mergedXml, { contentType: 'application/dash+xml', cacheControl: 'public, max-age=60' })
 
 			// 基础档已就绪且主清单写入 R2 后，再将顶层素材状态推进至 ready 并记录已同步版本。
@@ -319,6 +336,7 @@ export const syncProgressiveManifest = async (assetId: string, uploadId: string,
 				kind: 'video',
 				uploadId,
 				manifestRevision: targetRevision,
+				reclaimStartedAt: null,
 			}, {
 				$set: {
 					state: 'ready',
@@ -363,6 +381,7 @@ export const reconcileVideoManifestsService = async (stillOwnsLease: () => boole
 	const assets = await selectDataByAggregateFromMongoDB<Asset>(schemaInstance, collectionName, [
 		{ $match: {
 			kind: 'video',
+			reclaimStartedAt: null,
 			$and: [
 				{ $or: [
 					{ state: { $in: ['queued', 'processing'] } },
@@ -401,6 +420,24 @@ const hasR2UploadQuota = async (ownerUUID: string, limit: number, session?: Clie
 	return count.result < limit
 }
 
+const describeUploadError = (error: unknown): { reason: string; providerCode?: string; timedOut: boolean } => {
+	const safeCode = (value: unknown): string | undefined => typeof value === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(value) ? value : undefined
+	const reason = error instanceof Error ? safeCode(error.name) ?? 'unknown' : 'unknown'
+	const providerCode = error && typeof error === 'object' && 'code' in error ? safeCode(error.code) : undefined
+	return {
+		reason,
+		providerCode,
+		timedOut: reason === 'TimeoutError' || providerCode === 'ETIMEDOUT' || providerCode === 'ESOCKETTIMEDOUT',
+	}
+}
+
+const r2UploadCredentialFailure = (assetId: string, stage: 'create_multipart' | 'list_parts', error: unknown): VideoAssetUploadResponseDto => {
+	const { reason, providerCode, timedOut } = describeUploadError(error)
+	const code = timedOut ? 'upload_storage_timeout' : undefined
+	logging('ERROR', '获取 R2 视频上传 URL 失败', undefined, { assetId, stage, reason, providerCode, code })
+	return code ? { success: false, code, message: '暂时无法连接视频存储，请重试' } : { success: false, message: '获取视频上传凭证失败' }
+}
+
 const issueR2VideoUpload = async (uuid: string, assetId: string, resume: boolean, size: unknown): Promise<VideoAssetUploadResponseDto> => {
 	const plan = planR2MultipartUpload(size)
 	if (!plan) {
@@ -410,7 +447,7 @@ const issueR2VideoUpload = async (uuid: string, assetId: string, resume: boolean
 	if (resume) {
 		const expired = { success: false, code: 'upload_session_expired', message: 'R2 分片上传会话已失效，请重新上传' } as const
 		const lookup = await selectDataFromMongoDB<Asset>(
-			{ assetId, ownerUUID: uuid, kind: 'video', sourceBucket },
+			{ assetId, ownerUUID: uuid, kind: 'video', sourceBucket, reclaimStartedAt: null },
 			{ state: 1, uploadId: 1, sourceKey: 1, multipartUploadId: 1, multipartSize: 1, sourceEtag: 1, sourceSize: 1 },
 			schemaInstance,
 			collectionName,
@@ -440,7 +477,7 @@ const issueR2VideoUpload = async (uuid: string, assetId: string, resume: boolean
 			if (error instanceof R2UploadSessionExpiredError) {
 				return expired
 			}
-			throw error
+			return r2UploadCredentialFailure(assetId, 'list_parts', error)
 		}
 	}
 
@@ -456,7 +493,12 @@ const issueR2VideoUpload = async (uuid: string, assetId: string, resume: boolean
 	const uploadId = randomBytes(16).toString('hex')
 	const key = `source/${assetId}/${uploadId}/input`
 	const location = sourceObject(key)
-	const multipartUploadId = await createR2MultipartUpload(location)
+	let multipartUploadId: string
+	try {
+		multipartUploadId = await createR2MultipartUpload(location)
+	} catch (error) {
+		return r2UploadCredentialFailure(assetId, 'create_multipart', error)
+	}
 	const abortUnregisteredUpload = async (): Promise<void> => {
 		await abortR2MultipartUpload(location, multipartUploadId).catch(error => {
 			logging('ERROR', '取消未登记的 R2 分片上传失败', undefined, { assetId, reason: error instanceof Error ? error.name : 'unknown' }, { recordingLogs: false })
@@ -518,7 +560,8 @@ export const issueVideoAssetUploadService = async (uuid: string, token: string, 
 		try {
 			return await issueR2VideoUpload(uuid, assetId, typeof previousId === 'string', size)
 		} catch (error) {
-			logging('ERROR', '获取 R2 视频上传 URL 失败', undefined, { assetId, reason: error instanceof Error ? error.name : 'unknown' })
+			const { reason, providerCode } = describeUploadError(error)
+			logging('ERROR', '获取 R2 视频上传 URL 失败', undefined, { assetId, stage: previousId ? 'resume_lookup' : 'new_session_setup', reason, providerCode })
 			return { success: false, message: '获取视频上传凭证失败' }
 		}
 	}
@@ -533,7 +576,7 @@ export const issueVideoAssetUploadService = async (uuid: string, token: string, 
 		const image = `${mediaOrigin()}/covers/${assetId}.jpg`
 		if (previousId) {
 			const previous = await selectDataFromMongoDB<Asset>(
-				{ assetId, ownerUUID: uuid, kind: 'cover', bucket, objectKey: key },
+				{ assetId, ownerUUID: uuid, kind: 'cover', bucket, objectKey: key, reclaimStartedAt: null },
 				{ state: 1, sourceVersion: 1 },
 				schemaInstance,
 				collectionName,
@@ -546,7 +589,7 @@ export const issueVideoAssetUploadService = async (uuid: string, token: string, 
 			if (asset.sourceVersion) {
 				return { success: true, provider: 'cos', assetId, uploaded: true, versionId: asset.sourceVersion, image }
 			}
-			if (asset.state !== 'uploading') {
+			if (asset.state !== 'uploading' || !await touchVideoUpload(assetId, uuid, 'cover')) {
 				return { success: false, message: '封面上传会话已结束' }
 			}
 		}
@@ -594,7 +637,7 @@ export const getVideoAssetUploadPartService = async (assetId: string, input: unk
 	}
 	try {
 		const result = await selectDataFromMongoDB<Asset>(
-			{ assetId, ownerUUID: uuid, kind: 'video', state: 'uploading', uploadId, sourceBucket: r2SourceBucket() },
+			{ assetId, ownerUUID: uuid, kind: 'video', state: 'uploading', uploadId, sourceBucket: r2SourceBucket(), reclaimStartedAt: null },
 			{ sourceKey: 1, multipartUploadId: 1, multipartSize: 1 },
 			schemaInstance,
 			collectionName,
@@ -602,7 +645,8 @@ export const getVideoAssetUploadPartService = async (assetId: string, input: unk
 		)
 		const asset = result.result?.[0]
 		const plan = planR2MultipartUpload(asset?.multipartSize)
-		if (!result.success || !asset?.sourceKey || !asset.multipartUploadId || !plan || Math.max(...requestedParts) > plan.partCount) {
+		if (!result.success || !asset?.sourceKey || !asset.multipartUploadId || !plan || Math.max(...requestedParts) > plan.partCount
+			|| !await touchVideoUpload(assetId, uuid, 'video', uploadId)) {
 			return { success: false, message: '找不到可上传的分片' }
 		}
 		const location = sourceObject(asset.sourceKey)
@@ -665,7 +709,7 @@ const completeCoverUpload = async (asset: Asset, versionId: unknown, ownerUUID: 
 		await getCoverSourceVersion(bucket, objectKey, versionId)
 		const now = Date.now()
 		const claim = await findOneAndUpdateWithOperators4MongoDB<Asset>(
-			{ ...identity, state, sourceVersion: sourceVersion ?? null, attempt: asset.attempt ?? null },
+			{ ...identity, state, sourceVersion: sourceVersion ?? null, attempt: asset.attempt ?? null, reclaimStartedAt: null },
 			{ $set: { sourceVersion: versionId, state: 'processing', attempt, startedAt: now, updatedAt: now } },
 			schemaInstance,
 			collectionName,
@@ -717,7 +761,7 @@ export const completeVideoAssetService = async (
 	}
 	const body = input as { versionId?: unknown; uploadId?: unknown; parts?: unknown; size?: unknown }
 	const assets = await selectDataFromMongoDB<Asset>(
-		{ assetId, ownerUUID: uuid },
+		{ assetId, ownerUUID: uuid, reclaimStartedAt: null },
 		{ assetId: 1, kind: 1, state: 1, bucket: 1, objectKey: 1, sourceVersion: 1, attempt: 1, startedAt: 1, sourceBucket: 1, sourceKey: 1, uploadId: 1, multipartUploadId: 1, multipartSize: 1 },
 		schemaInstance,
 		collectionName,
@@ -735,7 +779,7 @@ export const completeVideoAssetService = async (
 			return { success: false, message: 'R2 分片上传确认参数无效，请检查上传会话、文件大小和分片清单' }
 		}
 		try {
-			if (asset.sourceBucket !== r2SourceBucket()) {
+			if (asset.sourceBucket !== r2SourceBucket() || !await touchVideoUpload(assetId, uuid, 'video', uploadId)) {
 				return { success: false, message: '找不到可确认的 R2 分片上传会话' }
 			}
 			const head = await completeR2MultipartUpload(sourceObject(sourceKey), multipartUploadId, parts, plan.size)
@@ -757,7 +801,7 @@ export const completeVideoAssetService = async (
 				}
 				const tiers = Object.fromEntries(CURRENT_VIDEO_TIERS.map(tier => [`tiers.${tier}`, { state: 'queued', updatedAt: now }]))
 				const updated = await findOneAndUpdateWithOperators4MongoDB<Asset>(
-					{ assetId, ownerUUID: uuid, kind: 'video', state: 'uploading', uploadId, multipartUploadId },
+					{ assetId, ownerUUID: uuid, kind: 'video', state: 'uploading', uploadId, multipartUploadId, reclaimStartedAt: null },
 					{ $set: { state: 'queued', sourceSize: head.size, sourceEtag: head.etag, attempt: uploadId, manifestPrefix: `dash/${assetId}/${uploadId}/`, dispatchAttempts: 1, updatedAt: now, ...tiers } },
 					schemaInstance,
 					collectionName,
@@ -778,6 +822,22 @@ export const completeVideoAssetService = async (
 }
 
 /**
+ * 在投稿或编辑事务中确认封面仍可使用，并与后台回收在同一个素材文档上互斥。
+ * @param assetId 即将引用的封面 ID
+ * @param uuid 当前创作者 UUID
+ * @param session 投稿或编辑事务
+ * @returns 封面属于创作者并且未进入回收阶段时为 true
+ */
+export const protectVideoCoverAssetService = async (assetId: string, uuid: string, session: ClientSession): Promise<boolean> => {
+	const result = await findOneAndUpdateWithOperators4MongoDB<Asset>(
+		{ assetId, ownerUUID: uuid, kind: 'cover', state: 'ready', reclaimStartedAt: null },
+		{ $set: { updatedAt: Date.now() }, $unset: { reclaimAfter: '' } },
+		schemaInstance, collectionName, { session, preserveError: true },
+	)
+	return result.success
+}
+
+/**
  * 检查投稿引用的 R2 素材归属和上传状态，以及 COS 封面是否已生成。
  * @param submission 视频投稿请求
  * @param uuid 当前投稿人 UUID
@@ -790,7 +850,7 @@ export const validateVideoAssetsService = async (submission: UploadVideoRequestD
 		return false
 	}
 	const assets = await selectDataFromMongoDB<Asset>(
-		{ assetId: { $in: ids }, kind: 'video', ownerUUID: uuid, state: { $in: SUBMITTABLE_VIDEO_ASSET_STATES } },
+		{ assetId: { $in: ids }, kind: 'video', ownerUUID: uuid, state: { $in: SUBMITTABLE_VIDEO_ASSET_STATES }, reclaimStartedAt: null },
 		{ assetId: 1 },
 		schemaInstance,
 		collectionName,
@@ -810,8 +870,7 @@ export const validateVideoAssetsService = async (submission: UploadVideoRequestD
 	if (!ID_PATTERN.test(coverId) || submission.image !== `${coverPrefix}${coverId}.jpg`) {
 		return false
 	}
-	const cover = await selectDataFromMongoDB<Asset>({ assetId: coverId, kind: 'cover', ownerUUID: uuid, state: 'ready' }, { assetId: 1 }, schemaInstance, collectionName, { session })
-	return cover.success && cover.result?.length === 1
+	return protectVideoCoverAssetService(coverId, uuid, session)
 }
 
 /**
@@ -829,7 +888,7 @@ export const bindVideoAssetsService = async (assetIds: readonly string[], uuid: 
 	}
 
 	const assetsResult = await selectDataFromMongoDB<Asset>(
-		{ assetId: { $in: ids }, kind: 'video', ownerUUID: uuid, state: { $in: SUBMITTABLE_VIDEO_ASSET_STATES } },
+		{ assetId: { $in: ids }, kind: 'video', ownerUUID: uuid, state: { $in: SUBMITTABLE_VIDEO_ASSET_STATES }, reclaimStartedAt: null },
 		{ assetId: 1, boundVideoId: 1 },
 		schemaInstance,
 		collectionName,
@@ -845,7 +904,7 @@ export const bindVideoAssetsService = async (assetIds: readonly string[], uuid: 
 	const existingIds: number[] = []
 	for (const boundVideoId of boundVideoIds) {
 		const videoCount = await countDataFromMongoDB(
-			{ videoId: boundVideoId, uploaderUUID: uuid },
+			{ videoId: boundVideoId, uploaderUUID: uuid, deletedAt: null },
 			VideoSchema.schemaInstance,
 			VideoSchema.collectionName,
 			{ session },
@@ -857,8 +916,9 @@ export const bindVideoAssetsService = async (assetIds: readonly string[], uuid: 
 		}
 	}
 
-	if (existingIds.length) {
-		const existingVideoId = existingIds[0]
+	const conflictingIds = existingIds.filter(id => id !== videoId)
+	if (conflictingIds.length) {
+		const existingVideoId = conflictingIds[0]
 		if (assets.every(asset => asset.boundVideoId === existingVideoId)) {
 			return { bound: false, existingVideoId }
 		}
@@ -873,13 +933,15 @@ export const bindVideoAssetsService = async (assetIds: readonly string[], uuid: 
 				ownerUUID: uuid,
 				kind: 'video',
 				state: { $in: SUBMITTABLE_VIDEO_ASSET_STATES },
+				reclaimStartedAt: null,
 				$or: [
 					{ boundVideoId: { $exists: false } },
 					{ boundVideoId: null },
+					{ boundVideoId: videoId },
 					{ boundVideoId: { $in: staleIds } },
 				],
 			},
-			{ $set: { boundVideoId: videoId } },
+			{ $set: { boundVideoId: videoId }, $unset: { reclaimAfter: '' } },
 			schemaInstance,
 			collectionName,
 			{ session, preserveError: true },
@@ -889,6 +951,70 @@ export const bindVideoAssetsService = async (assetIds: readonly string[], uuid: 
 		}
 	}
 	return { bound: true }
+}
+
+/**
+ * 解析历史直链分 P；兼容仍可使用的 HTTP(S) MP4 素材。
+ * @param link 历史分 P 保存的地址
+ * @returns 合法的历史视频地址
+ */
+export const getLegacyVideoPartLink = (link?: string | null): string | undefined => {
+	if (!link) { return undefined }
+	try {
+		const url = new URL(link)
+		if ((url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password && /\.mp4$/i.test(url.pathname)) {
+			return link
+		}
+	} catch (error) {
+		if (!(error instanceof TypeError)) { throw error }
+	}
+	return undefined
+}
+
+const manifestLink = (assetId: string, previewContext?: string, reclaimAfter = Infinity): { link: string; expiresAt: number } => {
+	const expires = Math.min(Math.floor(Date.now() / 1000) + getTencentCdnUrlTtlSeconds(), Math.floor(reclaimAfter / 1000))
+	const signature = createManifestGatewayToken(assetId, expires, previewContext)
+	const token = previewContext ? `${previewContext}.${signature}` : signature
+	const origin = mediaOrigin(process.env.VIDEO_MANIFEST_ORIGIN || '')
+	return { link: `${origin}/video/asset/${assetId}/manifest?e=${expires}&token=${token}`, expiresAt: expires * 1000 }
+}
+
+const isPrivatePreviewContext = (value: unknown): value is PrivatePreviewContext => {
+	return typeof value === 'object' && value !== null
+		&& 'videoId' in value && typeof value.videoId === 'number' && Number.isSafeInteger(value.videoId) && value.videoId > 0
+		&& 'partId' in value && typeof value.partId === 'string' && /^[a-f0-9]{24}$/i.test(value.partId)
+		&& 'reviewVersion' in value && typeof value.reviewVersion === 'number' && Number.isSafeInteger(value.reviewVersion) && value.reviewVersion > 0
+		&& 'slot' in value && (value.slot === 'current' || value.slot === 'pending')
+		&& 'scope' in value && (value.scope === 'admin' || value.scope === 'owner')
+}
+
+const isPrivatePreviewCurrent = async (assetId: string, context: PrivatePreviewContext): Promise<boolean> => {
+	const { schemaInstance: videoSchema, collectionName: videoCollection } = VideoSchema
+	const videos = await selectDataFromMongoDB(
+		{ videoId: context.videoId, deletedAt: null, ...(context.scope === 'owner' ? { isLocked: { $ne: true } } : {}) },
+		{ videoPart: 1, reviewVersion: 1 }, videoSchema, videoCollection, { readPreference: 'primary' },
+	)
+	const video = videos.result?.[0]
+	if (!videos.success || !video || (video.reviewVersion ?? 1) !== context.reviewVersion) { return false }
+	return video.videoPart.some(part => part._id?.toHexString() === context.partId
+		&& (context.slot === 'pending' ? part.pendingAssetId : part.assetId) === assetId)
+}
+
+/**
+ * 给已完成权限校验的管理或创作者接口签发指定版本和素材槽位的预览地址。
+ * @param assetId 服务端从稿件解析的素材 ID
+ * @param context 稿件、分 P、槽位、审核版本及预览权限范围
+ * @returns 预览地址及服务器过期时间，素材未就绪时为空
+ */
+export const getPrivateVideoAssetPreviewService = async (assetId: string, context: PrivatePreviewContext): Promise<{ link: string; expiresAt: number } | undefined> => {
+	if (!ID_PATTERN.test(assetId) || !isPrivatePreviewContext(context) || !(await isPrivatePreviewCurrent(assetId, context))) { return undefined }
+	const assets = await selectDataFromMongoDB<Asset>(
+		{ assetId, state: 'ready', kind: 'video', reclaimStartedAt: null }, { publishedManifestKey: 1, reclaimAfter: 1 }, schemaInstance, collectionName, { readPreference: 'primary' },
+	)
+	const asset = assets.result?.[0]
+	if (!assets.success || !asset?.publishedManifestKey?.startsWith(`dash/${assetId}/`)
+		|| (asset.reclaimAfter ?? Infinity) <= Date.now() + 1000) { return undefined }
+	return manifestLink(assetId, Buffer.from(JSON.stringify(context)).toString('base64url'), asset.reclaimAfter ?? undefined)
 }
 
 /**
@@ -915,10 +1041,7 @@ export const getVideoPartLinksService = async (parts: StoredVideoPart[], include
 			if (!asset.publishedManifestKey?.startsWith(`dash/${asset.assetId}/`)) {
 				continue
 			}
-			const expires = Math.floor(Date.now() / 1000) + getTencentCdnUrlTtlSeconds()
-			const token = createManifestGatewayToken(asset.assetId, expires)
-			const origin = mediaOrigin(process.env.VIDEO_MANIFEST_ORIGIN || '')
-			const link = `${origin}/video/asset/${asset.assetId}/manifest?e=${expires}&token=${token}`
+			const { link } = manifestLink(asset.assetId)
 			const pendingTiers = VIDEO_TIERS.filter(tier => {
 				const state = asset.tiers?.[tier]?.state
 				return state === 'queued' || state === 'processing'
@@ -926,7 +1049,7 @@ export const getVideoPartLinksService = async (parts: StoredVideoPart[], include
 			readyAssets.set(asset.assetId, { link, pendingTiers })
 		}
 	}
-	return parts.map(({ _id, id, videoPartTitle, assetId }) => {
+	return parts.map(({ _id, id, videoPartTitle, assetId, link }) => {
 		const asset = assetId ? readyAssets.get(assetId) : undefined
 		const pendingTiers = asset?.pendingTiers
 		return {
@@ -934,7 +1057,7 @@ export const getVideoPartLinksService = async (parts: StoredVideoPart[], include
 			...(_id ? { partId: _id.toHexString() } : {}),
 			...(assetId ? { assetId } : {}),
 			videoPartTitle,
-			link: asset?.link || '',
+			link: asset?.link ?? (includePlayback && !assetId ? getLegacyVideoPartLink(link) ?? '' : ''),
 			...(pendingTiers?.length ? { pendingTiers } : {}),
 		}
 	})
@@ -953,15 +1076,14 @@ export const refreshVideoAssetLinkService = async (assetId: string, videoId: num
 		return { status: 404 }
 	}
 	const videos = await selectDataFromMongoDB<InferSchemaType<typeof VideoSchema.schemaInstance>>(
-		{ videoId }, { videoPart: 1, uploaderUUID: 1, pendingReview: 1 }, VideoSchema.schemaInstance, VideoSchema.collectionName,
+		{ videoId, ...publicVideoFilter }, { videoPart: 1, uploaderUUID: 1 }, VideoSchema.schemaInstance, VideoSchema.collectionName,
 		{ readPreference: 'primary' }, undefined, { page: 1, pageSize: 1 },
 	)
 	const video = videos.result?.[0]
-	const parts = video?.videoPart.filter(part => part.assetId === assetId)
-	if (!video || !parts?.length) {
+	const publicPart = video?.videoPart.find(part => part.assetId === assetId && isPartPublic(part))
+	if (!videos.success || !video || !publicPart) {
 		return { status: 404 }
 	}
-	const isPublic = video.pendingReview === false && parts.some(part => part.pendingReview !== true)
 	if (uuid && token && (await checkUserTokenByUuidService(uuid, token)).success) {
 		if (uuid !== video.uploaderUUID) {
 			// 已拿到双方 UUID，直接在主节点检查双向屏蔽关系。
@@ -979,14 +1101,9 @@ export const refreshVideoAssetLinkService = async (assetId: string, videoId: num
 			if (!blocks.success || blocks.result?.length) {
 				return { status: 403 }
 			}
-			if (!isPublic && (await checkUserByRbac({ uuid, apiPath: '/video/pending' })).status !== 200) {
-				return { status: 403 }
-			}
 		}
-	} else if (!isPublic) {
-		return { status: 403 }
 	}
-	const [part] = await getVideoPartLinksService([parts[0]])
+	const [part] = await getVideoPartLinksService([publicPart])
 	return part?.link ? { status: 200, link: part.link } : { status: 404 }
 }
 
@@ -998,8 +1115,22 @@ export const refreshVideoAssetLinkService = async (assetId: string, videoId: num
  * @returns 可播放 MPD 文本，不存在或鉴权失败时返回 undefined
  */
 export const getSignedManifestService = async (assetId: string, expires: number, token: string): Promise<string | undefined> => {
-	if (!ID_PATTERN.test(assetId) || !verifyManifestGatewayToken(assetId, expires, token)) { return undefined }
-	const assets = await selectDataFromMongoDB<Asset>({ assetId, kind: 'video', state: 'ready' }, { publishedManifestKey: 1 }, schemaInstance, collectionName, { readPreference: 'primary' })
+	if (!ID_PATTERN.test(assetId) || token.length > 512) { return undefined }
+	const [contextOrToken, signature, extra] = token.split('.')
+	if (signature !== undefined) {
+		if (extra !== undefined || !/^[a-zA-Z0-9_-]+$/.test(contextOrToken) || !verifyManifestGatewayToken(assetId, expires, signature, contextOrToken)) { return undefined }
+		const context: unknown = JSON.parse(Buffer.from(contextOrToken, 'base64url').toString('utf8'))
+		if (!isPrivatePreviewContext(context) || !(await isPrivatePreviewCurrent(assetId, context))) { return undefined }
+	} else {
+		if (!verifyManifestGatewayToken(assetId, expires, contextOrToken)) { return undefined }
+		const videos = await selectDataFromMongoDB(
+			{ ...publicVideoFilter, videoPart: { $elemMatch: { assetId, ...publicPartFilter } } },
+			{ videoId: 1 }, VideoSchema.schemaInstance, VideoSchema.collectionName,
+			{ readPreference: 'primary' }, undefined, { page: 1, pageSize: 1 },
+		)
+		if (!videos.success || !videos.result?.length) { return undefined }
+	}
+	const assets = await selectDataFromMongoDB<Asset>({ assetId, kind: 'video', state: 'ready', reclaimStartedAt: null }, { publishedManifestKey: 1 }, schemaInstance, collectionName, { readPreference: 'primary' })
 	const key = assets.result?.[0]?.publishedManifestKey
 	if (!key?.startsWith(`dash/${assetId}/`)) { return undefined }
 	const basePath = `/${key.slice(0, key.lastIndexOf('/') + 1)}`

@@ -47,19 +47,11 @@ export const connectElasticSearchCluster = async (): Promise<Client> => {
 		})
 
 		try {
-			await client.ping()
-		} catch (error) {
-			logging('ERROR', '创建或连接搜索引擎集群失败：PING 返回了一个错误的结果：', error, undefined, { recordingLogs: false })
-			process.exit()
-		}
-
-		try {
-			const elasticsearchClusterInfoResult = await client.info()
+			const elasticsearchClusterInfoResult = await client.info({}, { requestTimeout: 5_000, maxRetries: 0 })
 			console.info('Elasticsearch Cluster Connect successfully!')
 			console.info(`cluster_name: ${elasticsearchClusterInfoResult?.cluster_name}, cluster_uuid: ${elasticsearchClusterInfoResult?.cluster_uuid}, current_connect_name: ${elasticsearchClusterInfoResult?.name}, version: ${elasticsearchClusterInfoResult?.version?.number}, tagline: ${elasticsearchClusterInfoResult?.tagline}\n`)
 		} catch (error) {
-			logging('ERROR', '创建或连接搜索引擎集群失败：INFO 返回了一个错误的结果：', error, undefined, { recordingLogs: false })
-			process.exit()
+			logging('WARN', '搜索引擎暂时不可用，MongoDB 服务与后台索引重试仍可启动', undefined, { reason: error instanceof Error ? error.name : '连接失败' }, { recordingLogs: false })
 		}
 
 		return client

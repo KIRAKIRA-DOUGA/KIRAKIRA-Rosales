@@ -65,6 +65,7 @@ export const getDanmakuListByKvidController = async (ctx: koaCtx, next: koaNext)
 	const uuid = ctx.cookies.get('uuid')
 	const userDataBootstrapHint = ctx.cookies.get('user-data-bootstrap-hint')
 	const danmakuListResponse = await getDanmakuListByKvidService(getDanmakuByKvidRequest, uid, uuid, userDataBootstrapHint)
+	ctx.set('Cache-Control', 'private, no-store')
 	ctx.body = danmakuListResponse
 	await next()
 }

@@ -72,6 +72,8 @@ export type UploadVideoResponseDto = {
  * 编辑稿件时单个分 P 的请求参数
  */
 export type EditVideoPartDto = {
+	/** 稿件已有分 P 的稳定标识 */
+	partId?: string;
 	/** 视频分 P 标题 */
 	videoPartTitle: string;
 	/** R2 素材 ID，新增分 P 时必填 */
@@ -86,6 +88,10 @@ export type EditVideoPartDto = {
 export type EditVideoRequestDto = Omit<UploadVideoRequestDto, 'videoPart' | 'uploaderId' | 'duration'> & {
 	/** 视频 ID (KVID) */
 	videoId: number;
+	/** 创作者加载稿件时看到的审核版本 */
+	reviewVersion: number;
+	/** 写请求的幂等标识 */
+	requestId: string;
 	/** 编辑后的完整分 P 顺序，省略时保留原有分 P */
 	videoPart?: EditVideoPartDto[];
 }
@@ -93,7 +99,11 @@ export type EditVideoRequestDto = Omit<UploadVideoRequestDto, 'videoPart' | 'upl
 /**
  * 编辑视频信息的请求响应
  */
-export type EditVideoResponseDto = UploadVideoResponseDto & {}
+export type EditVideoResponseDto = UploadVideoResponseDto & {
+	/** 审核版本或写入冲突代码 */
+	reviewVersion?: number;
+	code?: string;
+}
 
 /**
  * 展示视频卡片需要的返回参数
@@ -240,7 +250,9 @@ export type UploaderGetVideoByKvidResponseDto = {
 	/** 请求到的视频的数据 */
 	video?: Omit<VideoInfo, 'videoPart'> & {
 		/** 包含素材标识和待审核状态的创作者分 P 数据 */
-		videoPart: (VideoPartDto & {
+		videoPart: (Omit<VideoPartDto, 'pendingTiers'> & {
+			/** 待审源各档位的转码状态 */
+			pendingTiers?: Partial<Record<VideoTierName, VideoTierState>>;
 			/** R2 视频素材 ID */
 			assetId?: string;
 			/** 分 P 是否待审核 */
@@ -310,13 +322,21 @@ export type GetVideoByUidResponseDto = ThumbVideoResponseDto & BlockState
  * 根据关键字搜索视频的请求参数
  */
 export type SearchVideoByKeywordRequestDto = {
+	/** 搜索词 */
 	keyword: string;
+	/** 页码，从 1 开始 */
+	page?: number;
+	/** 每页最多 50 条 */
+	pageSize?: number;
 }
 
 /**
  * 根据关键字搜索视频的响应结果
  */
-export type SearchVideoByKeywordResponseDto = ThumbVideoResponseDto & {}
+export type SearchVideoByKeywordResponseDto = ThumbVideoResponseDto & {
+	/** 当前索引估算的搜索结果总数 */
+	approximateTotal?: number;
+}
 
 /**
  * 根据视频 TAG ID 搜索视频的请求载荷
@@ -362,6 +382,8 @@ export type PendingReviewVideoResponseDto = Omit<ThumbVideoResponseDto, 'videos'
 		})[];
 		/** 稿件是否待审核，false 表示仅新增分 P 待审核 */
 		pendingReview: boolean;
+		/** 稿件当前审核版本 */
+		reviewVersion?: number;
 	})[];
 }
 
@@ -373,7 +395,7 @@ export type VideoTierState = 'queued' | 'processing' | 'ready' | 'skipped' | 'fa
 /**
  * 创作者视角下稿件的发布与处理状态
  */
-export type SelfVideoPublishStatus = 'transcoding' | 'transcode_failed' | 'pending_review' | 'published'
+export type SelfVideoPublishStatus = 'locked' | 'rejected' | 'transcoding' | 'transcode_failed' | 'pending_review' | 'published'
 
 /**
  * 创作者单个分 P 的状态摘要
@@ -468,8 +490,8 @@ export type VideoAssetUploadResponseDto = {
 	provider?: 'r2' | 'cos';
 	/** 失败原因 */
 	message?: string;
-	/** 视频上传会话已失效或达到未完成会话限额 */
-	code?: 'upload_session_expired' | 'upload_limit_exceeded';
+	/** 视频上传会话已失效、达到会话限额或视频存储连接超时 */
+	code?: 'upload_session_expired' | 'upload_limit_exceeded' | 'upload_storage_timeout';
 	/** 投稿或续期时使用的素材标识 */
 	assetId?: string;
 	/** 续传时发现源文件已完成上传 */

@@ -42,7 +42,14 @@ import {
 	getUserBootstrapDataByHintController,
 } from '../controller/UserController.js'
 import { adminDeleteVideoCommentController, cancelVideoCommentDownvoteController, cancelVideoCommentUpvoteController, deleteSelfVideoCommentController, emitVideoCommentController, emitVideoCommentDownvoteController, emitVideoCommentUpvoteController, getVideoCommentListByKvidController } from '../controller/VideoCommentController.js'
-import { approvePendingReviewVideoController, checkVideoExistController, completeVideoAssetController, deleteSelfVideoController, deleteVideoByKvidController, editVideoController, getPendingReviewVideoController, getSelfVideosController, getThumbVideoController, getVideoAssetUploadPartController, getVideoByKvidController, getVideoByUidController, getVideoManifestController, issueVideoAssetUploadController, refreshVideoAssetLinkController, searchVideoByKeywordController, searchVideoByVideoTagIdController, updateVideoAssetJobController, uploadVideoController, uploaderGetVideoByKvidController } from '../controller/VideoController.js'
+import { checkVideoExistController, completeVideoAssetController, editVideoController, getPendingReviewVideoController, getSelfVideosController, getThumbVideoController, getVideoAssetUploadPartController, getVideoByKvidController, getVideoByUidController, getVideoManifestController, issueVideoAssetUploadController, refreshVideoAssetLinkController, searchVideoByKeywordController, searchVideoByVideoTagIdController, updateVideoAssetJobController, uploadVideoController, uploaderGetVideoByKvidController } from '../controller/VideoController.js'
+import {
+	videoAdminDeleteController, videoAdminDetailController, videoAdminListController, videoAdminLockController, videoAdminRefreshAssetController,
+	videoAdminUnlockController, videoReviewClaimController, videoReviewCommentController, videoReviewDecideController, videoReviewDeleteSelfController,
+	videoReviewDiscardRevisionController, videoReviewHighlightController, videoReviewHighlightListController, videoReviewLegacyApproveController,
+	videoReviewPoolStatusController, videoReviewRejectController, videoReviewReleaseController, videoReviewRenewController,
+	videoReviewSelfPreviewController, videoReviewUnhighlightController,
+} from '../controller/VideoReviewController.js'
 import { createVideoTagController, getVideoTagByTagIdController, searchVideoTagController } from '../controller/VideoTagController.js'
 import { emitVideoUpvoteController, cancelVideoUpvoteController, emitVideoDownvoteController, cancelVideoDownvoteController } from '../controller/VideoVoteController.js'
 import { adminGetUserRolesByUidController, adminUpdateUserRoleController, createRbacApiPathController, createRbacRoleController, deleteRbacApiPathController, deleteRbacRoleController, getRbacApiPathController, getRbacRoleController, updateApiPathPermissionsForRoleController } from '../controller/RbacController.js'
@@ -484,8 +491,8 @@ router.post('/video/asset/carbon/jobs/release', updateVideoAssetJobController) /
 router.post('/video/asset/carbon/jobs/result', updateVideoAssetJobController) // Carbon 回报分档结果
 router.post('/video/asset/carbon/jobs/credentials', updateVideoAssetJobController) // Carbon 获取当前租约的 R2 临时凭证
 
-router.delete('/video/delete', deleteVideoByKvidController) // 根据视频 ID 删除视频 // WARN: 仅限管理员
-router.delete('/video/deleteSelf', deleteSelfVideoController) // 删除当前登录用户自己上传的视频
+router.delete('/video/delete', videoAdminDeleteController) // 根据视频 ID 删除视频 // WARN: 仅限管理员
+router.delete('/video/deleteSelf', videoReviewDeleteSelfController) // 删除当前登录用户自己上传的视频
 // https://localhost:30000/video/delete
 // cookie: uid, token
 // {
@@ -496,7 +503,26 @@ router.get('/video/pending', getPendingReviewVideoController) // 获取待审核
 // https://localhost:30000/video/pending
 // cookie: uid, token
 
-router.post('/video/pending/approved', approvePendingReviewVideoController) // 通过待审核稿件或新增分 P // WARN: 仅限管理员
+router.post('/video/pending/approved', videoReviewLegacyApproveController) // 兼容须提交当前审核上下文的旧路径
+router.post('/video/approvePendingReview', videoReviewLegacyApproveController)
+router.get('/video/admin/list', videoAdminListController)
+router.get('/video/admin/detail', videoAdminDetailController)
+router.post('/video/admin/refreshAssetLink', videoAdminRefreshAssetController)
+router.post('/video/admin/delete', videoAdminDeleteController)
+router.post('/video/admin/lock', videoAdminLockController)
+router.post('/video/admin/unlock', videoAdminUnlockController)
+router.get('/video/review/pool/status', videoReviewPoolStatusController)
+router.post('/video/review/pool/claim', videoReviewClaimController)
+router.post('/video/review/pool/renew', videoReviewRenewController)
+router.post('/video/review/pool/release', videoReviewReleaseController)
+router.post('/video/review/decide', videoReviewDecideController)
+router.post('/video/review/reject', videoReviewRejectController)
+router.get('/video/review/highlight/list', videoReviewHighlightListController)
+router.post('/video/review/highlight', videoReviewHighlightController)
+router.post('/video/review/unhighlight', videoReviewUnhighlightController)
+router.post('/video/review/highlight/comment', videoReviewCommentController)
+router.post('/video/self/preview', videoReviewSelfPreviewController)
+router.post('/video/self/discardRevision', videoReviewDiscardRevisionController)
 // https://localhost:30000/video/pending/approved
 // cookie: uid, token
 

@@ -2,8 +2,12 @@ import {
 	AbortMultipartUploadCommand,
 	CompleteMultipartUploadCommand,
 	CreateMultipartUploadCommand,
+	DeleteObjectCommand,
+	DeleteObjectsCommand,
 	GetObjectCommand,
 	HeadObjectCommand,
+	ListMultipartUploadsCommand,
+	ListObjectsV2Command,
 	ListPartsCommand,
 	PutObjectCommand,
 	S3Client,
@@ -55,6 +59,13 @@ const client = (): S3Client => {
 			accessKeyId: requireEnvironmentVariable('VIDEO_R2_ACCESS_KEY_ID'),
 			secretAccessKey: requireEnvironmentVariable('VIDEO_R2_SECRET_ACCESS_KEY'),
 		},
+		requestHandler: {
+			connectionTimeout: 8_000,
+			httpsAgent: {
+				autoSelectFamily: true,
+				autoSelectFamilyAttemptTimeout: 2_000,
+			},
+		},
 	})
 	return r2Client
 }
@@ -78,7 +89,12 @@ export const assertR2ObjectKey = (key: string, allowedPrefix: string): void => {
  */
 export const createR2MultipartUpload = async ({ bucket, key, allowedPrefix }: R2ObjectLocation): Promise<string> => {
 	assertR2ObjectKey(key, allowedPrefix)
-	const upload = await client().send(new CreateMultipartUploadCommand({ Bucket: bucket, Key: key }))
+	const command = new CreateMultipartUploadCommand({ Bucket: bucket, Key: key })
+	// 创建会话没有幂等键。R2 可能已收到请求但响应丢失，因此只在用户重试时再次创建。
+	command.middlewareStack.add(next => args => next(args), {
+		name: 'retryMiddleware', step: 'finalizeRequest', priority: 'high', override: true,
+	})
+	const upload = await client().send(command)
 	if (!upload.UploadId) {
 		throw new Error('R2 未返回分片上传会话 ID')
 	}
@@ -94,6 +110,90 @@ export const createR2MultipartUpload = async ({ bucket, key, allowedPrefix }: R2
 export const abortR2MultipartUpload = async ({ bucket, key, allowedPrefix }: R2ObjectLocation, uploadId: string): Promise<void> => {
 	assertR2ObjectKey(key, allowedPrefix)
 	await client().send(new AbortMultipartUploadCommand({ Bucket: bucket, Key: key, UploadId: uploadId }))
+}
+
+const abortMissingSafe = async (bucket: string, key: string, allowedPrefix: string, uploadId: string): Promise<void> => {
+	try {
+		await abortR2MultipartUpload({ bucket, key, allowedPrefix }, uploadId)
+	} catch (error) {
+		if (!(error instanceof Error) || error.name !== 'NoSuchUpload') {
+			throw error
+		}
+	}
+}
+
+/**
+ * 删除已退役上传代次的原片、已上传分片和 DASH 对象。
+ * @param assetId 32 位素材标识
+ * @param uploadId 32 位上传代次标识
+ * @param sourceBucket MongoDB 记录的原片桶
+ * @param sourceKey MongoDB 记录的原片对象键
+ * @param multipartUploadId 未完成的分片上传会话
+ * @returns 对象已删除或已经不存在
+ */
+export const reclaimR2VideoUpload = async (
+	assetId: string, uploadId: string, sourceBucket: string, sourceKey: string, multipartUploadId?: string | null,
+): Promise<void> => {
+	const allowedId = /^[a-f0-9]{32}$/
+	const configuredSource = requireEnvironmentVariable('VIDEO_R2_SOURCE_BUCKET')
+	const dash = requireEnvironmentVariable('VIDEO_R2_DASH_BUCKET')
+	if (!allowedId.test(assetId) || !allowedId.test(uploadId) || configuredSource !== sourceBucket || dash === sourceBucket
+		|| sourceKey !== `source/${assetId}/${uploadId}/input`) {
+		throw new Error('待回收 R2 素材的桶、对象键或上传代次不匹配')
+	}
+	if (multipartUploadId) {
+		await abortMissingSafe(sourceBucket, sourceKey, 'source/', multipartUploadId)
+	}
+	const prefix = `dash/${assetId}/${uploadId}/`
+	let previousUploads: string | undefined
+	while (true) {
+		const page = await client().send(new ListMultipartUploadsCommand({ Bucket: dash, Prefix: prefix, MaxUploads: 1000 }))
+		const uploads = page.Uploads ?? []
+		const signature = JSON.stringify(uploads.map(upload => [upload.Key, upload.UploadId]))
+		if (page.IsTruncated && (!uploads.length || signature === previousUploads)) {
+			throw new Error('R2 DASH 分片列表没有推进')
+		}
+		for (const { Key, UploadId } of uploads) {
+			if (!Key || !UploadId) {
+				throw new Error('R2 返回的待取消分片缺少对象键或会话 ID')
+			}
+			await abortMissingSafe(dash, Key, prefix, UploadId)
+		}
+		if (!page.IsTruncated) {
+			break
+		}
+		previousUploads = signature
+	}
+	let previousKeys: string | undefined
+	while (true) {
+		const page = await client().send(new ListObjectsV2Command({
+			Bucket: dash, Prefix: prefix, MaxKeys: 1000,
+		}))
+		const keys = (page.Contents ?? []).map(object => {
+			if (!object.Key) {
+				throw new Error('R2 返回的待回收对象缺少键')
+			}
+			assertR2ObjectKey(object.Key, prefix)
+			return { Key: object.Key }
+		})
+		const signature = JSON.stringify(keys.map(key => key.Key))
+		if (page.IsTruncated && (!keys.length || signature === previousKeys)) {
+			throw new Error('R2 DASH 对象列表没有推进')
+		}
+		if (keys.length) {
+			const result = await client().send(new DeleteObjectsCommand({
+				Bucket: dash, Delete: { Objects: keys, Quiet: true },
+			}))
+			if (result.Errors?.length) {
+				throw new Error('R2 未能删除部分 DASH 对象')
+			}
+		}
+		if (!page.IsTruncated) {
+			break
+		}
+		previousKeys = signature
+	}
+	await client().send(new DeleteObjectCommand({ Bucket: sourceBucket, Key: sourceKey }))
 }
 
 /** R2 分片上传会话已不存在或已经结束。 */

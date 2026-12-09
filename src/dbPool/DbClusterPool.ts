@@ -6,6 +6,9 @@ import { SchedulerLeaseSchema } from './schema/SchedulerLeaseSchema.js'
 import { UserInfoSchema, UserTotpAuthenticatorSchema } from './schema/UserSchema.js'
 import { VideoAssetSchema } from './schema/VideoAssetSchema.js'
 import { VideoAssetJobSchema } from './schema/VideoAssetJobSchema.js'
+import { VideoSchema } from './schema/VideoSchema.js'
+import { VideoSearchOutboxSchema } from './schema/VideoSearchOutboxSchema.js'
+import { ReviewReasonTemplateSchema, VideoHighlightCommentSchema, VideoReviewClaimSchema, VideoReviewLogSchema, VideoReviewRequestSchema } from './schema/VideoReviewSchema.js'
 import { logging } from '../service/loggingService.js'
 
 /**
@@ -133,6 +136,13 @@ export const connectMongoDBCluster = async (): Promise<void> => {
 			await Promise.all([VideoAssetSchema, VideoAssetJobSchema, SchedulerLeaseSchema].map(async ({ collectionName, schemaInstance }) => {
 				await mongoose.model(collectionName, schemaInstance).createIndexes()
 			}))
+			await Promise.all([
+				VideoSchema, VideoReviewClaimSchema, VideoReviewLogSchema,
+				VideoHighlightCommentSchema, ReviewReasonTemplateSchema, VideoReviewRequestSchema, VideoSearchOutboxSchema,
+			].map(async ({ collectionName, schemaInstance }) => {
+				const model = mongoose.models[collectionName] ?? mongoose.model(collectionName, schemaInstance)
+				await model.createIndexes()
+			}))
 
 			console.info('MongoDB Cluster Connect successfully!\n')
 		} catch (error) {
@@ -243,7 +253,7 @@ export const insertIfNotExist = async <T, P = DbPoolOptionsMarkerType>(where: Qu
  * @param options 设置项
  * @returns 删除状态和结果
  */
-export const deleteOneDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>): Promise< DbPoolResultType<mongoose.mongo.DeleteResult> > => {
+export const deleteOneDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(where: FilterQuery<T>, schema: Schema<T>, collectionName: string, options?: RetryableDbPoolOptions<T, P>): Promise< DbPoolResultType<mongoose.mongo.DeleteResult> > => {
 	try {
 		// 检查是否存在事务 session，如果存在，则设置 readPreference 为'primary'
 		if (options?.session) {
@@ -259,13 +269,15 @@ export const deleteOneDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(w
 		}
 
 		try {
-			const result = await mongoModel.deleteOne(where, options)
+			const result = await mongoModel.deleteOne(where, getMongoDBQueryOptions(options))
 			return { success: true, message: '数据查询成功', result }
 		} catch (error) {
+			if (options?.preserveError) { throw error }
 			logging('ERROR', '数据查询失败：', error, undefined, { recordingLogs: false })
 			throw { success: false, message: '数据查询失败', error }
 		}
 	} catch (error) {
+		if (options?.preserveError) { throw error }
 		logging('ERROR', 'selectDataFromMongoDB 发生错误', error, undefined, { recordingLogs: false })
 		throw { success: false, message: '数据查询失败，selectDataFromMongoDB 中发生错误：', error }
 	}
@@ -287,7 +299,7 @@ type Pagination = {
 	/** 一页显示多少条 */
 	pageSize: number;
 }
-export const selectDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, select: SelectType<T>, schema: Schema<T>, collectionName: string, options?: RetryableDbPoolOptions<T, P>, sort?: OrderByType<T>, pagination?: Pagination): Promise< DbPoolResultsType<T> > => {
+export const selectDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(where: FilterQuery<T>, select: SelectType<T>, schema: Schema<T>, collectionName: string, options?: RetryableDbPoolOptions<T, P>, sort?: OrderByType<T>, pagination?: Pagination): Promise< DbPoolResultsType<T> > => {
 	try {
 		// 检查是否存在事务 session，如果存在，则设置 readPreference 为'primary'
 		if (options?.session) {

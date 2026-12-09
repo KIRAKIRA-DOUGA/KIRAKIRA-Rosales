@@ -151,3 +151,57 @@ export const publishCover = async (bucket: string, objectKey: string, assetId: s
 		}
 	}
 }
+
+/**
+ * 回收完整封面素材的原件和成品版本，包括对象删除标记。
+ * @param bucket MongoDB 记录的封面桶
+ * @param objectKey MongoDB 记录的封面原件键
+ * @param assetId 封面素材标识
+ * @returns 已清理两个对象键的所有版本
+ */
+export const reclaimCoverAsset = async (bucket: string, objectKey: string, assetId: string): Promise<void> => {
+	if (!/^[a-f0-9]{32}$/.test(assetId) || bucket !== process.env.VIDEO_COS_BUCKET || objectKey !== `source/cover/${assetId}`) {
+		throw new Error('待回收 COS 封面的桶或对象键不匹配')
+	}
+	const { cos, region } = coverStorage()
+	const target = { Bucket: bucket, Region: region }
+	while (true) {
+		const page = await runCoverCosRequest('查询待回收 COS 封面上传', () => cos.multipartList({
+			...target, Prefix: objectKey, Delimiter: '',
+		}))
+		const uploads = (page.Upload ?? []).filter(upload => upload.Key === objectKey)
+		for (const upload of uploads) {
+			try {
+				await runCoverCosRequest('取消 COS 封面分片上传', () => cos.multipartAbort({ ...target, Key: objectKey, UploadId: upload.UploadId }))
+			} catch (error) {
+				if (readObject(error)?.statusCode !== 404) {
+					throw error
+				}
+			}
+		}
+		if (page.IsTruncated !== 'true' || !uploads.length) {
+			break
+		}
+	}
+	for (const key of [objectKey, coverKey(assetId)]) {
+		while (true) {
+			const page = await runCoverCosRequest('查询待回收 COS 封面版本', () => cos.listObjectVersions({
+				...target, Prefix: key,
+			}))
+			const entries = [...(page.Versions ?? []), ...(page.DeleteMarkers ?? [])].filter(entry => entry.Key === key)
+			for (const entry of entries) {
+				const reference = { ...target, Key: key, VersionId: entry.VersionId || 'null' }
+				try {
+					await runCoverCosRequest('删除 COS 封面对象版本', () => cos.deleteObject(reference))
+				} catch (error) {
+					if (readObject(error)?.statusCode !== 404) {
+						throw error
+					}
+				}
+			}
+			if (page.IsTruncated !== 'true' || !entries.length) {
+				break
+			}
+		}
+	}
+}

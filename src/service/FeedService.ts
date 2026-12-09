@@ -11,6 +11,7 @@ import { v4 as uuidV4 } from 'uuid'
 import { generateSecureRandomString } from '../common/RandomTool.js'
 import { createCloudflareImageUploadSignedUrl } from '../cloudflare/index.js'
 import { VideoSchema } from '../dbPool/schema/VideoSchema.js'
+import { publicVideoFilter } from './ReviewStateService.js'
 import { logging } from './loggingService.js'
 
 /**
@@ -833,7 +834,9 @@ export const getFeedContentService = async (getFeedContentRequest: GetFeedConten
 			{
 				$match: {
 					uploaderUUID: { $in: uuidList },
-					pendingReview: false,
+					...publicVideoFilter,
+					// 已记录首次公开时间的稿件遵循作者的动态发布选项，旧稿件保持原有动态可见性。
+					$and: [{ $or: [{ publishedAt: null }, { pushToFeed: { $ne: false } }] }],
 				},
 			},
 		]
@@ -846,7 +849,7 @@ export const getFeedContentService = async (getFeedContentRequest: GetFeedConten
 		]
 
 		let skip = 0
-		let pageSize = undefined
+		let pageSize = 20
 		if (pagination && pagination.page > 0 && pagination.pageSize > 0) {
 			skip = (pagination.page - 1) * pagination.pageSize
 			pageSize = pagination.pageSize
@@ -854,6 +857,10 @@ export const getFeedContentService = async (getFeedContentRequest: GetFeedConten
 
 		// 匹配视频信息的 pipeline
 		const getFeedContentBasePipeline: PipelineStage[] = [
+			{ $set: { publicationTime: { $ifNull: ['$publishedAt', '$uploadDate'] } } },
+			{ $sort: { publicationTime: -1, videoId: -1 } },
+			{ $skip: skip },
+			{ $limit: pageSize },
 			{
 				$lookup: {
 					from: 'user-infos',
@@ -862,15 +869,8 @@ export const getFeedContentService = async (getFeedContentRequest: GetFeedConten
 					as: 'uploader_info',
 				},
 			},
-			{ $skip: skip }, // 跳过指定数量的文档
-			{ $limit: pageSize }, // 限制返回的文档数量
 			{
 				$unwind: '$uploader_info',
-			},
-			{
-				$sort: {
-					uploadDate: -1, // 按 uploadDate 降序排序
-				},
 			},
 			{
 				$project: {
@@ -895,8 +895,8 @@ export const getFeedContentService = async (getFeedContentRequest: GetFeedConten
 		const { collectionName: videoCollectionName, schemaInstance: videoSchemaInstance } = VideoSchema
 		type ThumbVideo = InferSchemaType<typeof videoSchemaInstance>
 
-		const feedContentCountPromise = selectDataByAggregateFromMongoDB(videoSchemaInstance, videoCollectionName, countFeedContentPipeline)
-		const feedContentDataPromise = selectDataByAggregateFromMongoDB<ThumbVideo>(videoSchemaInstance, videoCollectionName, getFeedContentPipeline)
+		const feedContentCountPromise = selectDataByAggregateFromMongoDB(videoSchemaInstance, videoCollectionName, countFeedContentPipeline, { readPreference: 'primary' })
+		const feedContentDataPromise = selectDataByAggregateFromMongoDB<ThumbVideo>(videoSchemaInstance, videoCollectionName, getFeedContentPipeline, { readPreference: 'primary' })
 
 		const [feedContentCountResult, feedContentDataResult] = await Promise.all([feedContentCountPromise, feedContentDataPromise])
 		const count = feedContentCountResult.result?.[0]?.totalCount ?? 0
