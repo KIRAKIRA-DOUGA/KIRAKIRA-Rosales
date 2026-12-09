@@ -8,6 +8,7 @@ import {
 	HeadObjectCommand,
 	ListMultipartUploadsCommand,
 	ListObjectsV2Command,
+	ListObjectVersionsCommand,
 	ListPartsCommand,
 	PutObjectCommand,
 	S3Client,
@@ -32,6 +33,8 @@ export type R2ObjectLocation = {
 	key: string;
 	/** 对象键必须使用的前缀，例如 `source/` */
 	allowedPrefix: string;
+	/** 省略时读取旧版 R2 素材。 */
+	storageProvider?: 'cos' | 'r2' | null;
 }
 
 const R2_UPLOAD_PART_URL_EXPIRES_SECONDS = 1800
@@ -50,8 +53,25 @@ export const requireEnvironmentVariable = (name: string): string => {
 }
 
 let r2Client: S3Client | undefined
+let cosClient: S3Client | undefined
 
-const client = (): S3Client => {
+const client = (storageProvider?: R2ObjectLocation['storageProvider']): S3Client => {
+	if (storageProvider === 'cos') {
+		const region = requireEnvironmentVariable('VIDEO_COS_REGION')
+		cosClient ??= new S3Client({
+			region,
+			endpoint: `https://cos.${region}.myqcloud.com`,
+			forcePathStyle: false,
+			credentials: {
+				accessKeyId: requireEnvironmentVariable('VIDEO_STS_SECRET_ID'),
+				secretAccessKey: requireEnvironmentVariable('VIDEO_STS_SECRET_KEY'),
+			},
+			requestChecksumCalculation: 'WHEN_REQUIRED',
+			responseChecksumValidation: 'WHEN_REQUIRED',
+			requestHandler: { connectionTimeout: 8_000 },
+		})
+		return cosClient
+	}
 	r2Client ??= new S3Client({
 		region: 'auto',
 		endpoint: requireEnvironmentVariable('VIDEO_R2_ENDPOINT'),
@@ -71,6 +91,13 @@ const client = (): S3Client => {
 }
 
 /**
+ * 获取视频迁移使用的对象存储客户端。
+ * @param storageProvider 视频素材所在的存储
+ * @returns 对应存储的 S3 客户端
+ */
+export const getVideoObjectStorageClient = (storageProvider: 'r2' | 'cos'): S3Client => client(storageProvider)
+
+/**
  * 校验 R2 对象键的前缀与路径片段，拒绝路径穿越和空片段
  * @param key 对象键
  * @param allowedPrefix 对象键必须使用的前缀
@@ -87,14 +114,14 @@ export const assertR2ObjectKey = (key: string, allowedPrefix: string): void => {
  * @param location 目标对象定位信息
  * @returns R2 分片上传会话 ID
  */
-export const createR2MultipartUpload = async ({ bucket, key, allowedPrefix }: R2ObjectLocation): Promise<string> => {
+export const createR2MultipartUpload = async ({ bucket, key, allowedPrefix, storageProvider }: R2ObjectLocation): Promise<string> => {
 	assertR2ObjectKey(key, allowedPrefix)
 	const command = new CreateMultipartUploadCommand({ Bucket: bucket, Key: key })
 	// 创建会话没有幂等键。R2 可能已收到请求但响应丢失，因此只在用户重试时再次创建。
 	command.middlewareStack.add(next => args => next(args), {
 		name: 'retryMiddleware', step: 'finalizeRequest', priority: 'high', override: true,
 	})
-	const upload = await client().send(command)
+	const upload = await client(storageProvider).send(command)
 	if (!upload.UploadId) {
 		throw new Error('R2 未返回分片上传会话 ID')
 	}
@@ -107,14 +134,14 @@ export const createR2MultipartUpload = async ({ bucket, key, allowedPrefix }: R2
  * @param uploadId R2 分片上传会话 ID
  * @returns 取消操作的结果
  */
-export const abortR2MultipartUpload = async ({ bucket, key, allowedPrefix }: R2ObjectLocation, uploadId: string): Promise<void> => {
+export const abortR2MultipartUpload = async ({ bucket, key, allowedPrefix, storageProvider }: R2ObjectLocation, uploadId: string): Promise<void> => {
 	assertR2ObjectKey(key, allowedPrefix)
-	await client().send(new AbortMultipartUploadCommand({ Bucket: bucket, Key: key, UploadId: uploadId }))
+	await client(storageProvider).send(new AbortMultipartUploadCommand({ Bucket: bucket, Key: key, UploadId: uploadId }))
 }
 
-const abortMissingSafe = async (bucket: string, key: string, allowedPrefix: string, uploadId: string): Promise<void> => {
+const abortMissingSafe = async (bucket: string, key: string, allowedPrefix: string, uploadId: string, storageProvider?: R2ObjectLocation['storageProvider']): Promise<void> => {
 	try {
-		await abortR2MultipartUpload({ bucket, key, allowedPrefix }, uploadId)
+		await abortR2MultipartUpload({ bucket, key, allowedPrefix, storageProvider }, uploadId)
 	} catch (error) {
 		if (!(error instanceof Error) || error.name !== 'NoSuchUpload') {
 			throw error
@@ -129,25 +156,28 @@ const abortMissingSafe = async (bucket: string, key: string, allowedPrefix: stri
  * @param sourceBucket MongoDB 记录的原片桶
  * @param sourceKey MongoDB 记录的原片对象键
  * @param multipartUploadId 未完成的分片上传会话
+ * @param storageProvider 素材所在的对象存储
  * @returns 对象已删除或已经不存在
  */
 export const reclaimR2VideoUpload = async (
-	assetId: string, uploadId: string, sourceBucket: string, sourceKey: string, multipartUploadId?: string | null,
+	assetId: string, uploadId: string, sourceBucket: string, sourceKey: string, multipartUploadId?: string | null, storageProvider?: R2ObjectLocation['storageProvider'],
 ): Promise<void> => {
 	const allowedId = /^[a-f0-9]{32}$/
-	const configuredSource = requireEnvironmentVariable('VIDEO_R2_SOURCE_BUCKET')
-	const dash = requireEnvironmentVariable('VIDEO_R2_DASH_BUCKET')
-	if (!allowedId.test(assetId) || !allowedId.test(uploadId) || configuredSource !== sourceBucket || dash === sourceBucket
-		|| sourceKey !== `source/${assetId}/${uploadId}/input`) {
+	const cos = storageProvider === 'cos'
+	const configuredSource = requireEnvironmentVariable(cos ? 'VIDEO_COS_BUCKET' : 'VIDEO_R2_SOURCE_BUCKET')
+	const dash = cos ? configuredSource : requireEnvironmentVariable('VIDEO_R2_DASH_BUCKET')
+	const expectedSource = sourceKey === `source/${assetId}/${uploadId}/input` || (cos && sourceKey === `source/video/${assetId}`)
+	if (!allowedId.test(assetId) || !allowedId.test(uploadId) || configuredSource !== sourceBucket || (!cos && dash === sourceBucket)
+		|| !expectedSource) {
 		throw new Error('待回收 R2 素材的桶、对象键或上传代次不匹配')
 	}
 	if (multipartUploadId) {
-		await abortMissingSafe(sourceBucket, sourceKey, 'source/', multipartUploadId)
+		await abortMissingSafe(sourceBucket, sourceKey, 'source/', multipartUploadId, storageProvider)
 	}
 	const prefix = `dash/${assetId}/${uploadId}/`
 	let previousUploads: string | undefined
 	while (true) {
-		const page = await client().send(new ListMultipartUploadsCommand({ Bucket: dash, Prefix: prefix, MaxUploads: 1000 }))
+		const page = await client(storageProvider).send(new ListMultipartUploadsCommand({ Bucket: dash, Prefix: prefix, MaxUploads: 1000 }))
 		const uploads = page.Uploads ?? []
 		const signature = JSON.stringify(uploads.map(upload => [upload.Key, upload.UploadId]))
 		if (page.IsTruncated && (!uploads.length || signature === previousUploads)) {
@@ -157,12 +187,18 @@ export const reclaimR2VideoUpload = async (
 			if (!Key || !UploadId) {
 				throw new Error('R2 返回的待取消分片缺少对象键或会话 ID')
 			}
-			await abortMissingSafe(dash, Key, prefix, UploadId)
+			assertR2ObjectKey(Key, prefix)
+			await abortMissingSafe(dash, Key, prefix, UploadId, storageProvider)
 		}
 		if (!page.IsTruncated) {
 			break
 		}
 		previousUploads = signature
+	}
+	if (cos) {
+		await deleteCosVideoVersions(dash, prefix)
+		await deleteCosVideoVersions(sourceBucket, sourceKey, true)
+		return
 	}
 	let previousKeys: string | undefined
 	while (true) {
@@ -196,6 +232,27 @@ export const reclaimR2VideoUpload = async (
 	await client().send(new DeleteObjectCommand({ Bucket: sourceBucket, Key: sourceKey }))
 }
 
+const deleteCosVideoVersions = async (bucket: string, prefix: string, exact = false): Promise<void> => {
+	const cos = client('cos')
+	let previousPage: string | undefined
+	while (true) {
+		const page = await cos.send(new ListObjectVersionsCommand({ Bucket: bucket, Prefix: prefix }))
+		const entries = [...(page.Versions ?? []), ...(page.DeleteMarkers ?? [])]
+		const signature = JSON.stringify(entries.map(entry => [entry.Key, entry.VersionId]))
+		if (page.IsTruncated && (!entries.length || signature === previousPage)) {
+			throw new Error('COS 对象版本列表没有推进')
+		}
+		for (const { Key, VersionId } of entries) {
+			if (!Key || !VersionId || !Key.startsWith(prefix)) { throw new Error('COS 返回了无效的对象版本') }
+			if (!exact || Key === prefix) {
+				await cos.send(new DeleteObjectCommand({ Bucket: bucket, Key, VersionId }))
+			}
+		}
+		if (!page.IsTruncated) { return }
+		previousPage = signature
+	}
+}
+
 /** R2 分片上传会话已不存在或已经结束。 */
 export class R2UploadSessionExpiredError extends Error {}
 
@@ -205,13 +262,13 @@ export class R2UploadSessionExpiredError extends Error {}
  * @param uploadId R2 分片上传会话 ID
  * @returns 已上传分片的编号和 ETag
  */
-export const listR2UploadedParts = async ({ bucket, key, allowedPrefix }: R2ObjectLocation, uploadId: string): Promise<R2UploadPart[]> => {
+export const listR2UploadedParts = async ({ bucket, key, allowedPrefix, storageProvider }: R2ObjectLocation, uploadId: string): Promise<R2UploadPart[]> => {
 	assertR2ObjectKey(key, allowedPrefix)
 	const parts: R2UploadPart[] = []
 	let marker: string | undefined
 	try {
 		while (true) {
-			const result = await client().send(new ListPartsCommand({ Bucket: bucket, Key: key, UploadId: uploadId, PartNumberMarker: marker }))
+			const result = await client(storageProvider).send(new ListPartsCommand({ Bucket: bucket, Key: key, UploadId: uploadId, PartNumberMarker: marker }))
 			for (const { PartNumber, ETag } of result.Parts ?? []) {
 				const etag = ETag?.replace(/^"(.*)"$/, '$1').toLowerCase()
 				if (typeof PartNumber !== 'number' || !Number.isSafeInteger(PartNumber) || PartNumber < 1 || !etag || !/^[a-f0-9]{32}$/.test(etag)) {
@@ -243,10 +300,10 @@ export const listR2UploadedParts = async ({ bucket, key, allowedPrefix }: R2Obje
  * @param contentLength 分片字节数
  * @returns 短期分片上传 URL
  */
-export const signR2UploadPartUrl = async ({ bucket, key, allowedPrefix }: R2ObjectLocation, uploadId: string, partNumber: number, contentLength: number): Promise<string> => {
+export const signR2UploadPartUrl = async ({ bucket, key, allowedPrefix, storageProvider }: R2ObjectLocation, uploadId: string, partNumber: number, contentLength: number): Promise<string> => {
 	assertR2ObjectKey(key, allowedPrefix)
 	const upload = new UploadPartCommand({ Bucket: bucket, Key: key, UploadId: uploadId, PartNumber: partNumber, ContentLength: contentLength })
-	return getSignedUrl(client(), upload, { expiresIn: R2_UPLOAD_PART_URL_EXPIRES_SECONDS, signableHeaders: new Set(['content-length']) })
+	return getSignedUrl(client(storageProvider), upload, { expiresIn: R2_UPLOAD_PART_URL_EXPIRES_SECONDS, signableHeaders: new Set(['content-length']) })
 }
 
 /**
@@ -254,9 +311,9 @@ export const signR2UploadPartUrl = async ({ bucket, key, allowedPrefix }: R2Obje
  * @param location 目标对象定位信息
  * @returns 对象大小和不带引号的 ETag
  */
-export const headR2Object = async ({ bucket, key, allowedPrefix }: R2ObjectLocation): Promise<{ size: number; etag: string }> => {
+export const headR2Object = async ({ bucket, key, allowedPrefix, storageProvider }: R2ObjectLocation): Promise<{ size: number; etag: string }> => {
 	assertR2ObjectKey(key, allowedPrefix)
-	const result = await client().send(new HeadObjectCommand({ Bucket: bucket, Key: key }))
+	const result = await client(storageProvider).send(new HeadObjectCommand({ Bucket: bucket, Key: key }))
 	const size = Number(result.ContentLength)
 	const etag = (result.ETag || '').replace(/^"|"$/g, '')
 	if (!Number.isSafeInteger(size) || size <= 0 || !etag) {
@@ -279,13 +336,13 @@ export const completeR2MultipartUpload = async (
 	parts: R2UploadPart[],
 	size: number,
 ): Promise<{ size: number; etag: string }> => {
-	const { bucket, key, allowedPrefix } = location
+	const { bucket, key, allowedPrefix, storageProvider } = location
 	assertR2ObjectKey(key, allowedPrefix)
 	// R2 的分片 ETag 为 MD5，合并后的 ETag 由分片 MD5 的原始字节和分片数生成。
 	const digest = createHash('md5').update(Buffer.concat(parts.map(part => Buffer.from(part.etag, 'hex')))).digest('hex')
-	const expectedEtag = `${digest}-${parts.length}`
+	let expectedEtag = storageProvider === 'cos' ? undefined : `${digest}-${parts.length}`
 	try {
-		await client().send(new CompleteMultipartUploadCommand({
+		const completed = await client(storageProvider).send(new CompleteMultipartUploadCommand({
 			Bucket: bucket,
 			Key: key,
 			UploadId: uploadId,
@@ -293,13 +350,18 @@ export const completeR2MultipartUpload = async (
 				Parts: parts.map(part => ({ PartNumber: part.partNumber, ETag: `"${part.etag}"` })),
 			},
 		}))
+		if (storageProvider === 'cos') {
+			expectedEtag = completed.ETag?.replace(/^"|"$/g, '')
+			if (!expectedEtag) { throw new Error('COS 未返回合并对象 ETag') }
+		}
 	} catch (error) {
 		if (!(error instanceof Error) || error.name !== 'NoSuchUpload') {
 			throw error
 		}
 	}
 	const head = await headR2Object(location)
-	if (head.size !== size || head.etag !== expectedEtag) {
+	// COS 的合并 ETag 由服务生成。会话已完成时，唯一原片键下的对象就是上次成功合并的结果。
+	if (head.size !== size || (expectedEtag && head.etag !== expectedEtag)) {
 		throw new Error('R2 合并对象大小或 ETag 校验失败')
 	}
 	return head
@@ -382,9 +444,9 @@ export const createR2TemporaryCredentials = (scope: R2TemporaryCredentialScope):
  * @param location 目标对象定位信息
  * @returns UTF-8 文本
  */
-export const getR2ObjectText = async ({ bucket, key, allowedPrefix }: R2ObjectLocation): Promise<string> => {
+export const getR2ObjectText = async ({ bucket, key, allowedPrefix, storageProvider }: R2ObjectLocation): Promise<string> => {
 	assertR2ObjectKey(key, allowedPrefix)
-	const result = await client().send(new GetObjectCommand({ Bucket: bucket, Key: key }))
+	const result = await client(storageProvider).send(new GetObjectCommand({ Bucket: bucket, Key: key }))
 	if (!result.Body) {
 		throw new Error('R2 对象为空')
 	}
@@ -399,12 +461,12 @@ export const getR2ObjectText = async ({ bucket, key, allowedPrefix }: R2ObjectLo
  * @returns 写入完成的 Promise
  */
 export const putR2ObjectText = async (
-	{ bucket, key, allowedPrefix }: R2ObjectLocation,
+	{ bucket, key, allowedPrefix, storageProvider }: R2ObjectLocation,
 	body: string,
 	options: { contentType: string; cacheControl: string },
 ): Promise<void> => {
 	assertR2ObjectKey(key, allowedPrefix)
-	await client().send(new PutObjectCommand({
+	await client(storageProvider).send(new PutObjectCommand({
 		Bucket: bucket,
 		Key: key,
 		Body: body,

@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto'
 
 const DEFAULT_CDN_URL_TTL_SECONDS = 14_400
 
-const tencentCdnOrigin = (): string => {
-	const value = process.env.VIDEO_CDN_ORIGIN || ''
+const tencentCdnOrigin = (cos: boolean): string => {
+	const value = (cos ? process.env.VIDEO_COS_DASH_CDN_ORIGIN : process.env.VIDEO_CDN_ORIGIN) || ''
 	const origin = new URL(value)
 	if (origin.protocol !== 'https:' || origin.pathname !== '/' || origin.search || origin.hash || origin.username || origin.password) {
 		throw new Error('腾讯云 CDN 播放域名必须使用不带路径的 HTTPS URL')
@@ -11,8 +11,8 @@ const tencentCdnOrigin = (): string => {
 	return origin.origin
 }
 
-const tencentCdnKey = (): string => {
-	const key = process.env.VIDEO_CDN_KEY || ''
+const tencentCdnKey = (cos: boolean): string => {
+	const key = (cos ? process.env.VIDEO_COS_DASH_CDN_KEY : process.env.VIDEO_CDN_KEY) || ''
 	if (!/^[A-Za-z0-9]{6,40}$/.test(key)) {
 		throw new Error('腾讯云 CDN Type D 密钥格式无效，须为 6–40 位字母或数字')
 	}
@@ -39,9 +39,10 @@ export const getTencentCdnUrlTtlSeconds = (): number => {
  * 生成腾讯云 CDN Type D 鉴权 URL（`?sign=md5(key + path + t)&t=<十进制签发秒>`）。
  * @param path CDN 对象路径，必须以 `/` 开头且不含查询参数
  * @param issuedAt Unix 秒级签发时间（十进制）
+ * @param cos 分片是否在 COS
  * @returns 带 sign 和 t 参数的 HTTPS 播放 URL
  */
-export const signTencentCdnUrl = (path: string, issuedAt = Math.floor(Date.now() / 1000)): string => {
+export const signTencentCdnUrl = (path: string, issuedAt = Math.floor(Date.now() / 1000), cos = false): string => {
 	const hasControlCharacter = [...path].some(character => {
 		const code = character.charCodeAt(0)
 		return code < 0x20 || code === 0x7f
@@ -54,6 +55,6 @@ export const signTencentCdnUrl = (path: string, issuedAt = Math.floor(Date.now()
 	}
 	const encodedPath = path.split('/').map(segment => encodeURIComponent(segment)).join('/')
 	const timestamp = String(issuedAt)
-	const sign = createHash('md5').update(`${tencentCdnKey()}${encodedPath}${timestamp}`).digest('hex')
-	return `${tencentCdnOrigin()}${encodedPath}?sign=${sign}&t=${timestamp}`
+	const sign = createHash('md5').update(`${tencentCdnKey(cos)}${encodedPath}${timestamp}`).digest('hex')
+	return `${tencentCdnOrigin(cos)}${encodedPath}?sign=${sign}&t=${timestamp}`
 }

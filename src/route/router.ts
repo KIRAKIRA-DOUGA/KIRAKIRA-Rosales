@@ -1,3 +1,4 @@
+import { completeUserImageUploadController, issueUserImageUploadController } from '../controller/ImageUploadController.js'
 import Router from '@koa/router'
 import { createOrUpdateUserBrowsingHistoryController, getUserBrowsingHistoryWithFilterController } from '../controller/BrowsingHistoryController.js'
 import { emitDanmakuController, getDanmakuListByKvidController } from '../controller/DanmakuController.js'
@@ -14,7 +15,6 @@ import {
 	getBlockedUserController,
 	getMyInvitationCodeController,
 	getSelfUserInfoController,
-	getUserAvatarUploadSignedUrlController,
 	getUserInfoByUidController,
 	getUserSettingsController,
 	updateOrCreateUserInfoController,
@@ -54,7 +54,7 @@ import { createVideoTagController, getVideoTagByTagIdController, searchVideoTagC
 import { emitVideoUpvoteController, cancelVideoUpvoteController, emitVideoDownvoteController, cancelVideoDownvoteController } from '../controller/VideoVoteController.js'
 import { adminGetUserRolesByUidController, adminUpdateUserRoleController, createRbacApiPathController, createRbacRoleController, deleteRbacApiPathController, deleteRbacRoleController, getRbacApiPathController, getRbacRoleController, updateApiPathPermissionsForRoleController } from '../controller/RbacController.js'
 import { getStgEnvBackEndSecretController } from '../controller/ConsoleSecretController.js'
-import { addNewUid2FeedGroupController, administratorApproveFeedGroupInfoChangeController, administratorDeleteFeedGroupController, createFeedGroupController, createOrEditFeedGroupInfoController, deleteFeedGroupController, followingUploaderController, getFeedContentController, getFeedGroupCoverUploadSignedUrlController, getFeedGroupListController, getFollowerListController, getFollowingListController, getFollowStatsController, removeUidFromFeedGroupController, unfollowingUploaderController } from '../controller/FeedController.js'
+import { addNewUid2FeedGroupController, administratorApproveFeedGroupInfoChangeController, administratorDeleteFeedGroupController, createFeedGroupController, createOrEditFeedGroupInfoController, deleteFeedGroupController, followingUploaderController, getFeedContentController, getFeedGroupListController, getFollowerListController, getFollowingListController, getFollowStatsController, removeUidFromFeedGroupController, unfollowingUploaderController } from '../controller/FeedController.js'
 import { addRegexController, blockKeywordController, blockTagController, blockUserByUidController, getBlockListController, hideUserByUidController, removeRegexController, showUserByUidController, unblockKeywordController, unblockTagController, unblockUserByUidController } from '../controller/BlockController.js'
 
 const router = new Router()
@@ -205,7 +205,6 @@ router.get('/user/check', checkUserTokenController) // 根据 uid, token 校验�
 router.get('/user/logout', userLogoutController) // 清除浏览器中的 cookie（用户登出）
 // https://localhost:30000/user/logout
 
-router.get('/user/avatar/preUpload', getUserAvatarUploadSignedUrlController) // 获取用于上传头像的预签名 URL, 上传限时 60 秒
 // https://localhost:30000/user/avatar/preUpload
 // cookie: uid, token
 
@@ -480,6 +479,8 @@ router.post('/video/search/tag', searchVideoByVideoTagIdController) // 根据 TA
 // 	"tagId": [1, 2]
 // }
 
+router.post('/media/image/upload', issueUserImageUploadController)
+router.post('/media/image/:assetId/complete', completeUserImageUploadController)
 router.post('/video/asset/upload', issueVideoAssetUploadController) // 获取 R2 视频或 COS 封面上传凭证
 router.post('/video/asset/:assetId/part', getVideoAssetUploadPartController) // 批量签发 R2 原片分片的上传地址
 router.get('/video/asset/:assetId/manifest', getVideoManifestController) // 获取带腾讯云 CDN Type D 分片签名的主 MPD
@@ -785,8 +786,6 @@ router.delete('/feed/deleteFeedGroup', deleteFeedGroupController) // 删除动�
 // 	"feedGroupUuid": "xxxxxxxxxxxxxxxxxxxxx"
 // }
 
-router.get('/feed/getFeedGroupCoverUploadSignedUrl', getFeedGroupCoverUploadSignedUrlController) // 获取用于用户上传头像的预签名 URL, 上传限时 60 秒
-// https://localhost:30000/feed/getFeedGroupCoverUploadSignedUrl
 // cookie: uuid, token
 
 router.post('/feed/createOrEditFeedGroupInfo', createOrEditFeedGroupInfoController) // 创建或更新动态分组信息

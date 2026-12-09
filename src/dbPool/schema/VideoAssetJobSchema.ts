@@ -15,6 +15,8 @@ const schema = {
 	tier: { type: String, enum: [...VIDEO_TIERS], required: true },
 	/** R2 原片对象键 */
 	sourceKey: { type: String, required: true },
+	/** 原片和本次转码产物所在的对象存储。 */
+	storageProvider: { type: String, enum: ['r2', 'cos'] as const },
 	/** 原片字节数 */
 	sourceSize: { type: Number, required: true },
 	/** 原片 ETag */

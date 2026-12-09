@@ -3,10 +3,12 @@ import { withMongoDBTransaction } from '../common/MongoDBSessionTool.js'
 import { reclaimR2VideoUpload } from '../common/R2StorageTool.js'
 import { countDataFromMongoDB, findOneAndUpdateWithOperators4MongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { VideoAssetJobSchema } from '../dbPool/schema/VideoAssetJobSchema.js'
+import { FeedGroupSchema } from '../dbPool/schema/FeedSchema.js'
+import { UserInfoSchema } from '../dbPool/schema/UserSchema.js'
 import { VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
 import { ReviewVideo, VideoSchema } from '../dbPool/schema/VideoSchema.js'
 import { logging } from './loggingService.js'
-import { reclaimCoverAsset } from './VideoCoverStorageService.js'
+import { imageAssetUrl, reclaimCoverAsset } from './VideoCoverStorageService.js'
 
 const { schemaInstance, collectionName } = VideoAssetSchema
 type Asset = InferSchemaType<typeof schemaInstance>
@@ -45,7 +47,7 @@ const protectedReferences = (asset: Asset): FilterQuery<ReviewVideo> => {
 		}
 	}
 	const origin = process.env.VIDEO_MEDIA_ORIGIN
-	const image = origin ? `${new URL(origin).origin}/covers/${assetId}.jpg` : undefined
+	const image = origin ? imageAssetUrl(assetId, asset.imageUsage) : undefined
 	return {
 		deletedAt: null,
 		$or: [
@@ -66,10 +68,26 @@ const reserveForReclamation = async (assetId: string): Promise<Asset | undefined
 		if (!asset) {
 			return undefined
 		}
-		if (asset.kind === 'cover' && process.env.VIDEO_DEFAULT_COVER?.endsWith(`/covers/${assetId}.jpg`)) {
+		const usage = asset.imageUsage
+		if (asset.kind === 'cover' && process.env.VIDEO_DEFAULT_COVER?.endsWith(`/${assetId}.jpg`)) {
 			return undefined
 		}
-		const references = await countDataFromMongoDB(protectedReferences(asset), VideoSchema.schemaInstance, VideoSchema.collectionName, options)
+		let references
+		if (usage === 'avatar' || usage === 'profile-banner') {
+			const field = usage === 'avatar' ? 'avatar' : 'userBannerImage'
+			references = await countDataFromMongoDB(
+				{ UUID: asset.ownerUUID, [field]: imageAssetUrl(assetId, usage) }, UserInfoSchema.schemaInstance, UserInfoSchema.collectionName, options,
+			)
+		} else if (usage === 'feed-group-cover') {
+			references = await countDataFromMongoDB(
+				{ feedGroupCreatorUuid: asset.ownerUUID, customCover: imageAssetUrl(assetId, usage) }, FeedGroupSchema.schemaInstance, FeedGroupSchema.collectionName, options,
+			)
+		} else {
+			references = await countDataFromMongoDB(protectedReferences(asset), VideoSchema.schemaInstance, VideoSchema.collectionName, options)
+		}
+		if (!references.success) {
+			throw new Error('读取图片引用失败')
+		}
 		if (references.result) {
 			return undefined
 		}
@@ -93,9 +111,9 @@ const reserveForReclamation = async (assetId: string): Promise<Asset | undefined
 const reclaimAsset = async (asset: Asset): Promise<void> => {
 	const { assetId, reclaimStartedAt, reclaimLeaseUntil } = asset
 	if (asset.kind === 'video' && asset.uploadId && asset.sourceBucket && asset.sourceKey) {
-		await reclaimR2VideoUpload(assetId, asset.uploadId, asset.sourceBucket, asset.sourceKey, asset.multipartUploadId)
+		await reclaimR2VideoUpload(assetId, asset.uploadId, asset.sourceBucket, asset.sourceKey, asset.multipartUploadId, asset.storageProvider)
 	} else if (asset.kind === 'cover' && asset.bucket && asset.objectKey) {
-		await reclaimCoverAsset(asset.bucket, asset.objectKey, assetId)
+		await reclaimCoverAsset(asset.bucket, asset.objectKey, assetId, asset.imageUsage)
 	} else {
 		throw new Error('待回收素材缺少可验证的对象定位信息')
 	}

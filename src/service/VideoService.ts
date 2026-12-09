@@ -82,7 +82,7 @@ export const uploadVideoService = async (uploadVideoRequest: UploadVideoRequestD
 				...reviewStateFields('pending'),
 			}))
 			const image = uploadVideoRequest.image === 'default' ? process.env.VIDEO_DEFAULT_COVER || '' : uploadVideoRequest.image
-			const coverAssetId = uploadVideoRequest.image.match(/\/covers\/([a-f0-9]{32})\.jpg$/)?.[1]
+			const coverAssetId = uploadVideoRequest.image.match(/\/covers?\/([a-f0-9]{32})\.jpg$/)?.[1]
 			const videoTagList = uploadVideoRequest.videoTagList.map(tag => ({ ...tag, editDateTime: nowDate }))
 
 			// 准备上传到 MongoDB 的数据

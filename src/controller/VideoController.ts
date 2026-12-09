@@ -296,8 +296,8 @@ export const issueVideoAssetUploadController = async (ctx: koaCtx, next: koaNext
 		return
 	}
 
-	const body = (ctx.request.body ?? {}) as { kind?: unknown; assetId?: unknown; size?: unknown }
-	ctx.body = await issueVideoAssetUploadService(uuid, token, body.kind, body.assetId, body.size)
+	const body = (ctx.request.body ?? {}) as { kind?: unknown; assetId?: unknown; size?: unknown; coverDirectory?: unknown }
+	ctx.body = await issueVideoAssetUploadService(uuid, token, body.kind, body.assetId, body.size, body.coverDirectory !== 'cover')
 	await next()
 }
 

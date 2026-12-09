@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import COS from 'cos-nodejs-sdk-v5'
+import { ClientSession, InferSchemaType } from 'mongoose'
+import { findOneAndUpdateWithOperators4MongoDB } from '../dbPool/DbClusterPool.js'
+import { VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
 import { logging } from './loggingService.js'
 
 const MAX_COVER_SOURCE_BYTES = 32 * 1024 ** 2
@@ -17,7 +20,71 @@ const coverStorage = (): { cos: COS; region: string } => {
 	return { cos: coverCos, region }
 }
 
-const coverKey = (assetId: string): string => `covers/${assetId}.jpg`
+export type ImageUsage = 'cover' | 'avatar' | 'profile-banner' | 'feed-group-cover'
+
+/**
+ * 生成暂存上传原件的 COS 对象键。
+ * @param assetId 图片素材 ID
+ * @param usage 图片用途
+ * @returns COS 原件对象键
+ */
+export const imageSourceKey = (assetId: string, usage?: ImageUsage | null): string => `source/${usage ?? 'cover'}/${assetId}`
+
+/**
+ * 解析图片成品地址中的素材 ID，确保来源与用途均匹配。
+ * @param value 图片地址
+ * @param usage 图片用途
+ * @returns 有效成品地址上的素材 ID
+ */
+export const getImageAssetId = (value: unknown, usage?: ImageUsage | null): string | undefined => {
+	if (typeof value !== 'string') { return undefined }
+	const id = value.match(/\/([a-f0-9]{32})\.jpg$/)?.[1]
+	return id && value === imageAssetUrl(id, usage) ? id : undefined
+}
+
+/**
+ * 在更新用户资料或分组的事务中验证准备引用的图片，并与素材回收互斥。
+ * @param image 新图片地址
+ * @param usage 图片用途
+ * @param ownerUUID 图片所属用户
+ * @param session 保存引用的事务
+ * @returns 空图片或当前用户可使用的 COS 成品返回 true
+ */
+export const protectUserImage = async (image: unknown, usage: Exclude<ImageUsage, 'cover'>, ownerUUID: string, session: ClientSession): Promise<boolean> => {
+	if (image === undefined || image === '') { return true }
+	const assetId = getImageAssetId(image, usage)
+	if (!assetId) { return false }
+	const { schemaInstance, collectionName } = VideoAssetSchema
+	type Asset = InferSchemaType<typeof schemaInstance>
+	const result = await findOneAndUpdateWithOperators4MongoDB<Asset>(
+		{ assetId, ownerUUID, kind: 'cover', imageUsage: usage, state: 'ready', reclaimStartedAt: null },
+		{ $set: { updatedAt: Date.now() } },
+		schemaInstance, collectionName, { session, preserveError: true },
+	)
+	return result.success
+}
+
+/**
+ * 根据用途生成 COS 图片成品对象键，历史稿件封面沿用原有目录。
+ * @param assetId 图片素材 ID
+ * @param usage 图片用途
+ * @returns COS 成品对象键
+ */
+export const imageObjectKey = (assetId: string, usage?: ImageUsage | null): string => `${usage ?? 'covers'}/${assetId}.jpg`
+
+/**
+ * 生成 COS 图片对外访问地址。
+ * @param assetId 图片素材 ID
+ * @param usage 图片用途
+ * @returns 图片成品 URL
+ */
+export const imageAssetUrl = (assetId: string, usage?: ImageUsage | null): string => {
+	const origin = new URL(process.env.VIDEO_MEDIA_ORIGIN || '')
+	if (origin.protocol !== 'https:' || origin.href !== `${origin.origin}/`) {
+		throw new Error('图片分发地址必须使用 HTTPS 域名')
+	}
+	return `${origin.origin}/${imageObjectKey(assetId, usage)}`
+}
 
 const assertSourceVersion = (versionId: string): void => {
 	if (!versionId || versionId === 'null') {
@@ -76,12 +143,13 @@ export const getCoverSourceVersion = async (bucket: string, key: string, version
  * 从 COS 源站判断公开路径下是否已有非空 JPEG 成品。
  * @param bucket 封面 COS 桶名
  * @param assetId 封面素材 ID
+ * @param usage 图片用途
  * @returns 成品存在且格式、大小有效时为 true，其他查询错误继续抛出
  */
-export const hasPublishedCover = async (bucket: string, assetId: string): Promise<boolean> => {
+export const hasPublishedCover = async (bucket: string, assetId: string, usage?: ImageUsage | null): Promise<boolean> => {
 	const { cos, region } = coverStorage()
 	try {
-		const object = await runCoverCosRequest('查询 COS 封面成品', () => cos.headObject({ Bucket: bucket, Region: region, Key: coverKey(assetId) }))
+		const object = await runCoverCosRequest('查询 COS 封面成品', () => cos.headObject({ Bucket: bucket, Region: region, Key: imageObjectKey(assetId, usage) }))
 		return getPublishedCoverSize(object) !== undefined
 	} catch (error) {
 		if (readObject(error)?.statusCode === 404) {
@@ -97,13 +165,14 @@ export const hasPublishedCover = async (bucket: string, assetId: string): Promis
  * @param objectKey 封面原件对象键
  * @param assetId 封面素材 ID
  * @param sourceVersion 已绑定的原件版本
+ * @param usage 图片用途
  * @returns 成品生成且通过校验时完成，复制、转换或核对失败时抛出错误
  */
-export const publishCover = async (bucket: string, objectKey: string, assetId: string, sourceVersion: string): Promise<void> => {
+export const publishCover = async (bucket: string, objectKey: string, assetId: string, sourceVersion: string, usage?: ImageUsage | null): Promise<void> => {
 	assertSourceVersion(sourceVersion)
 	const { cos, region } = coverStorage()
 	const protectedCopy = { Bucket: bucket, Region: region, Key: `source/cover-processing/${assetId}/${randomUUID()}` }
-	const outputKey = coverKey(assetId)
+	const outputKey = imageObjectKey(assetId, usage)
 	let copyVersion: string | undefined
 
 	try {
@@ -157,10 +226,11 @@ export const publishCover = async (bucket: string, objectKey: string, assetId: s
  * @param bucket MongoDB 记录的封面桶
  * @param objectKey MongoDB 记录的封面原件键
  * @param assetId 封面素材标识
+ * @param usage 图片用途
  * @returns 已清理两个对象键的所有版本
  */
-export const reclaimCoverAsset = async (bucket: string, objectKey: string, assetId: string): Promise<void> => {
-	if (!/^[a-f0-9]{32}$/.test(assetId) || bucket !== process.env.VIDEO_COS_BUCKET || objectKey !== `source/cover/${assetId}`) {
+export const reclaimCoverAsset = async (bucket: string, objectKey: string, assetId: string, usage?: ImageUsage | null): Promise<void> => {
+	if (!/^[a-f0-9]{32}$/.test(assetId) || bucket !== process.env.VIDEO_COS_BUCKET || objectKey !== imageSourceKey(assetId, usage)) {
 		throw new Error('待回收 COS 封面的桶或对象键不匹配')
 	}
 	const { cos, region } = coverStorage()
@@ -183,7 +253,7 @@ export const reclaimCoverAsset = async (bucket: string, objectKey: string, asset
 			break
 		}
 	}
-	for (const key of [objectKey, coverKey(assetId)]) {
+	for (const key of [objectKey, imageObjectKey(assetId, usage)]) {
 		while (true) {
 			const page = await runCoverCosRequest('查询待回收 COS 封面版本', () => cos.listObjectVersions({
 				...target, Prefix: key,

@@ -37,6 +37,8 @@ const schema = {
 	ownerUUID: { type: String, required: true },
 	/** 素材类型（视频或封面） - 非空 */
 	kind: { type: String, enum: ['video', 'cover'], required: true },
+	/** 图片成品的用途和目录。历史稿件封面省略此字段。 */
+	imageUsage: { type: String, enum: ['cover', 'avatar', 'profile-banner', 'feed-group-cover'] as const },
 	/** 已绑定的稿件 KVID，视频素材投稿后写入，防止同一素材重复生成稿件 */
 	boundVideoId: Number,
 	/** 素材整体处理状态 - 非空 */
@@ -59,6 +61,8 @@ const schema = {
 	objectKey: String,
 	/** R2 视频原片桶名 */
 	sourceBucket: String,
+	/** 视频对象存储。旧记录无此字段时使用 R2。 */
+	storageProvider: { type: String, enum: ['r2', 'cos'] as const },
 	/** R2 视频原片对象键 */
 	sourceKey: String,
 	/** R2 上传代次 */

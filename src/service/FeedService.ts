@@ -1,5 +1,5 @@
 import { ClientSession, InferSchemaType, PipelineStage } from 'mongoose'
-import { AddNewUid2FeedGroupRequestDto, AddNewUid2FeedGroupResponseDto, AdministratorApproveFeedGroupInfoChangeRequestDto, AdministratorApproveFeedGroupInfoChangeResponseDto, AdministratorDeleteFeedGroupRequestDto, AdministratorDeleteFeedGroupResponseDto, CreateFeedGroupRequestDto, CreateFeedGroupResponseDto, CreateOrEditFeedGroupInfoRequestDto, CreateOrEditFeedGroupInfoResponseDto, DeleteFeedGroupRequestDto, DeleteFeedGroupResponseDto, FOLLOWING_TYPE, FollowingUploaderRequestDto, FollowingUploaderResponseDto, GetFeedContentRequestDto, GetFeedContentResponseDto, GetFeedGroupCoverUploadSignedUrlResponseDto, GetFeedGroupListResponseDto, GetFollowListRequestDto, GetFollowListResponseDto, GetFollowStatsRequestDto, GetFollowStatsResponseDto, RemoveUidFromFeedGroupRequestDto, RemoveUidFromFeedGroupResponseDto, UnfollowingUploaderRequestDto, UnfollowingUploaderResponseDto } from '../controller/FeedControllerDto.js'
+import { AddNewUid2FeedGroupRequestDto, AddNewUid2FeedGroupResponseDto, AdministratorApproveFeedGroupInfoChangeRequestDto, AdministratorApproveFeedGroupInfoChangeResponseDto, AdministratorDeleteFeedGroupRequestDto, AdministratorDeleteFeedGroupResponseDto, CreateFeedGroupRequestDto, CreateFeedGroupResponseDto, CreateOrEditFeedGroupInfoRequestDto, CreateOrEditFeedGroupInfoResponseDto, DeleteFeedGroupRequestDto, DeleteFeedGroupResponseDto, FOLLOWING_TYPE, FollowingUploaderRequestDto, FollowingUploaderResponseDto, GetFeedContentRequestDto, GetFeedContentResponseDto, GetFeedGroupListResponseDto, GetFollowListRequestDto, GetFollowListResponseDto, GetFollowStatsRequestDto, GetFollowStatsResponseDto, RemoveUidFromFeedGroupRequestDto, RemoveUidFromFeedGroupResponseDto, UnfollowingUploaderRequestDto, UnfollowingUploaderResponseDto } from '../controller/FeedControllerDto.js'
 import { FeedGroupSchema, FollowingSchema, UnfollowingSchema } from '../dbPool/schema/FeedSchema.js'
 import { UserSettingsSchema } from '../dbPool/schema/UserSchema.js'
 import { checkUserExistsByUuidService, checkUserTokenByUuidService, getUserUuid } from './UserService.js'
@@ -8,8 +8,8 @@ import { deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, insertData2Mong
 import { abortAndEndSession, commitAndEndSession, createAndStartSession } from '../common/MongoDBSessionTool.js'
 import { CheckUserExistsByUuidRequestDto } from '../controller/UserControllerDto.js'
 import { v4 as uuidV4 } from 'uuid'
-import { generateSecureRandomString } from '../common/RandomTool.js'
-import { createCloudflareImageUploadSignedUrl } from '../cloudflare/index.js'
+import { protectUserImage } from './VideoCoverStorageService.js'
+import { withMongoDBTransaction } from '../common/MongoDBSessionTool.js'
 import { VideoSchema } from '../dbPool/schema/VideoSchema.js'
 import { publicVideoFilter } from './ReviewStateService.js'
 import { logging } from './loggingService.js'
@@ -259,7 +259,13 @@ export const createFeedGroupService = async (createFeedGroupRequest: CreateFeedG
 			editDateTime: now,
 		}
 
-		const insertFeedGroupDataResult = await insertData2MongoDB<FeedGroup>(feedGroupData, feedGroupSchemaInstance, feedGroupCollectionName)
+		const insertFeedGroupDataResult = await withMongoDBTransaction(async session => {
+			if (!await protectUserImage(withCustomCoverUrl, 'feed-group-cover', uuid, session)) { return undefined }
+			return insertData2MongoDB<FeedGroup>(feedGroupData, feedGroupSchemaInstance, feedGroupCollectionName, { session, preserveError: true })
+		})
+		if (!insertFeedGroupDataResult) {
+			return { success: false, tooManyUidInOnce: false, message: '分组封面无效，请重新上传' }
+		}
 
 		if (!insertFeedGroupDataResult.success) {
 			logging('ERROR', '创建动态分组失败，插入数据失败。')
@@ -538,35 +544,6 @@ export const deleteFeedGroupService = async (deleteFeedGroupRequest: DeleteFeedG
 }
 
 /**
- * 获取用于上传动态分组封面图的预签名 URL
- * @param uuid 用户的 UUID
- * @param token 用户的 token
- * @returns GetFeedGroupCoverUploadSignedUrlResponseDto 获取用于上传动态分组封面图的预签名 URL 的请求响应
- */
-export const getFeedGroupCoverUploadSignedUrlService = async (uuid: string, token: string): Promise<GetFeedGroupCoverUploadSignedUrlResponseDto> => {
-	try {
-		if (!(await checkUserTokenByUuidService(uuid, token)).success) {
-			logging('ERROR', '获取用于上传动态分组封面图的预签名 URL 失败，用户校验未通过')
-			return { success: false, message: '获取用于上传动态分组封面图的预签名 URL 失败，用户校验未通过' }
-		}
-		const now = new Date().getTime()
-		const fileName = `feed-group-cover-${uuid}-${generateSecureRandomString(32)}-${now}`
-		try {
-			const signedUrl = await createCloudflareImageUploadSignedUrl(fileName, 660)
-			if (signedUrl) {
-				return { success: true, message: '获取用于上传动态分组封面图的预签名 URL 成功', result: { fileName, signedUrl } }
-			}
-		} catch (error) {
-			logging('ERROR', '获取用于上传动态分组封面图的预签名 URL 失败，请求失败', error)
-			return { success: false, message: '获取用于上传动态分组封面图的预签名 URL 失败，请求失败' }
-		}
-	} catch (error) {
-		logging('ERROR', '获取用于上传动态分组封面图的预签名 URL 时出错：', error)
-		return { success: false, message: '获取用于上传动态分组封面图的预签名 URL 时出错，未知原因' }
-	}
-}
-
-/**
  * 创建或更新动态分组信息
  * 更新动态分组的名称或者头像 URL 都是这个接口
  *
@@ -604,7 +581,19 @@ export const createOrEditFeedGroupInfoService = async (createOrEditFeedGroupInfo
 			editDateTime: now,
 		}
 
-		const findOneAndUpdateFeedGroupDataResult = await findOneAndUpdateData4MongoDB<FeedGroup>(updateFeedGroupWhere, updateFeedGroupData, feedGroupSchemaInstance, feedGroupCollectionName)
+		const findOneAndUpdateFeedGroupDataResult = await withMongoDBTransaction(async session => {
+			const options = { session, preserveError: true } as const
+			const groups = await selectDataFromMongoDB<FeedGroup>(updateFeedGroupWhere, { customCover: 1 }, feedGroupSchemaInstance, feedGroupCollectionName, options)
+			const group = groups.result?.[0]
+			if (!groups.success || !group) { throw new Error('找不到当前用户的分组') }
+			if (feedGroupCustomCoverUrl !== group.customCover && !await protectUserImage(feedGroupCustomCoverUrl, 'feed-group-cover', uuid, session)) {
+				return undefined
+			}
+			return findOneAndUpdateData4MongoDB<FeedGroup>(updateFeedGroupWhere, updateFeedGroupData, feedGroupSchemaInstance, feedGroupCollectionName, options, false)
+		})
+		if (!findOneAndUpdateFeedGroupDataResult) {
+			return { success: false, message: '分组封面无效，请重新上传' }
+		}
 
 		if (!findOneAndUpdateFeedGroupDataResult.success || !findOneAndUpdateFeedGroupDataResult.result) {
 			logging('ERROR', '创建或更新动态分组信息失败，更新失败')

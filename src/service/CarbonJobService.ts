@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { ClientSession, InferSchemaType } from 'mongoose'
 import { safeEqualString } from '../common/HashTool.js'
+import { issueCosCredentials } from '../common/CosStorageTool.js'
 import { withMongoDBTransaction } from '../common/MongoDBSessionTool.js'
 import { createR2TemporaryCredentials, requireEnvironmentVariable } from '../common/R2StorageTool.js'
 import { BASE_VIDEO_TIER, CURRENT_VIDEO_TIERS, CurrentVideoTierName, isCurrentVideoTier, LEGACY_BASE_VIDEO_TIER } from '../common/VideoTier.js'
@@ -107,9 +108,9 @@ const setAssetTierState = (job: Job, state: Job['state'], now: number, session: 
 		{ session, preserveError: true },
 	)
 
-const tryClaimCarbonJob = async (tier: CurrentVideoTierName | { $in: CurrentVideoTierName[] }, preferredSourceKey?: string): Promise<Job | undefined> => {
+const tryClaimCarbonJob = async (tier: CurrentVideoTierName | { $in: CurrentVideoTierName[] }, supportsCos: boolean, preferredSourceKey?: string): Promise<Job | undefined> => {
 	const now = Date.now()
-	const eligibility = { ...claimableJobs(now), tier }
+	const eligibility = { ...claimableJobs(now), tier, ...(!supportsCos ? { storageProvider: { $ne: 'cos' } } : {}) }
 	const candidates = await selectDataFromMongoDB<Job>(
 		{ ...eligibility, ...(preferredSourceKey ? { sourceKey: preferredSourceKey } : {}) },
 		{ jobId: 1, assetId: 1, uploadId: 1, tier: 1 },
@@ -171,6 +172,7 @@ export const claimCarbonJobService = async (body?: unknown, tierHint = ''): Prom
 		return { status: 400 }
 	}
 	const request = resultBody(body)
+	const supportsCos = request?.cos === true
 	const preferredSourceKeyValue = request?.sourceKey
 	const preferredSourceKey = typeof preferredSourceKeyValue === 'string' ? preferredSourceKeyValue : undefined
 	if (preferredSourceKeyValue !== undefined && (!preferredSourceKey
@@ -181,16 +183,16 @@ export const claimCarbonJobService = async (body?: unknown, tierHint = ''): Prom
 		return { status: 400 }
 	}
 	if (tiers.includes(BASE_VIDEO_TIER)) {
-		const base = await tryClaimCarbonJob(BASE_VIDEO_TIER)
+		const base = await tryClaimCarbonJob(BASE_VIDEO_TIER, supportsCos)
 		if (base) { return { status: 200, body: leasePayload(base) } }
 	}
 	const remaining = tiers.filter(tier => tier !== BASE_VIDEO_TIER)
 	if (preferredSourceKey && remaining.length > 0) {
-		const preferred = await tryClaimCarbonJob({ $in: remaining }, preferredSourceKey)
+		const preferred = await tryClaimCarbonJob({ $in: remaining }, supportsCos, preferredSourceKey)
 		if (preferred) { return { status: 200, body: leasePayload(preferred) } }
 	}
 	for (const tier of remaining) {
-		const claimed = await tryClaimCarbonJob(tier)
+		const claimed = await tryClaimCarbonJob(tier, supportsCos)
 		if (claimed) { return { status: 200, body: leasePayload(claimed) } }
 	}
 	return { status: 204 }
@@ -302,7 +304,7 @@ export const issueCarbonJobCredentialsService = async (body: unknown): Promise<{
 	}
 	const current = await selectDataFromMongoDB<Job>(
 		{ jobId: value.jobId, leaseId: value.leaseId, state: 'processing', leaseUntil: { $gt: Date.now() } },
-		{ sourceKey: 1, outputPrefix: 1 },
+		{ sourceKey: 1, outputPrefix: 1, storageProvider: 1 },
 		schemaInstance,
 		collectionName,
 		{ readPreference: 'primary' },
@@ -313,6 +315,21 @@ export const issueCarbonJobCredentialsService = async (body: unknown): Promise<{
 	}
 	if (!validKey(job.sourceKey, 'source/') || !job.outputPrefix || !validKey(`${job.outputPrefix}x`, 'dash/')) {
 		return { status: 409 }
+	}
+	if (job.storageProvider === 'cos') {
+		const bucket = requireEnvironmentVariable('VIDEO_COS_BUCKET')
+		const region = requireEnvironmentVariable('VIDEO_COS_REGION')
+		const [read, write] = await Promise.all([
+			issueCosCredentials(bucket, region, job.sourceKey, ['GetObject', 'HeadObject'], CARBON_CREDENTIAL_TTL_SECONDS),
+			issueCosCredentials(bucket, region, `${job.outputPrefix}*`, ['PutObject', 'InitiateMultipartUpload', 'UploadPart', 'CompleteMultipartUpload', 'AbortMultipartUpload'], CARBON_CREDENTIAL_TTL_SECONDS),
+		])
+		const credentials = (value: typeof read) => ({
+			accessKeyId: value.TmpSecretId,
+			secretAccessKey: value.TmpSecretKey,
+			sessionToken: value.SecurityToken,
+			expiresAt: value.ExpiredTime * 1000,
+		})
+		return { status: 200, body: { storageProvider: 'cos', bucket, region, source: credentials(read), output: credentials(write) } }
 	}
 	const source = createR2TemporaryCredentials({
 		bucket: requireEnvironmentVariable('VIDEO_R2_SOURCE_BUCKET'),

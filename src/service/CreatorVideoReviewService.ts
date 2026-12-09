@@ -5,6 +5,7 @@ import { ReviewVideo, ReviewVideoPart, ReviewVideoRevision } from '../dbPool/sch
 import { bindVideoAssetsService, protectVideoCoverAssetService } from './VideoAssetService.js'
 import { getReviewStatus, isPartPublic, reviewStateFields } from './ReviewStateService.js'
 import { enqueueVideoSearchSync } from './VideoSearchSyncService.js'
+import { getImageAssetId } from './VideoCoverStorageService.js'
 import { getPublishedDuration, markRetiredReviewAssets } from './VideoReviewService.js'
 import { ReviewActor, ReviewContext, ReviewSuccess, VideoReviewError, checkReviewActor, checkReviewUnlocked, checkReviewVersion, consumeReviewClaim, hasReviewTargets, logVideoReview, readReviewAssets, readReviewVideo, reviewPartId, reviseHighlight, runReviewMutation, writeReviewVideo } from './VideoReviewStore.js'
 
@@ -39,9 +40,8 @@ const metadataFrom = (request: EditVideoRequestDto, video: ReviewVideo, now: num
 	if (image !== previous.image) {
 		coverAssetId = null
 		if (image !== process.env.VIDEO_DEFAULT_COVER) {
-			const media = process.env.VIDEO_MEDIA_ORIGIN
-			const coverId = image?.match(/\/covers\/([a-f0-9]{32})\.jpg$/)?.[1]
-			if (!media || !coverId || image !== `${new URL(media).origin}/covers/${coverId}.jpg`) {
+			const coverId = getImageAssetId(image, 'cover') ?? getImageAssetId(image)
+			if (!coverId) {
 				throw new VideoReviewError('INVALID_ASSET', '封面地址不合法', 400)
 			}
 			coverAssetId = coverId
