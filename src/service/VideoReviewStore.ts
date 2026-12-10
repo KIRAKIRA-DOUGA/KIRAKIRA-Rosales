@@ -4,7 +4,7 @@ import { withMongoDBTransaction } from '../common/MongoDBSessionTool.js'
 import { getVideoBaseTier } from '../common/VideoTier.js'
 import { deleteOneDataFromMongoDB, findOneAndUpdateWithOperators4MongoDB, insertData2MongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { OrderByType } from '../dbPool/DbClusterPoolTypes.js'
-import { VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
+import { isRetiredCosVideoAsset, VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
 import { ReviewVideo, ReviewVideoPart, ReviewVideoRevision, VideoSchema } from '../dbPool/schema/VideoSchema.js'
 import { VideoReviewClaim, VideoReviewClaimSchema, VideoReviewLog, VideoReviewLogSchema, VideoReviewRequestSchema } from '../dbPool/schema/VideoReviewSchema.js'
 import { getReviewStatus } from './ReviewStateService.js'
@@ -260,6 +260,7 @@ export const getReviewAssetState = (asset: Asset | undefined, kind: 'video' | 'c
 	}
 	if (asset.kind !== kind || asset.ownerUUID !== ownerUUID || asset.state === 'failed') { return 'failed' }
 	if (kind === 'cover') { return asset.state === 'ready' ? 'ready' : 'waiting' }
+	if (isRetiredCosVideoAsset(asset)) { return 'failed' }
 	const tier = asset.tiers?.[getVideoBaseTier(asset.tiers)]
 	if (tier?.state === 'failed') { return 'failed' }
 	return asset.state === 'ready' && Boolean(asset.publishedManifestKey || asset.manifestKey) && (!tier || tier.state === 'ready') ? 'ready' : 'waiting'

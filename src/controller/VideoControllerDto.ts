@@ -492,8 +492,8 @@ export type VideoAssetUploadResponseDto = {
 	success: boolean;
 	/** 旧版客户端使用的上传协议标识，视频分片为 r2，COS 图片上传为 cos。 */
 	provider?: 'r2' | 'cos';
-	/** 视频原片的对象存储提供商。 */
-	storageProvider?: 'r2' | 'cos';
+	/** 供兼容客户端确认视频原片使用 R2。 */
+	storageProvider?: 'r2';
 	/** 失败原因 */
 	message?: string;
 	/** 视频上传会话已失效、达到会话限额或视频存储连接超时 */

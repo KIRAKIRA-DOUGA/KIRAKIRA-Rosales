@@ -1,5 +1,15 @@
-import { Schema } from 'mongoose'
+import { InferSchemaType, Schema } from 'mongoose'
 import { BASE_VIDEO_TIER, LEGACY_BASE_VIDEO_TIER } from '../../common/VideoTier.js'
+
+/** R2 转码任务查询兼容未标记存储类型的旧任务。 */
+export const r2VideoStorageFilter = { storageProvider: { $ne: 'cos' } } as const
+
+// 早期 COS 视频只记录 bucket 和 objectKey，未写入 storageProvider 或 sourceKey。
+const legacyCosVideoObjectKey = /^source\/video\/[a-f0-9]{32}$/
+export const r2VideoAssetStorageFilter = {
+	...r2VideoStorageFilter,
+	$nor: [{ sourceKey: { $in: [null, ''] }, objectKey: legacyCosVideoObjectKey }],
+}
 
 /**
  * 单个视频分档转码状态
@@ -61,7 +71,7 @@ const schema = {
 	objectKey: String,
 	/** R2 视频原片桶名 */
 	sourceBucket: String,
-	/** 视频对象存储。旧记录无此字段时使用 R2。 */
+	/** 视频对象存储。保留此字段用于识别已记录存储类型的旧 COS 视频。 */
 	storageProvider: { type: String, enum: ['r2', 'cos'] as const },
 	/** R2 视频原片对象键 */
 	sourceKey: String,
@@ -112,6 +122,16 @@ export const VideoAssetSchema = {
 	/** Mongoose Schema 实例 */
 	schemaInstance: new Schema(schema),
 }
+
+type VideoAssetStorage = Pick<InferSchemaType<typeof VideoAssetSchema.schemaInstance>, 'kind' | 'storageProvider' | 'sourceKey' | 'objectKey'>
+
+/**
+ * 判断视频素材是否来自已停用的 COS 路径，兼容早期未标记的记录。
+ * @param asset 视频或图片素材的存储字段
+ * @returns 是否应跳过此 COS 视频素材
+ */
+export const isRetiredCosVideoAsset = (asset: VideoAssetStorage): boolean => asset.kind === 'video'
+	&& (asset.storageProvider === 'cos' || (!asset.sourceKey && legacyCosVideoObjectKey.test(asset.objectKey ?? '')))
 
 VideoAssetSchema.schemaInstance.index({ ownerUUID: 1, kind: 1, state: 1, createdAt: -1 })
 VideoAssetSchema.schemaInstance.index({ kind: 1, state: 1, updatedAt: -1 })

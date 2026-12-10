@@ -8,7 +8,7 @@ import { ReviewVideo, VideoSchema } from '../dbPool/schema/VideoSchema.js'
 import { getReviewStatus, isPartPublic, reviewStateFields } from './ReviewStateService.js'
 import { enqueueVideoSearchSync } from './VideoSearchSyncService.js'
 import { Asset, ReviewActor, ReviewContext, ReviewRequestIdentity, VideoReviewError, checkReviewActor, checkReviewUnlocked, checkReviewVersion, closedHighlight, consumeReviewClaim, findReviewClaim, getReviewReadiness, getReviewTargets, hasReviewTargets, logVideoReview, readReviewAssets, readReviewVideo, reviewInsert, reviewPartId, reviewRead, reviewTasksFilter, runReviewMutation, writeReviewVideo } from './VideoReviewStore.js'
-import { VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
+import { isRetiredCosVideoAsset, r2VideoAssetStorageFilter, r2VideoStorageFilter, VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
 import { VIDEO_JOB_CANCELLED, VideoAssetJobSchema } from '../dbPool/schema/VideoAssetJobSchema.js'
 
 const claimLength = 30 * 60_000
@@ -235,17 +235,17 @@ export const markRetiredReviewAssets = async (before: ReviewVideo, after: Review
 		const [asset] = await reviewRead(VideoAssetSchema, {
 			assetId, ownerUUID: before.uploaderUUID, boundVideoId: { $in: [before.videoId, null] },
 		}, session)
-		if (!asset) { continue }
+		if (!asset || isRetiredCosVideoAsset(asset)) { continue }
 		// 同一个封面可能仍由别的稿件使用。该稿件最后撤下封面时要重新计算保留期。
 		const deadline = activeBefore.has(assetId) ? Math.max(asset.reclaimAfter ?? 0, reclaimAfter) : asset.reclaimAfter ?? reclaimAfter
 		await findOneAndUpdateWithOperators4MongoDB<Asset>(
-			{ assetId },
+			{ assetId, ...(asset.kind === 'video' ? r2VideoAssetStorageFilter : {}) },
 			{ $set: { reclaimAfter: deadline }, $unset: { boundVideoId: '' } },
 			VideoAssetSchema.schemaInstance, VideoAssetSchema.collectionName, options,
 		)
 		if (asset.kind === 'video') {
 			await updateManyWithOperators4MongoDB(
-				{ assetId, $or: [{ state: { $in: ['queued', 'processing'] } }, { state: 'failed', retryAt: { $ne: null } }] },
+				{ assetId, ...r2VideoStorageFilter, $or: [{ state: { $in: ['queued', 'processing'] } }, { state: 'failed', retryAt: { $ne: null } }] },
 				{
 					$set: { state: 'failed', error: { code: VIDEO_JOB_CANCELLED, retryable: false }, updatedAt: now },
 					$unset: { leaseId: 1, leaseUntil: 1, retryAt: 1, resultDigest: 1, outputCleanupAfter: 1 },

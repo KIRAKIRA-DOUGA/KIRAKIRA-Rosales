@@ -20,7 +20,7 @@ KIRAKIRA-Rosales 由 TypeScript 编写。因为 TypeScript 的类型检查能够
 后端的生产环境部署在 AWS 的 EKS 集群中。
 后端依赖于一个 MongoDB 数据库集群和一个 Elasticsearch 搜索引擎集群，它们同样部署在 AWS EKS 中。
 
-MongoDB 和 Elasticsearch 使用块存储。Rosales 管理素材、转码任务状态与主 MPD，Carbon 转码，腾讯云 CDN 使用 Type D 鉴权分发 DASH。COS 同一桶保存视频原片、DASH 产物、头像、资料背景图、动态分组封面和稿件封面。历史 R2 视频可在迁移期间继续播放和续传。
+MongoDB 和 Elasticsearch 使用块存储。Rosales 管理素材、转码任务状态与主 MPD，Carbon 转码，腾讯云 CDN 使用 Type D 鉴权分发 DASH。R2 保存视频原片和 DASH 产物。COS 保存头像、资料背景图、动态分组封面和稿件封面。
 
 [![](https://img.shields.io/badge/-JavaScript-F7DF1E?style=flat-square&logo=javascript&logoColor=black)](https://tc39.es)
 [![](https://img.shields.io/badge/-TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
@@ -47,7 +47,7 @@ git clone https://github.com/KIRAKIRA-DOUGA/KIRAKIRA-Rosales.git
 
 ### 2. 设置环境变量
 > [!IMPORTANT]
-> 下方的示例代码中并不包含全部环境变量，在实际使用时必须为每一个环境变量赋值。
+> 下方示例仅列出部分环境变量，请按实际启用的功能配置。
 > 全部环境变量及其作用请参阅：[.env.template](https://github.com/KIRAKIRA-DOUGA/KIRAKIRA-Rosales/blob/develop/.env.template)。
 ``` powershell
 # 对于不同操作系统，设置环境变量的方式也不同。以下为 Windows PowerShell 的示例
@@ -421,9 +421,10 @@ try {
 
 ### 视频业务配置
 
-- 部署使用 `rosales` 凭证模式并支持 COS 的 Carbon 镜像后，才将 `VIDEO_UPLOAD_STORAGE_PROVIDER` 切到 `cos`。历史 R2 视频继续使用其原有存储配置。
+- 视频原片和转码产物存放在 R2，播放读取 R2 产物。封面、头像等图片使用独立的 COS 配置。Carbon 使用 `rosales` 凭证模式获取 R2 短期凭证。
+- 历史 COS 视频素材与转码任务保留原记录，并跳过播放、转码和自动回收。早期未记录存储类型的 R2 视频仍可使用。
 - 预发布和生产应在升级全部 Rosales 实例、验证对象存储清理权限后设置 `VIDEO_ASSET_RECLAMATION_ENABLED=true`。
-- COS 桶启用版本控制。配置 `source/` 与 `dash/` 的非当前版本到期规则及未完成分块上传清理规则。保留期至少覆盖正式回收窗口。服务账号需要能枚举对象、版本和分块，删除对象和版本，以及中止分块上传。
+- COS 图片桶启用版本控制与数据万象，按图片对象前缀配置非当前版本到期和未完成分块上传清理。保留期至少覆盖正式回收窗口。服务账号需要能枚举和删除对象版本，并中止未完成的分块上传。
 - Lycoris 支持展示并审核分 P 标题后，在 Rosales 上设置 `VIDEO_PART_TITLE_REVIEW_ENABLED=true`。关闭期间暂停受理新的已发布分 P 标题修改，已入队标题仍可审核。
 
 #### 构建，然后运行

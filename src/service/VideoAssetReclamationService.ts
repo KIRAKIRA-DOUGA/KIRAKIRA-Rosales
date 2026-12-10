@@ -5,7 +5,7 @@ import { countDataFromMongoDB, deleteManyDataFromMongoDB, findOneAndUpdateWithOp
 import { VideoAssetJobSchema } from '../dbPool/schema/VideoAssetJobSchema.js'
 import { FeedGroupSchema } from '../dbPool/schema/FeedSchema.js'
 import { UserInfoSchema } from '../dbPool/schema/UserSchema.js'
-import { VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
+import { r2VideoAssetStorageFilter, r2VideoStorageFilter, VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
 import { ReviewVideo, VideoSchema } from '../dbPool/schema/VideoSchema.js'
 import { logging } from './loggingService.js'
 import { imageAssetUrls, reclaimCoverAsset } from './VideoCoverStorageService.js'
@@ -22,6 +22,7 @@ const SWEEP_BATCH_SIZE = 50
 
 const reclaimable = (now: number): FilterQuery<Asset> => ({
 	reclaimedAt: null,
+	$or: [{ kind: { $ne: 'video' } }, r2VideoAssetStorageFilter],
 	$and: [
 		{
 			$or: [
@@ -97,7 +98,7 @@ const reserveForReclamation = async (assetId: string): Promise<Asset | undefined
 		}
 		if (asset.kind === 'video') {
 			const jobs = await countDataFromMongoDB(
-				{ assetId, state: 'processing', leaseUntil: { $gt: now } },
+				{ assetId, state: 'processing', leaseUntil: { $gt: now }, ...r2VideoStorageFilter },
 				VideoAssetJobSchema.schemaInstance, VideoAssetJobSchema.collectionName, options,
 			)
 			if (jobs.result) {
@@ -115,7 +116,7 @@ const reserveForReclamation = async (assetId: string): Promise<Asset | undefined
 const reclaimAsset = async (asset: Asset): Promise<void> => {
 	const { assetId, reclaimStartedAt, reclaimLeaseUntil } = asset
 	if (asset.kind === 'video' && asset.uploadId && asset.sourceBucket && asset.sourceKey) {
-		await reclaimR2VideoUpload(assetId, asset.uploadId, asset.sourceBucket, asset.sourceKey, asset.multipartUploadId, asset.storageProvider)
+		await reclaimR2VideoUpload(assetId, asset.uploadId, asset.sourceBucket, asset.sourceKey, asset.multipartUploadId)
 	} else if (asset.kind === 'cover' && asset.bucket && asset.objectKey) {
 		await reclaimCoverAsset(asset.bucket, asset.objectKey, assetId, asset.imageUsage)
 	} else {
@@ -124,14 +125,14 @@ const reclaimAsset = async (asset: Asset): Promise<void> => {
 	await withMongoDBTransaction(async session => {
 		const options = { session, preserveError: true }
 		const finalized = await findOneAndUpdateWithOperators4MongoDB<Asset>(
-			{ assetId, reclaimStartedAt, reclaimLeaseUntil, reclaimedAt: null },
+			{ assetId, reclaimStartedAt, reclaimLeaseUntil, reclaimedAt: null, ...(asset.kind === 'video' ? r2VideoAssetStorageFilter : {}) },
 			{ $set: { state: 'failed', reclaimedAt: Date.now() }, $unset: {
 				reclaimLeaseUntil: '', multipartUploadId: '', sourceVersion: '', manifestKey: '', publishedManifestKey: '', tiers: '',
 			} },
 			schemaInstance, collectionName, options,
 		)
 		if (finalized.result && asset.kind === 'video') {
-			await deleteManyDataFromMongoDB({ assetId }, VideoAssetJobSchema.schemaInstance, VideoAssetJobSchema.collectionName, options)
+			await deleteManyDataFromMongoDB({ assetId, ...r2VideoStorageFilter }, VideoAssetJobSchema.schemaInstance, VideoAssetJobSchema.collectionName, options)
 		}
 	})
 }

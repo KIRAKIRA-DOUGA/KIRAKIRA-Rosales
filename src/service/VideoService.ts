@@ -703,7 +703,7 @@ export const uploaderGetVideoByKvidService = async (uploaderGetVideoByKvidReques
 					ensureOriginal: storedVideo.ensureOriginal,
 					videoPart: reviewParts.map((part, index) => ({
 						...part,
-						link: publiclyVisible && part.reviewStatus === 'approved' ? storedVideo.videoPart[index]?.link ?? '' : '',
+						link: publiclyVisible && part.reviewStatus === 'approved' && !part.assetId ? storedVideo.videoPart[index]?.link ?? '' : '',
 						pendingReview: part.reviewStatus === 'pending',
 					})),
 				},

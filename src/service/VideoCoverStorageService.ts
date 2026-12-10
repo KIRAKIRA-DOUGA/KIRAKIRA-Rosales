@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
-import { GetObjectCommand } from '@aws-sdk/client-s3'
 import COS from 'cos-nodejs-sdk-v5'
 import { ClientSession, InferSchemaType } from 'mongoose'
-import { getVideoObjectStorageClient, requireEnvironmentVariable } from '../common/R2StorageTool.js'
+import { getCosImageObject } from '../common/CosStorageTool.js'
+import { requireEnvironmentVariable } from '../common/R2StorageTool.js'
 import { findOneAndUpdateWithOperators4MongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { UserInfoSchema } from '../dbPool/schema/UserSchema.js'
 import { VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
@@ -160,9 +160,7 @@ export const readAvatar = async (
 		return undefined
 	}
 	try {
-		const { Body, ContentType, ContentLength } = await getVideoObjectStorageClient('cos').send(
-			new GetObjectCommand({ Bucket: bucket, Key: imageObjectKey(assetId, 'avatar') }),
-		)
+		const { Body, ContentType, ContentLength } = await getCosImageObject(bucket, imageObjectKey(assetId, 'avatar'))
 		if (!(Body instanceof Readable)) {
 			throw new Error('COS 未返回图片流')
 		}
