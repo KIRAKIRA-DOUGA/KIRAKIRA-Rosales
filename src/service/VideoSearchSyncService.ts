@@ -138,7 +138,8 @@ const processOutbox = async (client: Client): Promise<void> => {
 }
 
 const matchesCurrentDocument = (indexed: SearchDocument | undefined, expected: SearchDocument): boolean => {
-	return indexed?.reviewVersion === expected.reviewVersion && indexed.searchable === expected.searchable
+	// 分 P 标题等不进入搜索文档，审核版本独自变化时无需重写相同文档。
+	return Boolean(indexed && Number.isSafeInteger(indexed.reviewVersion)) && indexed?.searchable === expected.searchable
 		&& indexed.title === expected.title && indexed.description === expected.description && indexed.videoCategory === expected.videoCategory
 		&& isDeepStrictEqual(indexed.videoTagList, expected.videoTagList)
 }

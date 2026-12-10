@@ -7,31 +7,9 @@ import { getReviewStatus, isPartPublic, reviewStateFields } from './ReviewStateS
 import { enqueueVideoSearchSync } from './VideoSearchSyncService.js'
 import { getImageAssetId } from './VideoCoverStorageService.js'
 import { getPublishedDuration, markRetiredReviewAssets } from './VideoReviewService.js'
-import { ReviewActor, ReviewContext, ReviewSuccess, VideoReviewError, checkReviewActor, checkReviewUnlocked, checkReviewVersion, consumeReviewClaim, hasReviewTargets, logVideoReview, readReviewAssets, readReviewVideo, reviewPartId, reviseHighlight, runReviewMutation, writeReviewVideo } from './VideoReviewStore.js'
+import { ReviewActor, ReviewContext, ReviewSuccess, VideoReviewError, checkReviewActor, checkReviewUnlocked, checkReviewVersion, consumeReviewClaim, hasReviewTargets, logVideoReview, normalizedReviewMetadata, readReviewAssets, readReviewVideo, reviewPartId, reviseHighlight, runReviewMutation, writeReviewVideo } from './VideoReviewStore.js'
 
 type Metadata = Omit<ReviewVideoRevision, 'status' | 'submittedAt' | 'reason'>
-
-const normalizedMetadata = (data: Metadata) => ({
-	title: data.title,
-	image: data.image,
-	coverAssetId: data.coverAssetId || '',
-	description: data.description || '',
-	videoCategory: data.videoCategory,
-	copyright: data.copyright,
-	originalAuthor: data.originalAuthor || '',
-	originalLink: data.originalLink || '',
-	pushToFeed: data.pushToFeed,
-	ensureOriginal: data.ensureOriginal,
-	videoTagList: data.videoTagList.map(tag => ({
-		tagId: tag.tagId,
-		tagNameList: tag.tagNameList.map(group => ({
-			lang: group.lang,
-			tagName: group.tagName.map(name => ({
-				name: name.name, isDefault: name.isDefault, isOriginalTagName: Boolean(name.isOriginalTagName),
-			})),
-		})),
-	})),
-})
 
 const metadataFrom = (request: EditVideoRequestDto, video: ReviewVideo, now: number): Metadata => {
 	const image = request.image === 'default' ? process.env.VIDEO_DEFAULT_COVER : request.image
@@ -81,12 +59,27 @@ const editReviewParts = (items: EditVideoPartDto[] | undefined, video: ReviewVid
 			throw new VideoReviewError('INVALID_PART', '历史链接只能用于保留现有素材', 400)
 		}
 		included.add(partIndex)
-		const renamed = part.videoPartTitle !== videoPartTitle
-		const replacement = itemAsset && itemAsset !== part.assetId && itemAsset !== part.pendingAssetId ? itemAsset : undefined
-		const updated = { ...part, id: index, videoPartTitle, editDateTime: renamed || index !== part.id || replacement ? now : part.editDateTime }
+		const publishedPart = published && isPartPublic(part)
+		const renamed = publishedPart
+			? part.videoPartTitle.trim() !== videoPartTitle && part.pendingTitle !== videoPartTitle
+			: part.videoPartTitle !== videoPartTitle
+		if (publishedPart && renamed && process.env.VIDEO_PART_TITLE_REVIEW_ENABLED !== 'true') {
+			throw new VideoReviewError('PART_TITLE_REVIEW_UNAVAILABLE', '已发布分 P 暂停接受标题修改')
+		}
+		const replacement = itemAsset && itemAsset !== part.assetId && (itemAsset !== part.pendingAssetId || part.pendingAssetStatus === 'rejected')
+			? itemAsset : undefined
+		const updated = {
+			...part,
+			_id: part._id ?? new Types.ObjectId(),
+			id: index,
+			videoPartTitle: publishedPart ? part.videoPartTitle : videoPartTitle,
+			// 旧创作中心重排时回传线上标题；撤回待审标题使用放弃修订接口。
+			pendingTitle: publishedPart ? (renamed ? videoPartTitle : part.pendingTitle) : null,
+			editDateTime: renamed || index !== part.id || replacement ? now : part.editDateTime,
+		}
 		if (replacement) {
 			added.push(replacement)
-			if (published && isPartPublic(part)) {
+			if (publishedPart) {
 				return { ...updated, pendingAssetId: replacement, pendingAssetStatus: 'pending' as const, pendingAssetReason: null }
 			}
 			return { ...updated, assetId: replacement, link: null, ...reviewStateFields('pending'), ...clearPartReason }
@@ -118,8 +111,8 @@ export const editCreatorReviewVideo = async (actor: ReviewActor, body: EditVideo
 		const published = state === 'approved'
 		const previousMetadata = video.pendingRevision ?? video
 		const metadata = metadataFrom(body, video, now)
-		const previousValues = normalizedMetadata(previousMetadata)
-		const proposedValues = normalizedMetadata(metadata)
+		const previousValues = normalizedReviewMetadata(previousMetadata)
+		const proposedValues = normalizedReviewMetadata(metadata)
 		const changedMetadata = !isDeepStrictEqual(previousValues, proposedValues)
 		if (isDeepStrictEqual(previousValues.videoTagList, proposedValues.videoTagList)) {
 			metadata.videoTagList = previousMetadata.videoTagList
@@ -142,7 +135,9 @@ export const editCreatorReviewVideo = async (actor: ReviewActor, body: EditVideo
 		}
 		const changedParts = videoPart.length !== video.videoPart.length || videoPart.some((part, index) => {
 			const old = video.videoPart[index]
-			return reviewPartId(part) !== reviewPartId(old) || part.videoPartTitle !== old.videoPartTitle || part.assetId !== old.assetId || part.pendingAssetId !== old.pendingAssetId
+			return reviewPartId(part) !== reviewPartId(old) || part.videoPartTitle !== old.videoPartTitle
+				|| (part.pendingTitle ?? null) !== (old.pendingTitle ?? null) || part.assetId !== old.assetId || part.pendingAssetId !== old.pendingAssetId
+				|| part.pendingAssetStatus !== old.pendingAssetStatus || getReviewStatus(part) !== getReviewStatus(old)
 		})
 		if (!changedMetadata && !changedParts) { return { success: true, videoId: video.videoId, reviewVersion: body.reviewVersion } }
 		if (!published) {
@@ -178,7 +173,7 @@ export const editCreatorReviewVideo = async (actor: ReviewActor, body: EditVideo
 		return { success: true, videoId: video.videoId, reviewVersion: version }
 	})
 
-/** 放弃指定已打回修订。 @param actor 创作者 @param body 含可选分 P 的修订请求 @returns 新版本 */
+/** 放弃元数据或指定分 P 的换源及标题修订。 @param actor 创作者 @param body 含可选分 P 的修订请求 @returns 新版本 */
 export const discardCreatorRevision = async (actor: ReviewActor, body: ReviewContext & { partId?: string }): Promise<ReviewSuccess> =>
 	runReviewMutation(actor, 'discardRevision', body, async session => {
 		const video = await readReviewVideo(body.videoId, session)
@@ -186,17 +181,26 @@ export const discardCreatorRevision = async (actor: ReviewActor, body: ReviewCon
 		checkReviewUnlocked(video)
 		checkReviewVersion(video, body)
 		const target = body.partId ? video.videoPart.find(part => reviewPartId(part) === body.partId) : undefined
-		if (body.partId ? target?.pendingAssetStatus !== 'rejected' : video.pendingRevision?.status !== 'rejected') {
-			throw new VideoReviewError('NO_REJECTED_REVISION', '只能放弃已打回的修订')
+		if (body.partId ? !target?.pendingTitle && !target?.pendingAssetStatus : !video.pendingRevision) {
+			throw new VideoReviewError('NO_REJECTED_REVISION', '没有可放弃的修订')
 		}
 		const version = body.reviewVersion + 1
 		const now = Date.now()
 		const change = body.partId
-			? { videoPart: video.videoPart.map(part => part === target ? { ...part, pendingAssetId: null, pendingAssetStatus: null, pendingAssetReason: null } : part) as ReviewVideo['videoPart'] }
+			? { videoPart: video.videoPart.map(part => part === target ? {
+				...part,
+				pendingTitle: null,
+				pendingAssetId: null,
+				pendingAssetStatus: null,
+				pendingAssetReason: null,
+			} : part) as ReviewVideo['videoPart'] }
 			: { pendingRevision: null }
-		const updated = await writeReviewVideo(video, { $set: {
-			...change, ...reviseHighlight(video, hasReviewTargets({ ...video, ...change }), now), reviewVersion: version, editDateTime: now,
-		} }, session, { uploaderUUID: actor.uuid, isLocked: { $ne: true } })
+		const hasTargets = hasReviewTargets({ ...video, ...change })
+		const updated = await writeReviewVideo(video, {
+			$set: { ...change, ...reviseHighlight(video, hasTargets, now), reviewVersion: version, editDateTime: now },
+			...(!hasTargets ? { $unset: { claimedUntil: '' } } : {}),
+		}, session, { uploaderUUID: actor.uuid, isLocked: { $ne: true } })
+		if (!hasTargets) { await consumeReviewClaim(video.videoId, session) }
 		await markRetiredReviewAssets(video, updated, session)
 		await logVideoReview(updated, actor, 'discardRevision', session, { requestId: body.requestId })
 		return { success: true, videoId: video.videoId, reviewVersion: version }

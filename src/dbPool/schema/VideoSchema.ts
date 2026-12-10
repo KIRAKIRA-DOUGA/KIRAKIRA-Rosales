@@ -11,6 +11,8 @@ const VideoPartSchema = {
 	id: { type: Number, required: true },
 	/** 每 P 视频的标题 - 非空 */
 	videoPartTitle: { type: String, required: true },
+	/** 已发布分 P 尚未审核的标题 */
+	pendingTitle: String,
 	/** 每 P 视频的链接，历史分 P 使用 */
 	link: String,
 	/** R2 素材标识，新投稿分 P 使用 */
@@ -152,6 +154,7 @@ export type ReviewVideoRevision = NonNullable<ReviewVideo['pendingRevision']>
 VideoSchema.schemaInstance.index({ reviewStatus: 1, isLocked: 1, isHighlighted: 1, claimedUntil: 1, uploaderUUID: 1 })
 VideoSchema.schemaInstance.index({ 'videoPart.reviewStatus': 1, isLocked: 1, isHighlighted: 1, claimedUntil: 1 })
 VideoSchema.schemaInstance.index({ 'videoPart.pendingAssetStatus': 1, isLocked: 1, isHighlighted: 1, claimedUntil: 1 })
+VideoSchema.schemaInstance.index({ 'videoPart.pendingTitle': 1, isLocked: 1, isHighlighted: 1, claimedUntil: 1 })
 VideoSchema.schemaInstance.index({ 'pendingRevision.status': 1, isLocked: 1, isHighlighted: 1, claimedUntil: 1 })
 VideoSchema.schemaInstance.index({ isHighlighted: 1, highlightedAt: -1 })
 VideoSchema.schemaInstance.index({ uploaderId: 1, editDateTime: -1 })

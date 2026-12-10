@@ -1041,7 +1041,7 @@ export const getPendingReviewVideoService = async (adminUuid: string, adminToken
 		}
 		const rows = await reviewRead(VideoSchema, { $and: [reviewTasksFilter, { isLocked: { $ne: true }, uploaderUUID: { $ne: adminUuid } }] }, undefined, { uploadDate: 1 }, { page: 1, pageSize: 100 })
 		const videos = rows.filter(hasReviewTargets).map(video => ({
-			videoId: video.videoId, title: video.title, image: video.image, uploaderId: video.uploaderId, uploaderUUID: video.uploaderUUID,
+			videoId: video.videoId, title: video.title, image: video.image, uploaderId: video.uploaderId,
 			uploadDate: video.uploadDate, watchedCount: video.watchedCount, duration: video.duration, pendingReview: video.pendingReview,
 			reviewVersion: video.reviewVersion ?? 1,
 			videoPart: video.videoPart.map(part => ({ id: part.id, partId: String(part._id ?? ''), videoPartTitle: part.videoPartTitle, pendingReview: part.pendingReview ?? undefined, link: '' })),

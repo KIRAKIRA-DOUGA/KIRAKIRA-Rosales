@@ -310,7 +310,6 @@ export const getVideoCommentListByKvidService = async (getVideoCommentByKvidRequ
 					content: 1, // 评论内容
 					commentRoute: 1, // 评论的路由
 					videoId: 1,
-					UUID: 1, // 评论发送者的 UUID
 					uid: 1, // 评论发送者的 UID
 					emitTime: 1, // 发送评论的时间
 					text: 1, // 评论正文

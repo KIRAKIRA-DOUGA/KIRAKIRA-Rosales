@@ -92,7 +92,7 @@ const parseDecisions = (input: unknown): ReviewDecision[] => {
 		if (!item || typeof item !== 'object') { throw invalid() }
 		const value = item as Record<string, unknown>
 		const target = mandatory(value.target, 70)
-		if (!/^(video|metadata|part:[a-f0-9]{24}|partSource:[a-f0-9]{24})$/.test(target) || (value.result !== 'approve' && value.result !== 'reject')) {
+		if (!/^(video|metadata|(?:part|partSource|partTitle):[a-f0-9]{24})$/.test(target) || (value.result !== 'approve' && value.result !== 'reject')) {
 			throw invalid()
 		}
 		const codes = value.reasonCodes

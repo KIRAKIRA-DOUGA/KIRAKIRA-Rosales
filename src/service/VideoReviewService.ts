@@ -1,7 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto'
 import { ClientSession, FilterQuery } from 'mongoose'
 import { getTencentCdnUrlTtlSeconds } from '../common/TencentCdnTool.js'
-import { deleteOneDataFromMongoDB, findOneAndUpdateWithOperators4MongoDB } from '../dbPool/DbClusterPool.js'
+import { deleteOneDataFromMongoDB, findOneAndUpdateWithOperators4MongoDB, updateManyWithOperators4MongoDB } from '../dbPool/DbClusterPool.js'
 import { withMongoDBTransaction } from '../common/MongoDBSessionTool.js'
 import { ReviewReason, ReviewReasonTemplateSchema, VideoReviewClaim, VideoReviewClaimSchema } from '../dbPool/schema/VideoReviewSchema.js'
 import { ReviewVideo, VideoSchema } from '../dbPool/schema/VideoSchema.js'
@@ -9,6 +9,7 @@ import { getReviewStatus, isPartPublic, reviewStateFields } from './ReviewStateS
 import { enqueueVideoSearchSync } from './VideoSearchSyncService.js'
 import { Asset, ReviewActor, ReviewContext, ReviewRequestIdentity, VideoReviewError, checkReviewActor, checkReviewUnlocked, checkReviewVersion, closedHighlight, consumeReviewClaim, findReviewClaim, getReviewReadiness, getReviewTargets, hasReviewTargets, logVideoReview, readReviewAssets, readReviewVideo, reviewInsert, reviewPartId, reviewRead, reviewTasksFilter, runReviewMutation, writeReviewVideo } from './VideoReviewStore.js'
 import { VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
+import { VIDEO_JOB_CANCELLED, VideoAssetJobSchema } from '../dbPool/schema/VideoAssetJobSchema.js'
 
 const claimLength = 30 * 60_000
 const claimLimit = 2 * 60 * 60_000
@@ -215,21 +216,43 @@ const prepareDecisionReasons = async (decisions: ReviewDecision[], session: Clie
 	})
 }
 
-/** 回收变更后不再被稿件引用的素材，在延迟窗口内保留供回看。 @param before 修改前稿件 @param after 修改后稿件 @param session 事务 @returns 标记完成 */
+/** 退役不再被稿件引用的素材，并在同一事务中取消分档转码。 @param before 修改前稿件 @param after 修改后稿件 @param session 事务 @returns 标记完成 */
 export const markRetiredReviewAssets = async (before: ReviewVideo, after: ReviewVideo, session: ClientSession): Promise<void> => {
-	const refs = (video: ReviewVideo) => (video.deletedAt ?? undefined) !== undefined ? [] : [
-		video.coverAssetId, video.pendingRevision?.status === 'pending' ? video.pendingRevision.coverAssetId : undefined,
-		...video.videoPart.flatMap(part => [part.assetId, part.pendingAssetStatus === 'pending' ? part.pendingAssetId : undefined]),
+	const refs = (video: ReviewVideo, includeRejected = false) => (video.deletedAt ?? undefined) !== undefined ? [] : [
+		video.coverAssetId,
+		includeRejected || video.pendingRevision?.status === 'pending' ? video.pendingRevision?.coverAssetId : undefined,
+		...video.videoPart.flatMap(part => [part.assetId, includeRejected || part.pendingAssetStatus === 'pending' ? part.pendingAssetId : undefined]),
 	].filter((id): id is string => Boolean(id))
 	const remaining = new Set(refs(after))
-	for (const assetId of new Set(refs(before))) {
+	const remainingIncludingRejected = new Set(refs(after, true))
+	const activeBefore = new Set(refs(before))
+	const now = Date.now()
+	const reclaimAfter = now + Math.max(purgeDelay, getTencentCdnUrlTtlSeconds() * 1000)
+	const options = { session, preserveError: true }
+	for (const assetId of new Set(refs(before, true))) {
 		if (remaining.has(assetId)) { continue }
-		const reclaimAfter = Date.now() + Math.max(purgeDelay, getTencentCdnUrlTtlSeconds() * 1000)
+		if (!activeBefore.has(assetId) && remainingIncludingRejected.has(assetId)) { continue }
+		const [asset] = await reviewRead(VideoAssetSchema, {
+			assetId, ownerUUID: before.uploaderUUID, boundVideoId: { $in: [before.videoId, null] },
+		}, session)
+		if (!asset) { continue }
+		// 同一个封面可能仍由别的稿件使用。该稿件最后撤下封面时要重新计算保留期。
+		const deadline = activeBefore.has(assetId) ? Math.max(asset.reclaimAfter ?? 0, reclaimAfter) : asset.reclaimAfter ?? reclaimAfter
 		await findOneAndUpdateWithOperators4MongoDB<Asset>(
-			{ assetId, ownerUUID: before.uploaderUUID },
-			{ $max: { reclaimAfter }, $unset: { boundVideoId: '' } },
-			VideoAssetSchema.schemaInstance, VideoAssetSchema.collectionName, { session, preserveError: true },
+			{ assetId },
+			{ $set: { reclaimAfter: deadline }, $unset: { boundVideoId: '' } },
+			VideoAssetSchema.schemaInstance, VideoAssetSchema.collectionName, options,
 		)
+		if (asset.kind === 'video') {
+			await updateManyWithOperators4MongoDB(
+				{ assetId, $or: [{ state: { $in: ['queued', 'processing'] } }, { state: 'failed', retryAt: { $ne: null } }] },
+				{
+					$set: { state: 'failed', error: { code: VIDEO_JOB_CANCELLED, retryable: false }, updatedAt: now },
+					$unset: { leaseId: 1, leaseUntil: 1, retryAt: 1, resultDigest: 1, outputCleanupAfter: 1 },
+				},
+				VideoAssetJobSchema.schemaInstance, VideoAssetJobSchema.collectionName, options,
+			)
+		}
 	}
 }
 
@@ -271,6 +294,7 @@ export const decideReviewVideo = async (actor: ReviewActor, body: ReviewDecision
 			...(targets.metadata ? ['metadata'] : []),
 			...targets.targetPartIds.map(id => `part:${id}`),
 			...targets.partSourceIds.map(id => `partSource:${id}`),
+			...targets.partTitleIds.map(id => `partTitle:${id}`),
 		]
 		if (!expected.length) { throw new VideoReviewError('NO_REVIEW_TASK', '稿件无当前待审目标') }
 		const requested: ReviewDecision[] = body.approveAll
@@ -292,8 +316,10 @@ export const decideReviewVideo = async (actor: ReviewActor, body: ReviewDecision
 		const resolved = new Map(decisions.map(item => [item.target, item]))
 		const hasRejection = decisions.some(item => item.result === 'reject')
 		const videoPart = video.videoPart.map(part => {
-			const decision = resolved.get(`part:${reviewPartId(part)}`)
-			const source = resolved.get(`partSource:${reviewPartId(part)}`)
+			const partId = reviewPartId(part)
+			const decision = resolved.get(`part:${partId}`)
+			const source = resolved.get(`partSource:${partId}`)
+			const title = resolved.get(`partTitle:${partId}`)
 			if (decision) {
 				// 整稿打回时保持 P 待审，仅记录明确指定的 P 理由。
 				const status = whole ? 'pending' : decision.result === 'approve' ? 'approved' : 'rejected'
@@ -305,13 +331,14 @@ export const decideReviewVideo = async (actor: ReviewActor, body: ReviewDecision
 			if (whole) {
 				return { ...part, ...reviewStateFields('pending') }
 			}
-			if (source?.result === 'approve') {
-				return { ...part, assetId: part.pendingAssetId, link: null, pendingAssetId: null, pendingAssetStatus: null, pendingAssetReason: null }
-			}
-			if (source?.result === 'reject') {
-				return { ...part, pendingAssetStatus: 'rejected' as const, pendingAssetReason: source.reason }
-			}
-			return part
+			const sourceChange = source?.result === 'approve'
+				? { assetId: part.pendingAssetId, link: null, pendingAssetId: null, pendingAssetStatus: null, pendingAssetReason: null }
+				: source?.result === 'reject' ? { pendingAssetStatus: 'rejected' as const, pendingAssetReason: source.reason } : {}
+			const titleChange = title ? {
+				pendingTitle: null,
+				...(title.result === 'approve' && part.pendingTitle ? { videoPartTitle: part.pendingTitle } : {}),
+			} : {}
+			return { ...part, ...sourceChange, ...titleChange }
 		})
 		const version = (video.reviewVersion ?? 1) + 1
 		const changes = {
@@ -346,7 +373,9 @@ export const decideReviewVideo = async (actor: ReviewActor, body: ReviewDecision
 			highlightDurationMs: video.isHighlighted && video.highlightedAt ? now - video.highlightedAt : undefined,
 		})
 		await markRetiredReviewAssets(video, updated, session)
-		await enqueueVideoSearchSync(video.videoId, version, session)
+		if (decisions.some(decision => !decision.target.startsWith('partTitle:'))) {
+			await enqueueVideoSearchSync(video.videoId, version, session)
+		}
 		return { success: true, videoId: video.videoId, reviewVersion: version }
 	})
 

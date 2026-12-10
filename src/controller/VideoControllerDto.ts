@@ -15,6 +15,8 @@ export type VideoPartDto = {
 	assetId?: string;
 	/** 视频分 P 标题 */
 	videoPartTitle: string;
+	/** 素材实测时长，单位毫秒。历史直链分 P 省略。 */
+	duration?: number;
 	/** 视频直链 */
 	link: string;
 	/** 正在转码、尚不可播放的分辨率档位 */
@@ -257,6 +259,8 @@ export type UploaderGetVideoByKvidResponseDto = {
 			assetId?: string;
 			/** 分 P 是否待审核 */
 			pendingReview?: boolean;
+			/** 已发布分 P 尚未审核的标题 */
+			pendingTitle?: string;
 		})[];
 		/** 原作者 */
 		originalAuthor?: string;

@@ -4,7 +4,7 @@ import { InferSchemaType } from 'mongoose'
 import { type CurrentVideoTierName } from '../common/VideoTier.js'
 import { findOneAndUpdateWithOperators4MongoDB } from '../dbPool/DbClusterPool.js'
 import { SchedulerLeaseSchema } from '../dbPool/schema/SchedulerLeaseSchema.js'
-import { failExhaustedCarbonJobsService, listClaimableCarbonTiersService, listLeasedCarbonTiersService } from './CarbonJobService.js'
+import { failExhaustedCarbonJobsService, listClaimableCarbonTiersService, listLeasedCarbonTiersService, reconcileCarbonJobOutputsService } from './CarbonJobService.js'
 import { reconcileVideoManifestsService } from './VideoAssetService.js'
 import { logging } from './loggingService.js'
 
@@ -168,6 +168,9 @@ export const startCarbonScheduler = (): (() => void) => {
 			} finally {
 				if (stillOwnsLease()) {
 					await reconcileVideoManifestsService(stillOwnsLease)
+				}
+				if (stillOwnsLease()) {
+					await reconcileCarbonJobOutputsService(stillOwnsLease)
 				}
 			}
 		} catch (error) {

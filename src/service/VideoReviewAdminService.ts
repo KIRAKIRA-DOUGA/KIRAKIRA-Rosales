@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { FilterQuery, InferSchemaType } from 'mongoose'
 import { countDataFromMongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { UserInfoSchema } from '../dbPool/schema/UserSchema.js'
@@ -8,7 +9,7 @@ import { getLegacyVideoPartLink, getPrivateVideoAssetPreviewService } from './Vi
 import { getReviewStatus, isPartPublic, isVideoPublic } from './ReviewStateService.js'
 import { enqueueVideoSearchSync } from './VideoSearchSyncService.js'
 import { markRetiredReviewAssets } from './VideoReviewService.js'
-import { Asset, ReviewActor, ReviewContext, ReviewSuccess, VideoReviewError, checkReviewActor, checkReviewUnlocked, checkReviewVersion, closedHighlight, consumeReviewClaim, findReviewClaim, getReviewAssetState, getReviewReadiness, getReviewTargets, hasReviewTargets, logVideoReview, readReviewAssets, readReviewVideo, reviewInsert, reviewPartId, reviewRead, reviewTasksFilter, runReviewMutation, writeReviewVideo } from './VideoReviewStore.js'
+import { Asset, ReviewActor, ReviewContext, ReviewSuccess, VideoReviewError, checkReviewActor, checkReviewUnlocked, checkReviewVersion, closedHighlight, consumeReviewClaim, findReviewClaim, getReviewAssetState, getReviewReadiness, getReviewTargets, hasReviewTargets, logVideoReview, normalizedReviewMetadata, readReviewAssets, readReviewVideo, reviewInsert, reviewPartId, reviewRead, reviewTasksFilter, runReviewMutation, writeReviewVideo } from './VideoReviewStore.js'
 
 export type ReviewPermissions = Record<'decide' | 'preview' | 'lock' | 'unlock' | 'delete' | 'highlight' | 'unhighlight' | 'comment' | 'forceHighlight', boolean>
 type AdminFilter = { page: number; pageSize: number; videoId?: number; uploaderId?: number; keyword?: string; status?: string; videoCategory?: string }
@@ -30,6 +31,7 @@ export const describeReviewVideo = (video: ReviewVideo, assets: Map<string, Asse
 			partId: reviewPartId(part),
 			id: part.id,
 			videoPartTitle: part.videoPartTitle,
+			pendingTitle: part.pendingTitle ?? undefined,
 			assetId: part.assetId ?? undefined,
 			reviewStatus: getReviewStatus(part),
 			...reasonDetails(part),
@@ -43,8 +45,21 @@ export const describeReviewVideo = (video: ReviewVideo, assets: Map<string, Asse
 		}
 	})
 	const { status, reason, submittedAt, ...proposed } = video.pendingRevision ?? {}
-	const metadataDiff = Object.entries(proposed).filter(([field, value]) => JSON.stringify(value) !== JSON.stringify(video[field as keyof ReviewVideo]))
-		.map(([field, value]) => ({ field, current: video[field as keyof ReviewVideo], proposed: value }))
+	const metadataDiff: { field: string; current: unknown; proposed: unknown; partId?: string }[] = []
+	if (video.pendingRevision) {
+		const currentValues = normalizedReviewMetadata(video)
+		const proposedValues = normalizedReviewMetadata(video.pendingRevision)
+		for (const field of Object.keys(proposedValues) as (keyof typeof proposedValues)[]) {
+			if (!isDeepStrictEqual(currentValues[field], proposedValues[field])) {
+				metadataDiff.push({ field, current: video[field] ?? null, proposed: video.pendingRevision[field] ?? null })
+			}
+		}
+	}
+	for (const part of videoPart) {
+		if (part.pendingTitle) {
+			metadataDiff.push({ field: 'videoPartTitle', partId: part.partId, current: part.videoPartTitle, proposed: part.pendingTitle })
+		}
+	}
 	const assetState = getReviewReadiness(video, assets)
 	return {
 		reviewStatus: getReviewStatus(video),
@@ -59,7 +74,7 @@ export const describeReviewVideo = (video: ReviewVideo, assets: Map<string, Asse
 		highlightedByUid: video.highlightedByUid ?? undefined,
 		highlightCommentCount: video.highlightCommentCount ?? 0,
 		pendingRevision: status ? { ...proposed, status, reason, submittedAt } : undefined,
-		hasPendingRevision: status === 'pending' || videoPart.some(part => part.pendingAssetStatus === 'pending'),
+		hasPendingRevision: status === 'pending' || videoPart.some(part => part.pendingAssetStatus === 'pending' || Boolean(part.pendingTitle)),
 		hasRejectedRevision: status === 'rejected' || videoPart.some(part => part.pendingAssetStatus === 'rejected'),
 		pendingPartCount: videoPart.filter(part => part.reviewStatus === 'pending').length,
 		rejectedPartCount: videoPart.filter(part => part.reviewStatus === 'rejected').length,
@@ -72,6 +87,7 @@ export const describeReviewVideo = (video: ReviewVideo, assets: Map<string, Asse
 
 const adminVideo = (video: ReviewVideo, assets: Map<string, Asset>) => ({
 	videoId: video.videoId, title: video.title, image: video.image, description: video.description,
+	coverAssetId: video.coverAssetId ?? null, submittedAt: video.pendingRevision?.submittedAt,
 	videoTagList: video.videoTagList, videoCategory: video.videoCategory, copyright: video.copyright,
 	originalAuthor: video.originalAuthor, originalLink: video.originalLink, pushToFeed: video.pushToFeed,
 	ensureOriginal: video.ensureOriginal, uploadDate: video.uploadDate, publishedAt: video.publishedAt,

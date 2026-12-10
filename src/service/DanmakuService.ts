@@ -169,7 +169,6 @@ export const getDanmakuListByKvidService = async (getDanmakuByKvidRequest: GetDa
 				{
 					$project: {
 						videoId: 1,
-						UUID: 1,
 						uid: 1,
 						time: 1,
 						text: 1,
@@ -192,7 +191,7 @@ export const getDanmakuListByKvidService = async (getDanmakuByKvidRequest: GetDa
 
 			const danmakuList = danmakuResult.result?.map(danmaku => {
 				const fontSize = ['small', 'medium', 'large'].includes(danmaku.fontSize) ? danmaku.fontSize : 'medium'
-				return { ...danmaku, uuid: danmaku.UUID, fontSize } as GetDanmakuByKvidDto
+				return { ...danmaku, fontSize } as GetDanmakuByKvidDto
 			})
 
 			if (danmakuList && danmakuList.length > 0) {

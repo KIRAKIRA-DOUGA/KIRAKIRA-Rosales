@@ -494,6 +494,31 @@ export const findOneAndUpdateWithOperators4MongoDB = async <T, P = DbPoolOptions
 	}
 }
 
+/** 批量更新现有记录，支持在事务内使用更新操作符。
+ * @param where 查询条件
+ * @param update 更新操作
+ * @param schema MongoDB Schema
+ * @param collectionName 集合名
+ * @param options 查询选项
+ * @returns 批量更新结果，出错时保留 MongoDB 原始异常
+ */
+export const updateManyWithOperators4MongoDB = async <T>(where: FilterQuery<T>, update: UpdateQuery<T>, schema: Schema<T>, collectionName: string, options?: RetryableDbPoolOptions<T>): Promise<mongoose.mongo.UpdateResult> => {
+	const mongoModel: Model<T> = mongoose.models[collectionName] ?? mongoose.model<T>(collectionName, schema)
+	return await mongoModel.updateMany(where, update, getMongoDBQueryOptions(options))
+}
+
+/** 批量删除现有记录，支持在事务内删除。
+ * @param where 查询条件
+ * @param schema MongoDB Schema
+ * @param collectionName 集合名
+ * @param options 查询选项
+ * @returns 批量删除结果，出错时保留 MongoDB 原始异常
+ */
+export const deleteManyDataFromMongoDB = async <T>(where: FilterQuery<T>, schema: Schema<T>, collectionName: string, options?: RetryableDbPoolOptions<T>): Promise<mongoose.mongo.DeleteResult> => {
+	const mongoModel: Model<T> = mongoose.models[collectionName] ?? mongoose.model<T>(collectionName, schema)
+	return await mongoModel.deleteMany(where, getMongoDBQueryOptions(options))
+}
+
 /** 统计符合条件的文档数；支持与其他读写操作使用同一个事务。 */
 export const countDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(where: FilterQuery<T>, schema: Schema<T>, collectionName: string, options?: RetryableDbPoolOptions<T, P>): Promise<DbPoolResultType<number>> => {
 	try {

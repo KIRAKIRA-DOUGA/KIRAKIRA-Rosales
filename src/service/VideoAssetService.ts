@@ -18,11 +18,11 @@ import {
 } from '../common/R2StorageTool.js'
 import { getTencentCdnUrlTtlSeconds, signTencentCdnUrl } from '../common/TencentCdnTool.js'
 import { CURRENT_VIDEO_TIERS, getVideoBaseTier, LEGACY_BASE_VIDEO_TIER, VIDEO_TIERS } from '../common/VideoTier.js'
-import { countDataFromMongoDB, findOneAndUpdateWithOperators4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
+import { countDataFromMongoDB, findOneAndUpdateWithOperators4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB, updateManyWithOperators4MongoDB } from '../dbPool/DbClusterPool.js'
 import { BlockListSchema } from '../dbPool/schema/BlockSchema.js'
 import { UserAuthSchema } from '../dbPool/schema/UserSchema.js'
 import { VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
-import { VideoAssetJobSchema } from '../dbPool/schema/VideoAssetJobSchema.js'
+import { VIDEO_JOB_CANCELLED, VideoAssetJobSchema } from '../dbPool/schema/VideoAssetJobSchema.js'
 import { VideoSchema } from '../dbPool/schema/VideoSchema.js'
 import { logging } from './loggingService.js'
 import { isPartPublic, publicPartFilter, publicVideoFilter } from './ReviewStateService.js'
@@ -31,6 +31,7 @@ import { getCoverSourceVersion, getImageAssetId, hasPublishedCover, imageAssetUr
 
 const { schemaInstance, collectionName } = VideoAssetSchema
 type Asset = InferSchemaType<typeof schemaInstance>
+type Job = InferSchemaType<typeof VideoAssetJobSchema.schemaInstance>
 type VideoPart = InferSchemaType<typeof VideoSchema.schemaInstance>['videoPart'][number]
 type StoredVideoPart = Pick<VideoPart, 'id' | 'videoPartTitle' | 'assetId' | 'pendingReview'> & Partial<Pick<VideoPart, '_id' | 'link'>>
 type PrivatePreviewContext = { videoId: number; partId: string; slot: 'current' | 'pending'; reviewVersion: number; scope: 'admin' | 'owner' }
@@ -44,6 +45,7 @@ const MULTIPART_MAX_BYTES = 8 * 1024 ** 3
 const MULTIPART_SIGN_BATCH_SIZE = 32
 const UPLOAD_QUOTA_WINDOW_MS = 24 * 60 * 60 * 1000
 const SUBMITTABLE_VIDEO_ASSET_STATES = ['queued', 'processing', 'ready']
+const retentionFilter = (now: number) => ({ $or: [{ reclaimAfter: null }, { reclaimAfter: { $gt: now } }] })
 const SOURCE_KEY_PREFIX = 'source/'
 const DASH_KEY_PREFIX = 'dash/'
 const MAX_CACHED_MANIFESTS = 200
@@ -306,7 +308,8 @@ export const syncProgressiveManifest = async (assetId: string, uploadId: string,
 
 	for (let round = 0; round < MAX_MANIFEST_SYNC_ROUNDS; round++) {
 		try {
-			if (!current || current.uploadId !== uploadId || current.sourceBucket !== sourceObject('', current.storageProvider).bucket) {
+			if (!current || (current.reclaimAfter ?? undefined) !== undefined || (current.reclaimStartedAt ?? undefined) !== undefined
+				|| current.uploadId !== uploadId || current.sourceBucket !== sourceObject('', current.storageProvider).bucket) {
 				return false
 			}
 			const storageProvider = current.storageProvider
@@ -331,7 +334,7 @@ export const syncProgressiveManifest = async (assetId: string, uploadId: string,
 			const mergedXml = mergeDashManifests(tierManifests)
 			if (!canPublish()) { return false }
 			const publishable = await findOneAndUpdateWithOperators4MongoDB<Asset>(
-				{ assetId, kind: 'video', uploadId, reclaimStartedAt: null },
+				{ assetId, kind: 'video', uploadId, reclaimAfter: null, reclaimStartedAt: null },
 				{ $set: { updatedAt: Date.now() } }, schemaInstance, collectionName,
 			)
 			if (!publishable.success) { return false }
@@ -344,6 +347,7 @@ export const syncProgressiveManifest = async (assetId: string, uploadId: string,
 				kind: 'video',
 				uploadId,
 				manifestRevision: targetRevision,
+				reclaimAfter: null,
 				reclaimStartedAt: null,
 			}, {
 				$set: {
@@ -360,7 +364,7 @@ export const syncProgressiveManifest = async (assetId: string, uploadId: string,
 			}
 
 			const latestQuery = await selectDataFromMongoDB<Asset>(
-				{ assetId, uploadId },
+				{ assetId, uploadId, reclaimAfter: null, reclaimStartedAt: null },
 				{ assetId: 1, sourceBucket: 1, storageProvider: 1, state: 1, uploadId: 1, manifestKey: 1, durationMs: 1, manifestRevision: 1, manifestSyncedRevision: 1, tiers: 1 },
 				schemaInstance,
 				collectionName,
@@ -389,6 +393,7 @@ export const reconcileVideoManifestsService = async (stillOwnsLease: () => boole
 	const assets = await selectDataByAggregateFromMongoDB<Asset>(schemaInstance, collectionName, [
 		{ $match: {
 			kind: 'video',
+			reclaimAfter: null,
 			reclaimStartedAt: null,
 			$and: [
 				{ $or: [
@@ -866,7 +871,7 @@ export const validateVideoAssetsService = async (submission: UploadVideoRequestD
 		return false
 	}
 	const assets = await selectDataFromMongoDB<Asset>(
-		{ assetId: { $in: ids }, kind: 'video', ownerUUID: uuid, state: { $in: SUBMITTABLE_VIDEO_ASSET_STATES }, reclaimStartedAt: null },
+		{ assetId: { $in: ids }, kind: 'video', ownerUUID: uuid, state: { $in: SUBMITTABLE_VIDEO_ASSET_STATES }, reclaimStartedAt: null, ...retentionFilter(Date.now()) },
 		{ assetId: 1 },
 		schemaInstance,
 		collectionName,
@@ -895,13 +900,15 @@ export const bindVideoAssetsService = async (assetIds: readonly string[], uuid: 
 	if (!ids.length) {
 		return { bound: false }
 	}
+	const now = Date.now()
+	const options = { session, preserveError: true }
 
 	const assetsResult = await selectDataFromMongoDB<Asset>(
-		{ assetId: { $in: ids }, kind: 'video', ownerUUID: uuid, state: { $in: SUBMITTABLE_VIDEO_ASSET_STATES }, reclaimStartedAt: null },
+		{ assetId: { $in: ids }, kind: 'video', ownerUUID: uuid, state: { $in: SUBMITTABLE_VIDEO_ASSET_STATES }, reclaimStartedAt: null, ...retentionFilter(now) },
 		{ assetId: 1, boundVideoId: 1 },
 		schemaInstance,
 		collectionName,
-		{ session },
+		options,
 	)
 	const assets = assetsResult.result ?? []
 	if (!assetsResult.success || assets.length !== ids.length) {
@@ -916,7 +923,7 @@ export const bindVideoAssetsService = async (assetIds: readonly string[], uuid: 
 			{ videoId: boundVideoId, uploaderUUID: uuid, deletedAt: null },
 			VideoSchema.schemaInstance,
 			VideoSchema.collectionName,
-			{ session },
+			options,
 		)
 		if (videoCount.success && (videoCount.result ?? 0) > 0) {
 			existingIds.push(boundVideoId)
@@ -943,6 +950,7 @@ export const bindVideoAssetsService = async (assetIds: readonly string[], uuid: 
 				kind: 'video',
 				state: { $in: SUBMITTABLE_VIDEO_ASSET_STATES },
 				reclaimStartedAt: null,
+				$and: [retentionFilter(now)],
 				$or: [
 					{ boundVideoId: { $exists: false } },
 					{ boundVideoId: null },
@@ -953,11 +961,28 @@ export const bindVideoAssetsService = async (assetIds: readonly string[], uuid: 
 			{ $set: { boundVideoId: videoId }, $unset: { reclaimAfter: '' } },
 			schemaInstance,
 			collectionName,
-			{ session, preserveError: true },
+			options,
 		)
-		if (!claimResult.success) {
+		const asset = claimResult.result
+		if (!asset) {
 			return { bound: false }
 		}
+		const { schemaInstance: jobSchema, collectionName: jobCollection } = VideoAssetJobSchema
+		const cancelledFilter = { assetId, uploadId: asset.uploadId, state: 'failed', 'error.code': VIDEO_JOB_CANCELLED }
+		const cancelled = await selectDataFromMongoDB<Job>(cancelledFilter, { tier: 1 }, jobSchema, jobCollection, options)
+		const cancelledTiers = new Set(cancelled.result?.map(job => job.tier))
+		if (!cancelledTiers.size) { continue }
+
+		// 重绑与任务恢复必须一起提交，旧租约中的 worker 继续收到 409。
+		await updateManyWithOperators4MongoDB(cancelledFilter, {
+			$set: { state: 'queued', attempts: 0, updatedAt: now },
+			$unset: { leaseId: 1, leaseUntil: 1, retryAt: 1, startedAt: 1, outputPrefix: 1, error: 1, resultDigest: 1 },
+		}, jobSchema, jobCollection, options)
+		const tierStates = Object.fromEntries([...cancelledTiers].map(tier => [`tiers.${tier}`, { state: 'queued', updatedAt: now }]))
+		const baseCancelled = cancelledTiers.has(getVideoBaseTier(asset.tiers))
+		await findOneAndUpdateWithOperators4MongoDB<Asset>({ assetId }, {
+			$set: { ...tierStates, updatedAt: now, ...(baseCancelled && asset.state !== 'ready' ? { state: 'queued' } : {}) },
+		}, schemaInstance, collectionName, options)
 	}
 	return { bound: true }
 }
@@ -1033,12 +1058,12 @@ export const getPrivateVideoAssetPreviewService = async (assetId: string, contex
  * @returns 保留顺序的播放器数据
  */
 export const getVideoPartLinksService = async (parts: StoredVideoPart[], includePlayback = true): Promise<VideoPartDto[]> => {
-	const ids = includePlayback ? parts.map(part => part.assetId).filter((id): id is string => Boolean(id)) : []
-	const readyAssets = new Map<string, { link: string; pendingTiers: VideoTierName[] }>()
+	const ids = parts.map(part => part.assetId).filter((id): id is string => Boolean(id))
+	const readyAssets = new Map<string, { link?: string; pendingTiers?: VideoTierName[]; duration?: number }>()
 	if (ids.length) {
 		const assets = await selectDataFromMongoDB<Asset>(
 			{ assetId: { $in: ids }, state: 'ready', kind: 'video' },
-			{ assetId: 1, publishedManifestKey: 1, tiers: 1 },
+			{ assetId: 1, publishedManifestKey: 1, tiers: 1, durationMs: 1 },
 			schemaInstance,
 			collectionName,
 			{ readPreference: 'primary' },
@@ -1047,15 +1072,13 @@ export const getVideoPartLinksService = async (parts: StoredVideoPart[], include
 			throw new Error('读取播放素材失败')
 		}
 		for (const asset of assets.result ?? []) {
-			if (!asset.publishedManifestKey?.startsWith(`dash/${asset.assetId}/`)) {
-				continue
-			}
-			const { link } = manifestLink(asset.assetId)
-			const pendingTiers = VIDEO_TIERS.filter(tier => {
+			const link = includePlayback && asset.publishedManifestKey?.startsWith(`dash/${asset.assetId}/`)
+				? manifestLink(asset.assetId).link : undefined
+			const pendingTiers = link ? VIDEO_TIERS.filter(tier => {
 				const state = asset.tiers?.[tier]?.state
 				return state === 'queued' || state === 'processing'
-			})
-			readyAssets.set(asset.assetId, { link, pendingTiers })
+			}) : undefined
+			readyAssets.set(asset.assetId, { link, pendingTiers, duration: asset.durationMs ?? undefined })
 		}
 	}
 	return parts.map(({ _id, id, videoPartTitle, assetId, link }) => {
@@ -1066,6 +1089,7 @@ export const getVideoPartLinksService = async (parts: StoredVideoPart[], include
 			...(_id ? { partId: _id.toHexString() } : {}),
 			...(assetId ? { assetId } : {}),
 			videoPartTitle,
+			...(asset?.duration !== undefined ? { duration: asset.duration } : {}),
 			link: asset?.link ?? (includePlayback && !assetId ? getLegacyVideoPartLink(link) ?? '' : ''),
 			...(pendingTiers?.length ? { pendingTiers } : {}),
 		}

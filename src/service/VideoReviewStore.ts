@@ -5,7 +5,7 @@ import { getVideoBaseTier } from '../common/VideoTier.js'
 import { deleteOneDataFromMongoDB, findOneAndUpdateWithOperators4MongoDB, insertData2MongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { OrderByType } from '../dbPool/DbClusterPoolTypes.js'
 import { VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
-import { ReviewVideo, ReviewVideoPart, VideoSchema } from '../dbPool/schema/VideoSchema.js'
+import { ReviewVideo, ReviewVideoPart, ReviewVideoRevision, VideoSchema } from '../dbPool/schema/VideoSchema.js'
 import { VideoReviewClaim, VideoReviewClaimSchema, VideoReviewLog, VideoReviewLogSchema, VideoReviewRequestSchema } from '../dbPool/schema/VideoReviewSchema.js'
 import { getReviewStatus } from './ReviewStateService.js'
 import { getLegacyVideoPartLink } from './VideoAssetService.js'
@@ -38,6 +38,7 @@ export const reviewTasksFilter: FilterQuery<ReviewVideo> = {
 					{ videoPart: { $elemMatch: { reviewStatus: null, pendingReview: true } } },
 					{ videoPart: { $elemMatch: { reviewStatus: 'approved', pendingReview: true } } },
 					{ 'videoPart.pendingAssetStatus': 'pending' },
+					{ videoPart: { $elemMatch: { pendingTitle: { $type: 'string' } } } },
 					{ 'pendingRevision.status': 'pending' },
 				] },
 			],
@@ -192,26 +193,50 @@ export const runReviewMutation = async <T extends object>(actor: ReviewActor, ac
 /** 获取分 P 稳定标识。 @param part 分 P @returns 标识 */
 export const reviewPartId = (part: ReviewVideoPart): string => String(part._id ?? '')
 
+/** 为修订比较提取可审字段。 @param data 元数据 @returns 统一表示的业务值 */
+export const normalizedReviewMetadata = (data: Omit<ReviewVideoRevision, 'status' | 'submittedAt' | 'reason'>) => ({
+	title: data.title,
+	image: data.image,
+	coverAssetId: data.coverAssetId || '',
+	description: data.description || '',
+	videoCategory: data.videoCategory,
+	copyright: data.copyright,
+	originalAuthor: data.originalAuthor || '',
+	originalLink: data.originalLink || '',
+	pushToFeed: data.pushToFeed,
+	ensureOriginal: data.ensureOriginal,
+	videoTagList: data.videoTagList.map(tag => ({
+		tagId: tag.tagId,
+		tagNameList: tag.tagNameList.map(group => ({
+			lang: group.lang,
+			tagName: group.tagName.map(name => ({
+				name: name.name, isDefault: name.isDefault, isOriginalTagName: Boolean(name.isOriginalTagName),
+			})),
+		})),
+	})),
+})
+
 /** 从最新稿件重新计算审核范围。 @param video 稿件 @returns 当前审核目标 */
-export const getReviewTargets = (video: ReviewVideo): { targetPartIds: string[]; metadata: boolean; partSourceIds: string[] } => {
+export const getReviewTargets = (video: ReviewVideo): { targetPartIds: string[]; metadata: boolean; partSourceIds: string[]; partTitleIds: string[] } => {
 	const status = getReviewStatus(video)
 	if (status === 'pending') {
-		return { targetPartIds: video.videoPart.map(reviewPartId), metadata: false, partSourceIds: [] }
+		return { targetPartIds: video.videoPart.map(reviewPartId), metadata: false, partSourceIds: [], partTitleIds: [] }
 	}
 	if (status === 'approved') {
 		return {
 			targetPartIds: video.videoPart.filter(part => getReviewStatus(part) === 'pending').map(reviewPartId),
 			metadata: video.pendingRevision?.status === 'pending',
 			partSourceIds: video.videoPart.filter(part => part.pendingAssetStatus === 'pending').map(reviewPartId),
+			partTitleIds: video.videoPart.filter(part => part.pendingTitle).map(reviewPartId),
 		}
 	}
-	return { targetPartIds: [], metadata: false, partSourceIds: [] }
+	return { targetPartIds: [], metadata: false, partSourceIds: [], partTitleIds: [] }
 }
 
 /** 判断稿件是否有实际审核目标。 @param video 稿件 @returns 是否存在待处理目标 */
 export const hasReviewTargets = (video: ReviewVideo): boolean => {
 	const targets = getReviewTargets(video)
-	return targets.metadata || targets.targetPartIds.length > 0 || targets.partSourceIds.length > 0
+	return targets.metadata || targets.targetPartIds.length > 0 || targets.partSourceIds.length > 0 || targets.partTitleIds.length > 0
 }
 
 /** 批量取得稿件所引用的现有与修订素材。 @param videos 稿件列表 @param session 事务 @returns 素材索引 */
@@ -243,10 +268,10 @@ export const getReviewAssetState = (asset: Asset | undefined, kind: 'video' | 'c
 /** 校验本次审查的素材，关联失败状态优先。 @param video 稿件 @param assets 关联素材 @returns 审核素材就绪状态 */
 export const getReviewReadiness = (video: ReviewVideo, assets: Map<string, Asset>): ProcessingState => {
 	const targets = getReviewTargets(video)
-	if ([...targets.targetPartIds, ...targets.partSourceIds].some(id => !id)) { return 'waiting' }
+	if ([...targets.targetPartIds, ...targets.partSourceIds, ...targets.partTitleIds].some(id => !id)) { return 'waiting' }
 	const newVideo = getReviewStatus(video) === 'pending'
 	const revision = targets.metadata ? video.pendingRevision : undefined
-	const coverChanged = revision && (revision.image !== video.image || revision.coverAssetId !== video.coverAssetId)
+	const coverChanged = revision && (revision.image !== video.image || (revision.coverAssetId ?? '') !== (video.coverAssetId ?? ''))
 	const cover = newVideo ? video : coverChanged ? revision : undefined
 	const states: ProcessingState[] = []
 	if (cover) {

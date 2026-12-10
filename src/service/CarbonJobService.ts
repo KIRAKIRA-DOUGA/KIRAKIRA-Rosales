@@ -1,12 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { ClientSession, InferSchemaType } from 'mongoose'
+import { ClientSession, FilterQuery, InferSchemaType, PipelineStage } from 'mongoose'
 import { safeEqualString } from '../common/HashTool.js'
 import { issueCosCredentials } from '../common/CosStorageTool.js'
 import { withMongoDBTransaction } from '../common/MongoDBSessionTool.js'
-import { createR2TemporaryCredentials, requireEnvironmentVariable } from '../common/R2StorageTool.js'
+import { createR2TemporaryCredentials, reclaimSupersededDashLeases, requireEnvironmentVariable } from '../common/R2StorageTool.js'
 import { BASE_VIDEO_TIER, CURRENT_VIDEO_TIERS, CurrentVideoTierName, isCurrentVideoTier, LEGACY_BASE_VIDEO_TIER } from '../common/VideoTier.js'
-import { findOneAndUpdateWithOperators4MongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
-import { VideoAssetJobSchema } from '../dbPool/schema/VideoAssetJobSchema.js'
+import { findOneAndUpdateWithOperators4MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
+import { VIDEO_JOB_CANCELLED, VideoAssetJobSchema } from '../dbPool/schema/VideoAssetJobSchema.js'
 import { VideoAssetSchema } from '../dbPool/schema/VideoAssetSchema.js'
 import { syncProgressiveManifest } from './VideoAssetService.js'
 import { logging } from './loggingService.js'
@@ -18,7 +18,21 @@ const assetCollection = VideoAssetSchema.collectionName
 type Asset = InferSchemaType<typeof assetSchema>
 const IDENTIFIER = /^[A-Za-z0-9_-]{1,128}$/
 const MAX_JOB_ATTEMPTS = 3
+const notCancelled = { 'error.code': { $ne: VIDEO_JOB_CANCELLED } }
+const activeVideoAsset = { kind: 'video', reclaimAfter: null, reclaimStartedAt: null }
+const activeJobAssetStages: PipelineStage[] = [
+	{ $lookup: {
+		from: assetCollection,
+		localField: 'assetId',
+		foreignField: 'assetId',
+		let: { uploadId: '$uploadId' },
+		pipeline: [{ $match: { ...activeVideoAsset, $expr: { $eq: ['$uploadId', '$$uploadId'] } } }],
+		as: 'activeAsset',
+	} },
+	{ $match: { 'activeAsset.0': { $exists: true } } },
+]
 const claimableJobs = (now: number) => ({
+	...notCancelled,
 	$or: [
 		{ state: 'queued' },
 		{ state: 'failed', retryAt: { $lte: now } },
@@ -33,10 +47,12 @@ const claimableJobs = (now: number) => ({
 export const listClaimableCarbonTiersService = async (): Promise<CurrentVideoTierName[]> => {
 	const now = Date.now()
 	const claimable = await Promise.all(CURRENT_VIDEO_TIERS.map(async tier => {
-		const jobs = await selectDataFromMongoDB<Job>(
-			{ ...claimableJobs(now), tier }, { jobId: 1 }, schemaInstance, collectionName,
-			{ readPreference: 'primary' }, undefined, { page: 1, pageSize: 1 },
-		)
+		const jobs = await selectDataByAggregateFromMongoDB(schemaInstance, collectionName, [
+			{ $match: { ...claimableJobs(now), tier } },
+			...activeJobAssetStages,
+			{ $limit: 1 },
+			{ $project: { jobId: 1 } },
+		], { readPreference: 'primary' })
 		if (!jobs.success) {
 			throw new Error(`查询 ${tier} 可领取任务失败`)
 		}
@@ -92,7 +108,26 @@ const leasePayload = (job: Job): Record<string, unknown> => ({
 
 const isBaseTier = (tier: Job['tier']): boolean => tier === BASE_VIDEO_TIER || tier === LEGACY_BASE_VIDEO_TIER
 
-const jobAssetFilter = ({ assetId, uploadId }: Job) => ({ assetId, uploadId, kind: 'video' })
+const jobAssetFilter = ({ assetId, uploadId }: Pick<Job, 'assetId' | 'uploadId'>) => ({ assetId, uploadId, ...activeVideoAsset })
+
+const hasActiveJobAsset = async (job: Pick<Job, 'assetId' | 'uploadId'>, session?: ClientSession): Promise<boolean> => {
+	const assets = await selectDataFromMongoDB<Asset>(jobAssetFilter(job), { assetId: 1 }, assetSchema, assetCollection, {
+		session, readPreference: 'primary', preserveError: true,
+	})
+	return Boolean(assets.result?.length)
+}
+
+const findActiveCarbonJob = async (where: FilterQuery<Job>, session?: ClientSession): Promise<Job | undefined> => {
+	const jobs = await selectDataFromMongoDB<Job>({ ...where, ...notCancelled }, {}, schemaInstance, collectionName, {
+		session, readPreference: 'primary', preserveError: true,
+	})
+	const job = jobs.result?.[0]
+	return job && await hasActiveJobAsset(job, session) ? job : undefined
+}
+
+const leasedJobFilter = (jobId: string, leaseId: string) => ({
+	jobId, leaseId, state: 'processing', leaseUntil: { $gt: Date.now() }, ...notCancelled,
+})
 
 const setAssetTierState = (job: Job, state: Job['state'], now: number, session: ClientSession) =>
 	findOneAndUpdateWithOperators4MongoDB<Asset>(
@@ -121,6 +156,7 @@ const tryClaimCarbonJob = async (tier: CurrentVideoTierName | { $in: CurrentVide
 	)
 	for (const candidate of candidates.result || []) {
 		const claimed = await withMongoDBTransaction(async session => {
+			if (!await hasActiveJobAsset(candidate, session)) { return undefined }
 			const startedAt = Date.now()
 			const leaseId = randomBytes(16).toString('hex')
 			const leaseUntil = startedAt + 90_000
@@ -130,7 +166,7 @@ const tryClaimCarbonJob = async (tier: CurrentVideoTierName | { $in: CurrentVide
 				{ ...eligibility, jobId: candidate.jobId },
 				{
 					$set: { state: 'processing', leaseId, leaseUntil, outputPrefix, startedAt, updatedAt: startedAt },
-					$unset: { retryAt: 1 },
+					$unset: { retryAt: 1, error: 1, resultDigest: 1, outputCleanupAfter: 1 },
 					$inc: { attempts: 1 },
 				},
 				schemaInstance, collectionName, options,
@@ -161,8 +197,8 @@ const parseCarbonTiers = (header: string): CurrentVideoTierName[] | undefined =>
 }
 
 /**
- * 领取一个 R2 视频分档任务并写入独占租约，先处理允许的基础档，再尽量复用原片。
- * @param body 可选的原片键提示 sourceKey
+ * 领取一个活跃视频分档任务并写入独占租约，先处理允许的基础档，再尽量复用原片。
+ * @param body 可选的原片键提示 sourceKey 和 COS 能力声明
  * @param tierHint 可选的 X-Carbon-Tier 请求头值
  * @returns 200 和任务对象、204 或错误状态码
  */
@@ -208,14 +244,17 @@ export const renewCarbonJobService = async (body: unknown): Promise<{ status: nu
 	if (!value || typeof value.jobId !== 'string' || typeof value.leaseId !== 'string' || !IDENTIFIER.test(value.jobId) || !IDENTIFIER.test(value.leaseId)) {
 		return { status: 400 }
 	}
-	const leaseUntil = Date.now() + 90_000
-	const updated = await findOneAndUpdateWithOperators4MongoDB<Job>(
-		{ jobId: value.jobId, leaseId: value.leaseId, state: 'processing', leaseUntil: { $gt: Date.now() } },
-		{ $set: { leaseUntil, updatedAt: Date.now() } },
-		schemaInstance,
-		collectionName,
-	)
-	return updated.success ? { status: 200, body: { leaseUntil } } : { status: 409 }
+	const { jobId, leaseId } = value
+	return withMongoDBTransaction(async session => {
+		if (!await findActiveCarbonJob(leasedJobFilter(jobId, leaseId), session)) { return { status: 409 } }
+		const now = Date.now()
+		const leaseUntil = now + 90_000
+		const updated = await findOneAndUpdateWithOperators4MongoDB<Job>(
+			leasedJobFilter(jobId, leaseId), { $set: { leaseUntil, updatedAt: now } },
+			schemaInstance, collectionName, { session, preserveError: true },
+		)
+		return updated.success ? { status: 200, body: { leaseUntil } } : { status: 409 }
+	})
 }
 
 /**
@@ -230,9 +269,11 @@ export const releaseCarbonJobService = async (body: unknown): Promise<{ status: 
 	}
 	const { jobId, leaseId } = value
 	return withMongoDBTransaction(async session => {
+		const where = { jobId, leaseId, state: 'processing', ...notCancelled }
+		if (!await findActiveCarbonJob(where, session)) { return { status: 409 } }
 		const now = Date.now()
 		const released = await findOneAndUpdateWithOperators4MongoDB<Job>(
-			{ jobId, leaseId, state: 'processing' },
+			where,
 			{
 				$set: { state: 'queued', updatedAt: now },
 				$unset: { leaseId: 1, leaseUntil: 1, outputPrefix: 1 },
@@ -290,10 +331,13 @@ export const failExhaustedCarbonJobsService = async (stillOwnsLease: () => boole
 }
 
 const CARBON_CREDENTIAL_TTL_SECONDS = 3600
+// 等待旧租约的写凭证过期，避免清理后仍可重建对象。
+const OUTPUT_CLEANUP_DELAY_MS = CARBON_CREDENTIAL_TTL_SECONDS * 1000 + 5 * 60_000
+const OUTPUT_CLEANUP_RETRY_MS = 10 * 60_000
 
 /**
- * 为仍然有效的租约签发 R2 临时凭证：只读当前任务原片、只写本次租约的 DASH 前缀。
- * Worker 不再持有长期 R2 密钥，且必须持有有效租约才能续领凭证。
+ * 为仍然有效的租约签发临时凭证：只读当前任务原片、只写本次租约的 DASH 前缀。
+ * Worker 必须持有有效租约才能续领凭证。
  * @param body 任务 ID 和租约 ID
  * @returns 200 和凭证、409 或参数错误状态码
  */
@@ -302,15 +346,9 @@ export const issueCarbonJobCredentialsService = async (body: unknown): Promise<{
 	if (!value || typeof value.jobId !== 'string' || typeof value.leaseId !== 'string' || !IDENTIFIER.test(value.jobId) || !IDENTIFIER.test(value.leaseId)) {
 		return { status: 400 }
 	}
-	const current = await selectDataFromMongoDB<Job>(
-		{ jobId: value.jobId, leaseId: value.leaseId, state: 'processing', leaseUntil: { $gt: Date.now() } },
-		{ sourceKey: 1, outputPrefix: 1, storageProvider: 1 },
-		schemaInstance,
-		collectionName,
-		{ readPreference: 'primary' },
-	)
-	const job = current.result?.[0]
-	if (!current.success || !job) {
+	const { jobId, leaseId } = value
+	const job = await withMongoDBTransaction(session => findActiveCarbonJob(leasedJobFilter(jobId, leaseId), session), { readConcern: { level: 'snapshot' } })
+	if (!job) {
 		return { status: 409 }
 	}
 	if (!validKey(job.sourceKey, 'source/') || !job.outputPrefix || !validKey(`${job.outputPrefix}x`, 'dash/')) {
@@ -323,6 +361,8 @@ export const issueCarbonJobCredentialsService = async (body: unknown): Promise<{
 			issueCosCredentials(bucket, region, job.sourceKey, ['GetObject', 'HeadObject'], CARBON_CREDENTIAL_TTL_SECONDS),
 			issueCosCredentials(bucket, region, `${job.outputPrefix}*`, ['PutObject', 'InitiateMultipartUpload', 'UploadPart', 'CompleteMultipartUpload', 'AbortMultipartUpload'], CARBON_CREDENTIAL_TTL_SECONDS),
 		])
+		const stillLeased = await withMongoDBTransaction(session => findActiveCarbonJob(leasedJobFilter(jobId, leaseId), session), { readConcern: { level: 'snapshot' } })
+		if (!stillLeased) { return { status: 409 } }
 		const credentials = (value: typeof read) => ({
 			accessKeyId: value.TmpSecretId,
 			secretAccessKey: value.TmpSecretKey,
@@ -360,8 +400,8 @@ export const reportCarbonJobService = async (body: unknown): Promise<{ status: n
 	if (status !== 'ready' && status !== 'skipped' && status !== 'failed') {
 		return { status: 400 }
 	}
-	const current = await selectDataFromMongoDB<Job>({ jobId: value.jobId }, {}, schemaInstance, collectionName, { readPreference: 'primary' })
-	const job = current.result?.[0]
+	const { jobId, leaseId } = value
+	const job = await withMongoDBTransaction(session => findActiveCarbonJob({ jobId, leaseId }, session), { readConcern: { level: 'snapshot' } })
 	if (!job) {
 		return { status: 409 }
 	}
@@ -370,11 +410,13 @@ export const reportCarbonJobService = async (body: unknown): Promise<{ status: n
 	if (job.resultDigest === requestDigest) {
 		return { status: 204 }
 	}
-	if (job.state !== 'processing' || job.leaseId !== value.leaseId || !job.leaseUntil || job.leaseUntil <= Date.now()) {
+	if (job.state !== 'processing' || !job.leaseUntil || job.leaseUntil <= Date.now()) {
 		return { status: 409 }
 	}
 	const now = Date.now()
-	const update: Record<string, unknown> = { state: status, resultDigest: requestDigest, updatedAt: now }
+	const update: Record<string, unknown> = {
+		state: status, resultDigest: requestDigest, outputCleanupAfter: now + OUTPUT_CLEANUP_DELAY_MS, updatedAt: now,
+	}
 	let permanentFailure = false
 	if (status === 'ready') {
 		if (typeof value.durationMs !== 'number' || !Number.isSafeInteger(value.durationMs) || value.durationMs <= 0
@@ -393,7 +435,7 @@ export const reportCarbonJobService = async (body: unknown): Promise<{ status: n
 		update.error = { code: 'source_resolution', retryable: false }
 	} else {
 		const error = resultBody(value.error)
-		if (typeof error?.code !== 'string') {
+		if (typeof error?.code !== 'string' || error.code === VIDEO_JOB_CANCELLED) {
 			return { status: 400 }
 		}
 		permanentFailure = error.retryable !== true || (job.attempts ?? 1) >= MAX_JOB_ATTEMPTS
@@ -402,17 +444,18 @@ export const reportCarbonJobService = async (body: unknown): Promise<{ status: n
 			update.retryAt = now + 60_000
 		}
 	}
-	const { jobId, leaseId } = value
 	const result = await withMongoDBTransaction(async session => {
 		const options = { session, preserveError: true }
+		const active = await findActiveCarbonJob({ jobId, leaseId }, session)
+		if (!active) { return { accepted: false } }
+		if (active.resultDigest === requestDigest) { return { accepted: true } }
 		const saved = await findOneAndUpdateWithOperators4MongoDB<Job>(
-			{ jobId, leaseId, state: 'processing', leaseUntil: { $gt: Date.now() } },
+			leasedJobFilter(jobId, leaseId),
 			{ $set: update, $unset: { leaseUntil: 1, ...('retryAt' in update ? {} : { retryAt: 1 }) } },
 			schemaInstance, collectionName, options,
 		)
 		if (!saved.result) {
-			const latest = await selectDataFromMongoDB<Job>({ jobId }, { resultDigest: 1 }, schemaInstance, collectionName, options)
-			return { accepted: latest.result?.[0]?.resultDigest === requestDigest }
+			return { accepted: false }
 		}
 		const assetResult = await findOneAndUpdateWithOperators4MongoDB<Asset>(
 			jobAssetFilter(job),
@@ -437,6 +480,45 @@ export const reportCarbonJobService = async (body: unknown): Promise<{ status: n
 		logging('WARN', 'DASH 主清单将在后台补写', undefined, { assetId: job.assetId, uploadId: job.uploadId }, { recordingLogs: false })
 	}
 	return { status: 204 }
+}
+
+/** 处理已到期的旧租约清理计划，暂时失败时保留重试时间。
+ * @param stillOwnsLease 检查本轮调度租约仍有效
+ * @returns 本批处理完成
+ */
+export const reconcileCarbonJobOutputsService = async (stillOwnsLease: () => boolean): Promise<void> => {
+	const candidates = await selectDataByAggregateFromMongoDB<Job>(schemaInstance, collectionName, [
+		{ $match: { outputCleanupAfter: { $lte: Date.now() }, ...notCancelled } },
+		{ $sort: { outputCleanupAfter: 1 } },
+		...activeJobAssetStages,
+		{ $limit: 5 },
+		{ $project: { jobId: 1, leaseId: 1, resultDigest: 1, outputCleanupAfter: 1 } },
+	], { readPreference: 'primary' })
+	for (const { jobId, leaseId, resultDigest, outputCleanupAfter } of candidates.result ?? []) {
+		if (!stillOwnsLease()) { return }
+		if (!leaseId || !resultDigest) { continue }
+		const where = { jobId, leaseId, resultDigest }
+		const retryAt = Date.now() + OUTPUT_CLEANUP_RETRY_MS
+		const claimed = await findOneAndUpdateWithOperators4MongoDB<Job>(
+			{ ...where, outputCleanupAfter }, { $set: { outputCleanupAfter: retryAt } },
+			schemaInstance, collectionName, { preserveError: true },
+		)
+		const job = claimed.result
+		if (!job) { continue }
+		const isCurrent = async () => Boolean(await findActiveCarbonJob({ ...where, outputCleanupAfter: retryAt }))
+		try {
+			if (!await isCurrent()) { continue }
+			await reclaimSupersededDashLeases(job.assetId, job.uploadId, job.tier, leaseId, job.storageProvider, isCurrent)
+			if (await isCurrent()) {
+				await findOneAndUpdateWithOperators4MongoDB<Job>(
+					{ ...where, outputCleanupAfter: retryAt }, { $unset: { outputCleanupAfter: 1 } },
+					schemaInstance, collectionName, { preserveError: true },
+				)
+			}
+		} catch (error) {
+			logging('WARN', '旧转码租约产物清理失败，稍后重试', error, { assetId: job.assetId, tier: job.tier }, { recordingLogs: false })
+		}
+	}
 }
 
 /**

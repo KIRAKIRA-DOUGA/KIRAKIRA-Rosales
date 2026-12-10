@@ -1,6 +1,9 @@
 import { Schema } from 'mongoose'
 import { VIDEO_TIERS } from '../../common/VideoTier.js'
 
+/** 素材退役导致失败，保留期内重新绑定可重新排队。 */
+export const VIDEO_JOB_CANCELLED = 'cancelled'
+
 /**
  * Carbon 或 Rosales 内部 worker 的单档任务与租约。
  */
@@ -41,10 +44,12 @@ const schema = {
 	manifestKey: { type: String },
 	/** MPD 引用的所有实际对象键 */
 	objectKeys: { type: [String] },
-	/** 失败或跳过原因 */
+	/** 失败或跳过原因。退役取消使用 code=cancelled，任务保持 failed 状态。 */
 	error: { type: Schema.Types.Mixed },
 	/** 最近一次被接受的结果摘要，用于幂等重放 */
 	resultDigest: { type: String },
+	/** 清理旧租约产物的计划时间（Unix epoch 毫秒），失败后再次尝试。 */
+	outputCleanupAfter: Number,
 	/** 创建时间 */
 	createdAt: { type: Number, required: true },
 	/** 更新时间 */
@@ -56,6 +61,7 @@ schemaInstance.index({ assetId: 1, uploadId: 1, tier: 1, createdAt: 1 })
 schemaInstance.index({ sourceKey: 1, createdAt: 1 })
 schemaInstance.index({ state: 1, retryAt: 1, createdAt: 1 })
 schemaInstance.index({ state: 1, leaseUntil: 1 })
+schemaInstance.index({ outputCleanupAfter: 1 }, { sparse: true })
 
 export const VideoAssetJobSchema = {
 	/** MongoDB Schema 定义 */

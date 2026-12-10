@@ -1,7 +1,7 @@
 import { FilterQuery, InferSchemaType } from 'mongoose'
 import { withMongoDBTransaction } from '../common/MongoDBSessionTool.js'
 import { reclaimR2VideoUpload } from '../common/R2StorageTool.js'
-import { countDataFromMongoDB, findOneAndUpdateWithOperators4MongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
+import { countDataFromMongoDB, deleteManyDataFromMongoDB, findOneAndUpdateWithOperators4MongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { VideoAssetJobSchema } from '../dbPool/schema/VideoAssetJobSchema.js'
 import { FeedGroupSchema } from '../dbPool/schema/FeedSchema.js'
 import { UserInfoSchema } from '../dbPool/schema/UserSchema.js'
@@ -31,7 +31,11 @@ const reclaimable = (now: number): FilterQuery<Asset> => ({
 		},
 		{ $or: [{ reclaimLeaseUntil: null }, { reclaimLeaseUntil: { $lte: now } }] },
 		{ $or: [{ updatedAt: { $lte: now - QUIET_AGE_MS } }, { updatedAt: null }] },
-		{ $or: [{ state: { $in: ['uploading', 'ready', 'failed'] } }, { kind: 'cover', state: 'processing' }] },
+		{ $or: [
+			{ state: { $in: ['uploading', 'ready', 'failed'] } },
+			{ kind: 'cover', state: 'processing' },
+			{ kind: 'video', reclaimAfter: { $lte: now }, state: { $in: ['queued', 'processing'] } },
+		] },
 	],
 })
 
@@ -93,7 +97,7 @@ const reserveForReclamation = async (assetId: string): Promise<Asset | undefined
 		}
 		if (asset.kind === 'video') {
 			const jobs = await countDataFromMongoDB(
-				{ assetId, state: { $in: ['queued', 'processing'] } },
+				{ assetId, state: 'processing', leaseUntil: { $gt: now } },
 				VideoAssetJobSchema.schemaInstance, VideoAssetJobSchema.collectionName, options,
 			)
 			if (jobs.result) {
@@ -117,13 +121,19 @@ const reclaimAsset = async (asset: Asset): Promise<void> => {
 	} else {
 		throw new Error('待回收素材缺少可验证的对象定位信息')
 	}
-	await findOneAndUpdateWithOperators4MongoDB<Asset>(
-		{ assetId, reclaimStartedAt, reclaimLeaseUntil, reclaimedAt: null },
-		{ $set: { state: 'failed', reclaimedAt: Date.now() }, $unset: {
-			reclaimLeaseUntil: '', multipartUploadId: '', sourceVersion: '', manifestKey: '', publishedManifestKey: '', tiers: '',
-		} },
-		schemaInstance, collectionName,
-	)
+	await withMongoDBTransaction(async session => {
+		const options = { session, preserveError: true }
+		const finalized = await findOneAndUpdateWithOperators4MongoDB<Asset>(
+			{ assetId, reclaimStartedAt, reclaimLeaseUntil, reclaimedAt: null },
+			{ $set: { state: 'failed', reclaimedAt: Date.now() }, $unset: {
+				reclaimLeaseUntil: '', multipartUploadId: '', sourceVersion: '', manifestKey: '', publishedManifestKey: '', tiers: '',
+			} },
+			schemaInstance, collectionName, options,
+		)
+		if (finalized.result && asset.kind === 'video') {
+			await deleteManyDataFromMongoDB({ assetId }, VideoAssetJobSchema.schemaInstance, VideoAssetJobSchema.collectionName, options)
+		}
+	})
 }
 
 /**

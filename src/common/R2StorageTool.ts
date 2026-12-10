@@ -16,6 +16,7 @@ import {
 } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { createHash, createHmac } from 'node:crypto'
+import { VIDEO_TIERS, VideoTierName } from './VideoTier.js'
 
 /** R2 分片上传中单个分片的编号与 ETag */
 export type R2UploadPart = {
@@ -174,10 +175,19 @@ export const reclaimR2VideoUpload = async (
 	if (multipartUploadId) {
 		await abortMissingSafe(sourceBucket, sourceKey, 'source/', multipartUploadId, storageProvider)
 	}
-	const prefix = `dash/${assetId}/${uploadId}/`
+	await deleteDashPrefix(dash, `dash/${assetId}/${uploadId}/`, storageProvider)
+	if (cos) {
+		await deleteCosVideoVersions(sourceBucket, sourceKey, true)
+	} else {
+		await client().send(new DeleteObjectCommand({ Bucket: sourceBucket, Key: sourceKey }))
+	}
+}
+
+const deleteDashPrefix = async (bucket: string, prefix: string, storageProvider?: R2ObjectLocation['storageProvider']): Promise<void> => {
+	const storage = client(storageProvider)
 	let previousUploads: string | undefined
 	while (true) {
-		const page = await client(storageProvider).send(new ListMultipartUploadsCommand({ Bucket: dash, Prefix: prefix, MaxUploads: 1000 }))
+		const page = await storage.send(new ListMultipartUploadsCommand({ Bucket: bucket, Prefix: prefix, MaxUploads: 1000 }))
 		const uploads = page.Uploads ?? []
 		const signature = JSON.stringify(uploads.map(upload => [upload.Key, upload.UploadId]))
 		if (page.IsTruncated && (!uploads.length || signature === previousUploads)) {
@@ -188,22 +198,21 @@ export const reclaimR2VideoUpload = async (
 				throw new Error('R2 返回的待取消分片缺少对象键或会话 ID')
 			}
 			assertR2ObjectKey(Key, prefix)
-			await abortMissingSafe(dash, Key, prefix, UploadId, storageProvider)
+			await abortMissingSafe(bucket, Key, prefix, UploadId, storageProvider)
 		}
 		if (!page.IsTruncated) {
 			break
 		}
 		previousUploads = signature
 	}
-	if (cos) {
-		await deleteCosVideoVersions(dash, prefix)
-		await deleteCosVideoVersions(sourceBucket, sourceKey, true)
+	if (storageProvider === 'cos') {
+		await deleteCosVideoVersions(bucket, prefix)
 		return
 	}
 	let previousKeys: string | undefined
 	while (true) {
-		const page = await client().send(new ListObjectsV2Command({
-			Bucket: dash, Prefix: prefix, MaxKeys: 1000,
+		const page = await storage.send(new ListObjectsV2Command({
+			Bucket: bucket, Prefix: prefix, MaxKeys: 1000,
 		}))
 		const keys = (page.Contents ?? []).map(object => {
 			if (!object.Key) {
@@ -217,8 +226,8 @@ export const reclaimR2VideoUpload = async (
 			throw new Error('R2 DASH 对象列表没有推进')
 		}
 		if (keys.length) {
-			const result = await client().send(new DeleteObjectsCommand({
-				Bucket: dash, Delete: { Objects: keys, Quiet: true },
+			const result = await storage.send(new DeleteObjectsCommand({
+				Bucket: bucket, Delete: { Objects: keys, Quiet: true },
 			}))
 			if (result.Errors?.length) {
 				throw new Error('R2 未能删除部分 DASH 对象')
@@ -229,7 +238,80 @@ export const reclaimR2VideoUpload = async (
 		}
 		previousKeys = signature
 	}
-	await client().send(new DeleteObjectCommand({ Bucket: sourceBucket, Key: sourceKey }))
+}
+
+/** 删除同一上传代次和档位下的旧租约产物。
+ * @param assetId 素材 ID
+ * @param uploadId 上传代次 ID
+ * @param tier 转码档位
+ * @param leaseId 刚提交结果的租约 ID
+ * @param storageProvider 素材所在的存储
+ * @param isCurrent 检查结果所属租约仍是当前租约
+ * @returns 旧租约对象和未完成分片已清理
+ */
+export const reclaimSupersededDashLeases = async (
+	assetId: string, uploadId: string, tier: VideoTierName, leaseId: string, storageProvider: R2ObjectLocation['storageProvider'], isCurrent: () => Promise<boolean>,
+): Promise<void> => {
+	const allowedId = /^[a-f0-9]{32}$/
+	if (![assetId, uploadId, leaseId].every(id => allowedId.test(id)) || !VIDEO_TIERS.includes(tier)) {
+		throw new Error('待清理的 DASH 租约前缀无效')
+	}
+	const bucket = requireEnvironmentVariable(storageProvider === 'cos' ? 'VIDEO_COS_BUCKET' : 'VIDEO_R2_DASH_BUCKET')
+	const storage = client(storageProvider)
+	const prefix = `dash/${assetId}/${uploadId}/${tier}/`
+	const currentPrefix = `${prefix}${leaseId}/`
+	const oldPrefixes = new Set<string>()
+	const rememberPrefix = ({ Prefix: candidate }: { Prefix?: string }) => {
+		if (candidate && candidate !== currentPrefix && candidate.startsWith(prefix) && /^[a-f0-9]{32}\/$/.test(candidate.slice(prefix.length))) {
+			oldPrefixes.add(candidate)
+		}
+	}
+	if (storageProvider === 'cos') {
+		let keyMarker: string | undefined
+		let versionMarker: string | undefined
+		while (true) {
+			const page = await storage.send(new ListObjectVersionsCommand({
+				Bucket: bucket, Prefix: prefix, Delimiter: '/', KeyMarker: keyMarker, VersionIdMarker: versionMarker,
+			}))
+			page.CommonPrefixes?.forEach(rememberPrefix)
+			if (!page.IsTruncated) { break }
+			if (!page.NextKeyMarker || (page.NextKeyMarker === keyMarker && page.NextVersionIdMarker === versionMarker)) {
+				throw new Error('DASH 租约对象版本列表没有推进')
+			}
+			keyMarker = page.NextKeyMarker
+			versionMarker = page.NextVersionIdMarker
+		}
+	} else {
+		let continuation: string | undefined
+		while (true) {
+			const page = await storage.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix, Delimiter: '/', ContinuationToken: continuation }))
+			page.CommonPrefixes?.forEach(rememberPrefix)
+			if (!page.IsTruncated) { break }
+			if (!page.NextContinuationToken || page.NextContinuationToken === continuation) {
+				throw new Error('DASH 租约对象列表没有推进')
+			}
+			continuation = page.NextContinuationToken
+		}
+	}
+	let keyMarker: string | undefined
+	let uploadMarker: string | undefined
+	while (true) {
+		const page = await storage.send(new ListMultipartUploadsCommand({
+			Bucket: bucket, Prefix: prefix, Delimiter: '/', KeyMarker: keyMarker, UploadIdMarker: uploadMarker,
+		}))
+		page.CommonPrefixes?.forEach(rememberPrefix)
+		if (!page.IsTruncated) { break }
+		if (!page.NextKeyMarker || (page.NextKeyMarker === keyMarker && page.NextUploadIdMarker === uploadMarker)) {
+			throw new Error('DASH 租约分片列表没有推进')
+		}
+		keyMarker = page.NextKeyMarker
+		uploadMarker = page.NextUploadIdMarker
+	}
+	for (const oldPrefix of oldPrefixes) {
+		// 列表中若已出现新领取的租约，其入库发生在列表查询前，必须先检查当前结果的租约。
+		if (!await isCurrent()) { return }
+		await deleteDashPrefix(bucket, oldPrefix, storageProvider)
+	}
 }
 
 const deleteCosVideoVersions = async (bucket: string, prefix: string, exact = false): Promise<void> => {

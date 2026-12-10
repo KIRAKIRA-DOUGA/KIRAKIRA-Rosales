@@ -58,6 +58,15 @@ export const uploadVideoController = async (ctx: koaCtx, next: koaNext) => {
 export const editVideoController = async (ctx: koaCtx, next: koaNext): Promise<void> => {
 	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
+	ctx.set('Cache-Control', 'private, no-store')
+	if (!uuid || !token || !(await checkUserTokenByUuidService(uuid, token)).success) {
+		ctx.body = { success: false, code: 'UNAUTHENTICATED', message: '请先登录' }
+		await next()
+		return
+	}
+	if (!await isPassRbacCheck({ uuid, apiPath: '/video/upload' }, ctx)) {
+		return
+	}
 
 	const data = (ctx.request.body ?? {}) as Partial<EditVideoRequestDto>
 	const { videoPart } = data
@@ -84,7 +93,6 @@ export const editVideoController = async (ctx: koaCtx, next: koaNext): Promise<v
 		...(videoPart !== undefined ? { videoPart } : {}),
 	}
 
-	ctx.set('Cache-Control', 'private, no-store')
 	ctx.body = await editVideoService(editVideoRequest, uuid, token, { ...data })
 	await next()
 }
