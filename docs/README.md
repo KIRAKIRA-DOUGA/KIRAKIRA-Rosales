@@ -20,7 +20,7 @@ KIRAKIRA-Rosales 由 TypeScript 编写。因为 TypeScript 的类型检查能够
 后端的生产环境部署在 AWS 的 EKS 集群中。
 后端依赖于一个 MongoDB 数据库集群和一个 Elasticsearch 搜索引擎集群，它们同样部署在 AWS EKS 中。
 
-对于存储，MongoDB 和 Elasticsearch 产生的数据被存储在挂载在 AWS EKS 上的 AWS EBS(Elastic Block Store) 块存储中，图片和视频文件则由 Cloudflare 的 R2、Images 和 Stream 存储。
+MongoDB 和 Elasticsearch 使用块存储。Rosales 管理素材、转码任务状态与主 MPD，Carbon 转码，腾讯云 CDN 使用 Type D 鉴权分发 DASH。R2 保存视频原片和 DASH 产物。COS 保存头像、资料背景图、动态分组封面和稿件封面。
 
 [![](https://img.shields.io/badge/-JavaScript-F7DF1E?style=flat-square&logo=javascript&logoColor=black)](https://tc39.es)
 [![](https://img.shields.io/badge/-TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
@@ -47,7 +47,7 @@ git clone https://github.com/KIRAKIRA-DOUGA/KIRAKIRA-Rosales.git
 
 ### 2. 设置环境变量
 > [!IMPORTANT]
-> 下方的示例代码中并不包含全部环境变量，在实际使用时必须为每一个环境变量赋值。
+> 下方示例仅列出部分环境变量，请按实际启用的功能配置。
 > 全部环境变量及其作用请参阅：[.env.template](https://github.com/KIRAKIRA-DOUGA/KIRAKIRA-Rosales/blob/develop/.env.template)。
 ``` powershell
 # 对于不同操作系统，设置环境变量的方式也不同。以下为 Windows PowerShell 的示例
@@ -92,7 +92,6 @@ npm run dev-hot
 ├ docs - 存放说明文档（本文档就存放于该目录下）
 ├ src - 存放源代码
 │  ├ assets - 存放静态资源，打包时该文件夹下的文件会原封不动复制到打包目标文件夹下
-│  ├ cloudflare - 存放了 Cloudflare 相关代码
 │  ├ common - 存放了通用函数
 │  ├ controller - controller 层，处理请求载荷/响应，鉴权。也存放了接口数据类型定义文件
 │  ├ dbPool - 存放了 MongoDB 相关的共通代码
@@ -401,9 +400,32 @@ try {
 ## 四、API 文档
 请参考路由文件 `src\route\router.ts`
 
+### 视频播放和审核
+
+- `GET /video` 的 `videoPart[].duration` 来自素材实测时长，单位为毫秒。历史直链分 P 省略此字段。刷新播放链接沿用相同的素材查询。
+- 审核详情的 `video` 顶层提供 `coverAssetId`、`pushToFeed`、`ensureOriginal` 和元数据修订的 `submittedAt`。没有封面素材时 `coverAssetId` 为 `null`。
+- `video.metadataDiff` 是 `{ field, current, proposed, partId? }` 列表，空值以 `null` 表示。`field` 使用稿件字段名，只有实际变化的值才会进入列表。分 P 标题使用 `field: "videoPartTitle"`，并用 `partId` 指定该分 P。分 P 的 `pendingTitle` 也会出现在审核和创作者详情里。
+- 已发布分 P 改名生成 `targets.partTitleIds`，决策目标为 `partTitle:<partId>`。通过后更新线上标题。打回、创作者通过放弃修订接口撤回该分 P 标题、或删除分 P 时，均清除待审标题。
+- `POST /video/edit` 使用 `/video/upload` 的 RBAC 权限。弹幕和评论响应保留公开的 `uid`。`GET /video/pending` 使用 `uploaderId` 标识创作者。
+
+### Carbon 取消和资产回收
+
+- 删稿、删分 P、放弃修订及审核换源会退役稿件已无引用的旧素材。Rosales 在同一事务里将其待处理分档置为 `failed`，写入 `error.code = 'cancelled'`，并撤销现有租约。
+- `/claim` 跳过已退役素材或已取消的任务。Carbon 用失效租约调用 `/renew`、`/credentials` 或 `/result` 时收到 HTTP `409`，随后中止转码并继续领任务。
+- 在素材保留期内重新绑定会恢复已取消的分档、清零重试次数并重新排队。旧租约继续失效。保留期至少七天，并覆盖现有 CDN 地址有效期。
+- 接收分档结果时记录旧租约清理计划。约 65 分钟后，后台在旧写入凭证失效后清理同一素材、上传代次和档位的旧租约对象及分块，失败会重试。定时回收会在保留期后检查引用及有效的处理租约，删除退役素材的对象和任务记录，并保留素材回收标记。
+
 ## 五、构建与部署
 您可以在本地测试运行本项目，或者简单的将其构建并部署在一个服务器实例中。
 您可也可将其打包为容器镜像，然后在 Docker 或其他 Docker 兼容程序上运行。
+
+### 视频业务配置
+
+- 视频原片和转码产物存放在 R2，播放读取 R2 产物。封面、头像等图片使用独立的 COS 配置。Carbon 使用 `rosales` 凭证模式获取 R2 短期凭证。
+- 历史 COS 视频素材与转码任务保留原记录，并跳过播放、转码和自动回收。早期未记录存储类型的 R2 视频仍可使用。
+- 预发布和生产应在升级全部 Rosales 实例、验证对象存储清理权限后设置 `VIDEO_ASSET_RECLAMATION_ENABLED=true`。
+- COS 图片桶启用版本控制与数据万象，按图片对象前缀配置非当前版本到期和未完成分块上传清理。保留期至少覆盖正式回收窗口。服务账号需要能枚举和删除对象版本，并中止未完成的分块上传。
+- Lycoris 支持展示并审核分 P 标题后，在 Rosales 上设置 `VIDEO_PART_TITLE_REVIEW_ENABLED=true`。关闭期间暂停受理新的已发布分 P 标题修改，已入队标题仍可审核。
 
 #### 构建，然后运行
 1.设置环境变量

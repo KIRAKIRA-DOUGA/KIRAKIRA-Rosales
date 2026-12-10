@@ -8,6 +8,7 @@ import { getNextSequenceValueService } from './SequenceValueService.js'
 import { checkUserTokenByUuidService, checkUserTokenService, getUserInfoByUidService, getUserUid, getUserUuid } from './UserService.js'
 import { buildBlockListMongooseFilter } from './BlockService.js'
 import { checkVideoBlockedByKvidService } from './VideoService.js'
+import { isPublicVideoId } from './PublicVideoService.js'
 import { logging } from './loggingService.js'
 import { mutateCommentVote } from './CommentVoteMutation.js'
 
@@ -177,6 +178,9 @@ export const getVideoCommentListByKvidService = async (getVideoCommentByKvidRequ
 		}
 
 		const videoId = getVideoCommentByKvidRequest.videoId
+		if (!(await isPublicVideoId(videoId))) {
+			return { success: false, message: '视频不可用', videoCommentCount: 0, videoCommentList: [] }
+		}
 		let pageSize = undefined
 		let skip = 0
 		if (getVideoCommentByKvidRequest.pagination && getVideoCommentByKvidRequest.pagination.page > 0 && getVideoCommentByKvidRequest.pagination.pageSize > 0) {
@@ -306,7 +310,6 @@ export const getVideoCommentListByKvidService = async (getVideoCommentByKvidRequ
 					content: 1, // 评论内容
 					commentRoute: 1, // 评论的路由
 					videoId: 1,
-					UUID: 1, // 评论发送者的 UUID
 					uid: 1, // 评论发送者的 UID
 					emitTime: 1, // 发送评论的时间
 					text: 1, // 评论正文
@@ -506,6 +509,7 @@ export const deleteSelfVideoCommentService = async (deleteSelfVideoCommentReques
 		}
 
 		const { commentRoute, videoId } = deleteSelfVideoCommentRequest
+		if (!(await isPublicVideoId(videoId))) { return { success: false, message: '视频不可用' } }
 		const now = new Date().getTime()
 		const { collectionName: videoCommentSchemaName, schemaInstance: videoCommentSchemaInstance } = VideoCommentSchema
 		const { collectionName: removedVideoCommentSchemaName, schemaInstance: removedVideoCommentSchemaInstance } = RemovedVideoCommentSchema

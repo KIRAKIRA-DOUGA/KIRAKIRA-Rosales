@@ -50,6 +50,7 @@ export const getVideoCommentListByKvidController = async (ctx: koaCtx, next: koa
 	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
 	const videoCommentListResponse = await getVideoCommentListByKvidService(getVideoCommentByKvidRequest, uid, uuid, token)
+	ctx.set('Cache-Control', 'private, no-store')
 	ctx.body = videoCommentListResponse
 	await next()
 }

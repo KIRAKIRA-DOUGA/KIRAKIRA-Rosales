@@ -2,7 +2,13 @@ import { ReadPreferenceMode } from 'mongodb'
 import mongoose, { AnyKeys, ClientSession, FilterQuery, InferSchemaType, Model, PipelineStage, Schema, UpdateQuery, UpdateWithAggregationPipeline } from 'mongoose'
 import { DbPoolResultsType, DbPoolResultType, OrderByType, QueryType, SelectType, UpdateResultType, UpdateType } from './DbClusterPoolTypes.js'
 import { SequenceValueSchema } from './schema/SequenceSchema.js'
+import { SchedulerLeaseSchema } from './schema/SchedulerLeaseSchema.js'
 import { UserInfoSchema, UserTotpAuthenticatorSchema } from './schema/UserSchema.js'
+import { VideoAssetSchema } from './schema/VideoAssetSchema.js'
+import { VideoAssetJobSchema } from './schema/VideoAssetJobSchema.js'
+import { VideoSchema } from './schema/VideoSchema.js'
+import { VideoSearchOutboxSchema } from './schema/VideoSearchOutboxSchema.js'
+import { ReviewReasonTemplateSchema, VideoHighlightCommentSchema, VideoReviewClaimSchema, VideoReviewLogSchema, VideoReviewRequestSchema } from './schema/VideoReviewSchema.js'
 import { logging } from '../service/loggingService.js'
 
 /**
@@ -126,6 +132,17 @@ export const connectMongoDBCluster = async (): Promise<void> => {
 			mongoose.model(UserInfoSchema.collectionName, UserInfoSchema.schemaInstance)
 			// 用户 TOTP 认证集合需要提前注册，否则执行事务时会出错。
 			mongoose.model(UserTotpAuthenticatorSchema.collectionName, UserTotpAuthenticatorSchema.schemaInstance)
+			// 调度与上传依赖这些集合及其唯一索引，启动前确保已创建。
+			await Promise.all([VideoAssetSchema, VideoAssetJobSchema, SchedulerLeaseSchema].map(async ({ collectionName, schemaInstance }) => {
+				await mongoose.model(collectionName, schemaInstance).createIndexes()
+			}))
+			await Promise.all([
+				VideoSchema, VideoReviewClaimSchema, VideoReviewLogSchema,
+				VideoHighlightCommentSchema, ReviewReasonTemplateSchema, VideoReviewRequestSchema, VideoSearchOutboxSchema,
+			].map(async ({ collectionName, schemaInstance }) => {
+				const model = mongoose.models[collectionName] ?? mongoose.model(collectionName, schemaInstance)
+				await model.createIndexes()
+			}))
 
 			console.info('MongoDB Cluster Connect successfully!\n')
 		} catch (error) {
@@ -236,7 +253,7 @@ export const insertIfNotExist = async <T, P = DbPoolOptionsMarkerType>(where: Qu
  * @param options 设置项
  * @returns 删除状态和结果
  */
-export const deleteOneDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>): Promise< DbPoolResultType<mongoose.mongo.DeleteResult> > => {
+export const deleteOneDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(where: FilterQuery<T>, schema: Schema<T>, collectionName: string, options?: RetryableDbPoolOptions<T, P>): Promise< DbPoolResultType<mongoose.mongo.DeleteResult> > => {
 	try {
 		// 检查是否存在事务 session，如果存在，则设置 readPreference 为'primary'
 		if (options?.session) {
@@ -252,13 +269,15 @@ export const deleteOneDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(w
 		}
 
 		try {
-			const result = await mongoModel.deleteOne(where, options)
+			const result = await mongoModel.deleteOne(where, getMongoDBQueryOptions(options))
 			return { success: true, message: '数据查询成功', result }
 		} catch (error) {
+			if (options?.preserveError) { throw error }
 			logging('ERROR', '数据查询失败：', error, undefined, { recordingLogs: false })
 			throw { success: false, message: '数据查询失败', error }
 		}
 	} catch (error) {
+		if (options?.preserveError) { throw error }
 		logging('ERROR', 'selectDataFromMongoDB 发生错误', error, undefined, { recordingLogs: false })
 		throw { success: false, message: '数据查询失败，selectDataFromMongoDB 中发生错误：', error }
 	}
@@ -280,7 +299,7 @@ type Pagination = {
 	/** 一页显示多少条 */
 	pageSize: number;
 }
-export const selectDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, select: SelectType<T>, schema: Schema<T>, collectionName: string, options?: RetryableDbPoolOptions<T, P>, sort?: OrderByType<T>, pagination?: Pagination): Promise< DbPoolResultsType<T> > => {
+export const selectDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(where: FilterQuery<T>, select: SelectType<T>, schema: Schema<T>, collectionName: string, options?: RetryableDbPoolOptions<T, P>, sort?: OrderByType<T>, pagination?: Pagination): Promise< DbPoolResultsType<T> > => {
 	try {
 		// 检查是否存在事务 session，如果存在，则设置 readPreference 为'primary'
 		if (options?.session) {
@@ -333,9 +352,10 @@ export const selectDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(wher
  * @param schema MongoDB Schema 对象
  * @param collectionName 查询数据时使用的 MongoDB 集合的名字（输入单数名词会自动创建该名词的复数形式的集合名）
  * @param props 聚合查询的步骤
+ * @param options 可选读偏好
  * @returns 查询状态和结果
  */
-export const selectDataByAggregateFromMongoDB = async <T>(schema: Schema<T>, collectionName: string, props: PipelineStage[]): Promise< DbPoolResultsType<T> > => {
+export const selectDataByAggregateFromMongoDB = async <T>(schema: Schema<T>, collectionName: string, props: PipelineStage[], options?: Pick<BaseDbPoolOptions, 'readPreference'>): Promise< DbPoolResultsType<T> > => {
 	try {
 		let mongoModel: Model<T>
 		// 检查模型是否已存在
@@ -346,7 +366,7 @@ export const selectDataByAggregateFromMongoDB = async <T>(schema: Schema<T>, col
 		}
 
 		try {
-			const result = (await mongoModel.aggregate(props)) as T[]
+			const result = await mongoModel.aggregate<T>(props, options)
 			return { success: true, message: '数据聚合查询成功', result }
 		} catch (error) {
 			logging('ERROR', '数据聚合查询失败：', error, undefined, { recordingLogs: false })
@@ -459,11 +479,11 @@ export const findOneAndUpdateData4MongoDB = async <T, P = DbPoolOptionsMarkerTyp
  * 与普通更新函数不同，这里不会再包装 $set，也不会在未匹配时插入记录。
  * 事务调用应指定 preserveError，以便驱动识别原始错误并重试。
  */
-export const findOneAndUpdateWithOperators4MongoDB = async <T, P = DbPoolOptionsMarkerType>(where: FilterQuery<T>, update: UpdateQuery<T> | UpdateWithAggregationPipeline, schema: Schema<T>, collectionName: string, options?: RetryableDbPoolOptions<T, P>): Promise<DbPoolResultType<T>> => {
+export const findOneAndUpdateWithOperators4MongoDB = async <T, P = DbPoolOptionsMarkerType>(where: FilterQuery<T>, update: UpdateQuery<T> | UpdateWithAggregationPipeline, schema: Schema<T>, collectionName: string, options?: RetryableDbPoolOptions<T, P> & { upsert?: boolean }): Promise<DbPoolResultType<T>> => {
 	try {
 		const mongoModel: Model<T> = mongoose.models[collectionName] ?? mongoose.model<T>(collectionName, schema)
 		const updated = await mongoModel.findOneAndUpdate(where, update, {
-			...getMongoDBQueryOptions(options), new: true, upsert: false,
+			...getMongoDBQueryOptions(options), new: true, upsert: options?.upsert ?? false,
 		})
 		if (!updated) { return { success: false, message: '未匹配到可更新的记录' } }
 		return { success: true, message: '数据原子更新成功', result: updated.toObject() as T }
@@ -472,6 +492,31 @@ export const findOneAndUpdateWithOperators4MongoDB = async <T, P = DbPoolOptions
 		logging('ERROR', '原子更新数据失败', error, undefined, { recordingLogs: false })
 		throw { success: false, message: '数据原子更新失败', error }
 	}
+}
+
+/** 批量更新现有记录，支持在事务内使用更新操作符。
+ * @param where 查询条件
+ * @param update 更新操作
+ * @param schema MongoDB Schema
+ * @param collectionName 集合名
+ * @param options 查询选项
+ * @returns 批量更新结果，出错时保留 MongoDB 原始异常
+ */
+export const updateManyWithOperators4MongoDB = async <T>(where: FilterQuery<T>, update: UpdateQuery<T>, schema: Schema<T>, collectionName: string, options?: RetryableDbPoolOptions<T>): Promise<mongoose.mongo.UpdateResult> => {
+	const mongoModel: Model<T> = mongoose.models[collectionName] ?? mongoose.model<T>(collectionName, schema)
+	return await mongoModel.updateMany(where, update, getMongoDBQueryOptions(options))
+}
+
+/** 批量删除现有记录，支持在事务内删除。
+ * @param where 查询条件
+ * @param schema MongoDB Schema
+ * @param collectionName 集合名
+ * @param options 查询选项
+ * @returns 批量删除结果，出错时保留 MongoDB 原始异常
+ */
+export const deleteManyDataFromMongoDB = async <T>(where: FilterQuery<T>, schema: Schema<T>, collectionName: string, options?: RetryableDbPoolOptions<T>): Promise<mongoose.mongo.DeleteResult> => {
+	const mongoModel: Model<T> = mongoose.models[collectionName] ?? mongoose.model<T>(collectionName, schema)
+	return await mongoModel.deleteMany(where, getMongoDBQueryOptions(options))
 }
 
 /** 统计符合条件的文档数；支持与其他读写操作使用同一个事务。 */

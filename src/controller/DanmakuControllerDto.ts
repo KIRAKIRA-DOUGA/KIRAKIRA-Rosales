@@ -21,7 +21,10 @@ type BasicDanmakuDto = {
 /**
  * 发送弹幕的请求的数据
  */
-export type EmitDanmakuRequestDto = BasicDanmakuDto & {}
+export type EmitDanmakuRequestDto = BasicDanmakuDto & {
+	/** 分 P 的稳定标识，省略时使用首个公开分 P */
+	partId?: string;
+}
 
 /**
  * 发送弹幕的响应的数据
@@ -41,12 +44,16 @@ export type EmitDanmakuResponseDto = {
 export type GetDanmakuByKvidRequestDto = {
 	/** 非空 - KVID 视频 ID */
 	videoId: number;
+	/** 分 P 的稳定标识，省略时使用首个公开分 P */
+	partId?: string;
 }
 
 /**
  * 获取视频的弹幕列表的响应中的弹幕
  */
 export type GetDanmakuByKvidDto = BasicDanmakuDto & {
+	/** 弹幕发送者的公开 UID */
+	uid: number;
 	/** 弹幕最后编辑时间 */
 	editDateTime: number;
 }
@@ -59,6 +66,6 @@ export type GetDanmakuByKvidResponseDto = {
 	success: boolean;
 	/** 附加的文本消息 */
 	message?: string;
-	/** 发送成功的话，返回弹幕的数据列表（不包含用户 ID，包含最后编辑时间） */
+	/** 请求成功时返回弹幕、发送者 UID 和最后编辑时间 */
 	danmaku?: (GetDanmakuByKvidDto & { isBlockedByOther?: boolean })[];
 }
