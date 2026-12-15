@@ -147,7 +147,8 @@ export type koaNext = Koa.Next
 ```
 这两个类型扩展自 Koa 提供的类型，koaCtx 是网络请求的上下文，koaNext 是一个可以被调用的异步函数。
 koaCtx 类型为一个对象。该对象内应当包含请求头、请求体、响应头、响应体以及中间件为其添加的其他参数。
-koaNext 类型为一个异步函数。该函数用于执行下一中间件，如果是最后一个，则完成请求并将响应返回给客户端。
+koaNext 类型为一个异步函数。该函数用于执行下一中间件，如
+果是最后一个，则完成请求并将响应返回给客户端。
 在通过 koa-router 编写路由时，会自动为传入的 Controller 函数添加上述两个变量。
 
 目前，您不需要完全了解这两个类型，让我们接着往下看。
@@ -400,32 +401,9 @@ try {
 ## 四、API 文档
 请参考路由文件 `src\route\router.ts`
 
-### 视频播放和审核
-
-- `GET /video` 的 `videoPart[].duration` 来自素材实测时长，单位为毫秒。历史直链分 P 省略此字段。刷新播放链接沿用相同的素材查询。
-- 审核详情的 `video` 顶层提供 `coverAssetId`、`pushToFeed`、`ensureOriginal` 和元数据修订的 `submittedAt`。没有封面素材时 `coverAssetId` 为 `null`。
-- `video.metadataDiff` 是 `{ field, current, proposed, partId? }` 列表，空值以 `null` 表示。`field` 使用稿件字段名，只有实际变化的值才会进入列表。分 P 标题使用 `field: "videoPartTitle"`，并用 `partId` 指定该分 P。分 P 的 `pendingTitle` 也会出现在审核和创作者详情里。
-- 已发布分 P 改名生成 `targets.partTitleIds`，决策目标为 `partTitle:<partId>`。通过后更新线上标题。打回、创作者通过放弃修订接口撤回该分 P 标题、或删除分 P 时，均清除待审标题。
-- `POST /video/edit` 使用 `/video/upload` 的 RBAC 权限。弹幕和评论响应保留公开的 `uid`。`GET /video/pending` 使用 `uploaderId` 标识创作者。
-
-### Carbon 取消和资产回收
-
-- 删稿、删分 P、放弃修订及审核换源会退役稿件已无引用的旧素材。Rosales 在同一事务里将其待处理分档置为 `failed`，写入 `error.code = 'cancelled'`，并撤销现有租约。
-- `/claim` 跳过已退役素材或已取消的任务。Carbon 用失效租约调用 `/renew`、`/credentials` 或 `/result` 时收到 HTTP `409`，随后中止转码并继续领任务。
-- 在素材保留期内重新绑定会恢复已取消的分档、清零重试次数并重新排队。旧租约继续失效。保留期至少七天，并覆盖现有 CDN 地址有效期。
-- 接收分档结果时记录旧租约清理计划。约 65 分钟后，后台在旧写入凭证失效后清理同一素材、上传代次和档位的旧租约对象及分块，失败会重试。定时回收会在保留期后检查引用及有效的处理租约，删除退役素材的对象和任务记录，并保留素材回收标记。
-
 ## 五、构建与部署
 您可以在本地测试运行本项目，或者简单的将其构建并部署在一个服务器实例中。
-您可也可将其打包为容器镜像，然后在 Docker 或其他 Docker 兼容程序上运行。
-
-### 视频业务配置
-
-- 视频原片和转码产物存放在 R2，播放读取 R2 产物。封面、头像等图片使用独立的 COS 配置。Carbon 使用 `rosales` 凭证模式获取 R2 短期凭证。
-- 历史 COS 视频素材与转码任务保留原记录，并跳过播放、转码和自动回收。早期未记录存储类型的 R2 视频仍可使用。
-- 预发布和生产应在升级全部 Rosales 实例、验证对象存储清理权限后设置 `VIDEO_ASSET_RECLAMATION_ENABLED=true`。
-- COS 图片桶启用版本控制与数据万象，按图片对象前缀配置非当前版本到期和未完成分块上传清理。保留期至少覆盖正式回收窗口。服务账号需要能枚举和删除对象版本，并中止未完成的分块上传。
-- Lycoris 支持展示并审核分 P 标题后，在 Rosales 上设置 `VIDEO_PART_TITLE_REVIEW_ENABLED=true`。关闭期间暂停受理新的已发布分 P 标题修改，已入队标题仍可审核。
+您可也可将其打包为容器镜像，然后在 Docker 或其他 Docker 兼容程序上运行
 
 #### 构建，然后运行
 1.设置环境变量
