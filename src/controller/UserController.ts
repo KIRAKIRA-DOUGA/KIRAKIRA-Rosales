@@ -13,7 +13,6 @@ import {
 	createInvitationCodeService,
 	getBlockedUserService,
 	getMyInvitationCodeService,
-	getUserAvatarUploadSignedUrlService,
 	getUserInfoByUidService,
 	getUserSettingsService,
 	updateOrCreateUserInfoService,
@@ -479,18 +478,6 @@ export const userLogoutController = async (ctx: koaCtx, next: koaNext) => {
 
 	ctx.body = result as UserLogoutResponseDto
 
-	await next()
-}
-
-/**
- * 获取用于用户上传头像的预签名 URL, 上传限时 60 秒
- * @param ctx context
- * @param next context
- */
-export const getUserAvatarUploadSignedUrlController = async (ctx: koaCtx, next: koaNext) => {
-	const uid = parseInteger(ctx.cookies.get('uid'))
-	const token = ctx.cookies.get('token')
-	ctx.body = await getUserAvatarUploadSignedUrlService(uid, token)
 	await next()
 }
 

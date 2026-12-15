@@ -20,7 +20,7 @@ KIRAKIRA-Rosales 由 TypeScript 编写。因为 TypeScript 的类型检查能够
 后端的生产环境部署在 AWS 的 EKS 集群中。
 后端依赖于一个 MongoDB 数据库集群和一个 Elasticsearch 搜索引擎集群，它们同样部署在 AWS EKS 中。
 
-对于存储，MongoDB 和 Elasticsearch 产生的数据被存储在挂载在 AWS EKS 上的 AWS EBS(Elastic Block Store) 块存储中，图片和视频文件则由 Cloudflare 的 R2、Images 和 Stream 存储。
+MongoDB 和 Elasticsearch 使用块存储。Rosales 管理素材、转码任务状态与主 MPD，Carbon 转码，腾讯云 CDN 使用 Type D 鉴权分发 DASH。R2 保存视频原片和 DASH 产物。COS 保存头像、资料背景图、动态分组封面和稿件封面。
 
 [![](https://img.shields.io/badge/-JavaScript-F7DF1E?style=flat-square&logo=javascript&logoColor=black)](https://tc39.es)
 [![](https://img.shields.io/badge/-TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
@@ -47,7 +47,7 @@ git clone https://github.com/KIRAKIRA-DOUGA/KIRAKIRA-Rosales.git
 
 ### 2. 设置环境变量
 > [!IMPORTANT]
-> 下方的示例代码中并不包含全部环境变量，在实际使用时必须为每一个环境变量赋值。
+> 下方示例仅列出部分环境变量，请按实际启用的功能配置。
 > 全部环境变量及其作用请参阅：[.env.template](https://github.com/KIRAKIRA-DOUGA/KIRAKIRA-Rosales/blob/develop/.env.template)。
 ``` powershell
 # 对于不同操作系统，设置环境变量的方式也不同。以下为 Windows PowerShell 的示例
@@ -92,7 +92,6 @@ npm run dev-hot
 ├ docs - 存放说明文档（本文档就存放于该目录下）
 ├ src - 存放源代码
 │  ├ assets - 存放静态资源，打包时该文件夹下的文件会原封不动复制到打包目标文件夹下
-│  ├ cloudflare - 存放了 Cloudflare 相关代码
 │  ├ common - 存放了通用函数
 │  ├ controller - controller 层，处理请求载荷/响应，鉴权。也存放了接口数据类型定义文件
 │  ├ dbPool - 存放了 MongoDB 相关的共通代码
@@ -148,7 +147,8 @@ export type koaNext = Koa.Next
 ```
 这两个类型扩展自 Koa 提供的类型，koaCtx 是网络请求的上下文，koaNext 是一个可以被调用的异步函数。
 koaCtx 类型为一个对象。该对象内应当包含请求头、请求体、响应头、响应体以及中间件为其添加的其他参数。
-koaNext 类型为一个异步函数。该函数用于执行下一中间件，如果是最后一个，则完成请求并将响应返回给客户端。
+koaNext 类型为一个异步函数。该函数用于执行下一中间件，如
+果是最后一个，则完成请求并将响应返回给客户端。
 在通过 koa-router 编写路由时，会自动为传入的 Controller 函数添加上述两个变量。
 
 目前，您不需要完全了解这两个类型，让我们接着往下看。
@@ -403,7 +403,7 @@ try {
 
 ## 五、构建与部署
 您可以在本地测试运行本项目，或者简单的将其构建并部署在一个服务器实例中。
-您可也可将其打包为容器镜像，然后在 Docker 或其他 Docker 兼容程序上运行。
+您可也可将其打包为容器镜像，然后在 Docker 或其他 Docker 兼容程序上运行
 
 #### 构建，然后运行
 1.设置环境变量

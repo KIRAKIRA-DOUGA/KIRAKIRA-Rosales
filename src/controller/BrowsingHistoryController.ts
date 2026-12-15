@@ -33,14 +33,15 @@ export const createOrUpdateUserBrowsingHistoryController = async (ctx: koaCtx, n
  * @param next context
  */
 export const getUserBrowsingHistoryWithFilterController = async (ctx: koaCtx, next: koaNext) => {
-	const videoTitle = ctx.query.videoTitle as string
+	const videoTitle = ctx.query.videoTitle
 	const uid = parseInteger(ctx.cookies.get('uid'))
 	const token = ctx.cookies.get('token')
 	const getUserBrowsingHistoryWithFilterRequest: GetUserBrowsingHistoryWithFilterRequestDto = {
 		/** 过滤条件 - 视频标题 */
-		videoTitle,
+		videoTitle: typeof videoTitle === 'string' ? videoTitle : undefined,
 	}
 	const getUserBrowsingHistoryWithFilterResponse = await getUserBrowsingHistoryWithFilterService(getUserBrowsingHistoryWithFilterRequest, uid, token)
+	ctx.set('Cache-Control', 'private, no-store')
 	ctx.body = getUserBrowsingHistoryWithFilterResponse
 	await next()
 }

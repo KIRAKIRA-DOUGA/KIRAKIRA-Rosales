@@ -8,6 +8,8 @@ class DanmakuSchemaFactory {
 	schema = {
 		/** KVID 视频 ID - 非空 */
 		videoId: { type: Number, required: true },
+		/** 分 P 的稳定标识，历史弹幕没有此字段 */
+		partId: String,
 		/** 弹幕发送者的的 UUID，关联用户安全集合的 UUID - 非空 */
 		UUID: { type: String, required: true },
 		/** 弹幕发送者的 UID - 非空 */
@@ -31,6 +33,10 @@ class DanmakuSchemaFactory {
 	collectionName = 'danmaku'
 	/** Mongoose Schema 实例 */
 	schemaInstance = new Schema(this.schema)
+
+	constructor() {
+		this.schemaInstance.index({ videoId: 1, partId: 1, editDateTime: 1 })
+	}
 }
 
 export const DanmakuSchema = new DanmakuSchemaFactory()

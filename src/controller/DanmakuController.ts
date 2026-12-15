@@ -11,7 +11,7 @@ import { EmitDanmakuRequestDto, GetDanmakuByKvidRequestDto } from './DanmakuCont
  * @returns 发送弹幕的结果
  */
 export const emitDanmakuController = async (ctx: koaCtx, next: koaNext) => {
-	const data = ctx.request.body as Partial<EmitDanmakuRequestDto>
+	const data = (ctx.request.body ?? {}) as Partial<EmitDanmakuRequestDto>
 	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
 
@@ -23,6 +23,7 @@ export const emitDanmakuController = async (ctx: koaCtx, next: koaNext) => {
 	const emitDanmakuRequest: EmitDanmakuRequestDto = {
 		/** 非空 - KVID 视频 ID */
 		videoId: data.videoId,
+		partId: data.partId,
 		/** 非空 - 弹幕发送的时机，单位：秒（支持小数） */
 		time: data.time,
 		/** 非空 - 弾幕文本 */
@@ -42,21 +43,29 @@ export const emitDanmakuController = async (ctx: koaCtx, next: koaNext) => {
 }
 
 /**
- * 根据 KVID 获取弹幕列表
+ * 根据 KVID 和分 P 获取弹幕列表
  * 该接口会根据用户的登录状态返回不同的数据
  * @param ctx context
  * @param next context
- * @returns 根据 KVID 获取弹幕列表的请求响应
+ * @returns 当前分 P 的弹幕列表
  */
 export const getDanmakuListByKvidController = async (ctx: koaCtx, next: koaNext) => {
-	const videoId = ctx.query.videoId as string
+	const { videoId, partId } = ctx.query
+	if (typeof videoId !== 'string' || !/^\d+$/.test(videoId) || Array.isArray(partId)) {
+		ctx.body = { success: false, message: '获取弹幕列表失败，数据校验失败' }
+		await next()
+		return
+	}
+
 	const getDanmakuByKvidRequest: GetDanmakuByKvidRequestDto = {
-		videoId: videoId ? parseInteger(videoId) : -1, // WARN -1 means you can't find any video
+		videoId: Number(videoId),
+		partId,
 	}
 	const uid = parseInteger(ctx.cookies.get('uid'), -1)
 	const uuid = ctx.cookies.get('uuid')
 	const userDataBootstrapHint = ctx.cookies.get('user-data-bootstrap-hint')
 	const danmakuListResponse = await getDanmakuListByKvidService(getDanmakuByKvidRequest, uid, uuid, userDataBootstrapHint)
+	ctx.set('Cache-Control', 'private, no-store')
 	ctx.body = danmakuListResponse
 	await next()
 }

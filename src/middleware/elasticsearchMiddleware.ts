@@ -11,6 +11,8 @@ try {
 	process.exit()
 }
 
+export { client as elasticsearchClient }
+
 export default async function elasticsearchMiddleware(ctx: koaCtx, next: koaNext) {
 	if (client) {
 		ctx.elasticsearchClient = client

@@ -4,6 +4,8 @@ import { selectDataByAggregateFromMongoDB, findOneAndUpdateData4MongoDB } from '
 import { QueryType } from '../dbPool/DbClusterPoolTypes.js'
 import { BrowsingHistorySchema } from '../dbPool/schema/BrowsingHistorySchema.js'
 import { checkUserTokenByUuidService, checkUserTokenService, getUserUid } from './UserService.js'
+import { isPublicVideoId } from './PublicVideoService.js'
+import { publicVideoFilter } from './ReviewStateService.js'
 import { logging } from './loggingService.js'
 
 /**
@@ -31,6 +33,9 @@ export const createOrUpdateBrowsingHistoryService = async (createOrUpdateBrowsin
 		if (!(await checkUserTokenByUuidService(cookieUuid, token)).success) {
 			logging('ERROR', '更新或创建用户浏览历史时出错，用户校验失败')
 			return { success: false, message: '更新或创建用户浏览历史时出错，用户校验失败' }
+		}
+		if (category === 'video' && (!/^\d+$/.test(id) || !(await isPublicVideoId(Number(id))))) {
+			return { success: false, message: '视频不可用' }
 		}
 
 		const uid = await getUserUid(uuid)
@@ -89,6 +94,10 @@ export const getUserBrowsingHistoryWithFilterService = async (getUserBrowsingHis
 		if (checkGetUserBrowsingHistoryWithFilterRequest(getUserBrowsingHistoryWithFilterRequest)) {
 			if ((await checkUserTokenService(uid, token)).success) {
 				const { collectionName, schemaInstance } = BrowsingHistorySchema
+				const title = getUserBrowsingHistoryWithFilterRequest.videoTitle?.trim()
+				const titleFilter: PipelineStage[] = title ? [{
+					$match: { 'video_info.title': { $regex: title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' } },
+				}] : []
 
 				// TODO: 下方这个 Aggregate 只适用于视频历史记录的搜索，不支持其他内容的历史记录
 				const videoHistoryAggregateProps: PipelineStage[] = [
@@ -100,7 +109,7 @@ export const getUserBrowsingHistoryWithFilterService = async (getUserBrowsingHis
 					},
 					{
 						$addFields: {
-							id_number: { $toInt: '$id' }, // 将 video_id 从字符串转换为数字
+							id_number: { $convert: { input: '$id', to: 'double', onError: null, onNull: null } },
 						},
 					},
 					{
@@ -108,17 +117,14 @@ export const getUserBrowsingHistoryWithFilterService = async (getUserBrowsingHis
 							from: 'videos',
 							localField: 'id_number',
 							foreignField: 'videoId',
+							pipeline: [{ $match: publicVideoFilter }],
 							as: 'video_info',
 						},
 					},
 					{
-						$unwind: '$video_info',
+						$unwind: { path: '$video_info', preserveNullAndEmptyArrays: true },
 					},
-					{
-						$match: {
-							'video_info.title': { $regex: getUserBrowsingHistoryWithFilterRequest.videoTitle ?? '', $options: 'i' }, // 使用正则表达式进行模糊查询，不区分大小写
-						},
-					},
+					...titleFilter,
 					{
 						$lookup: {
 							from: 'user-infos',
@@ -128,7 +134,7 @@ export const getUserBrowsingHistoryWithFilterService = async (getUserBrowsingHis
 						},
 					},
 					{
-						$unwind: '$uploader_info',
+						$unwind: { path: '$uploader_info', preserveNullAndEmptyArrays: true },
 					},
 					{
 						$sort: {
@@ -137,10 +143,11 @@ export const getUserBrowsingHistoryWithFilterService = async (getUserBrowsingHis
 					},
 					{
 						$project: {
-							uid: 1,
+							_id: 0,
 							category: 1,
 							id: '$id_number',
-							anchor: 1,
+							anchor: { $cond: [{ $ifNull: ['$video_info.videoId', false] }, '$anchor', '$$REMOVE'] },
+							unavailable: { $cond: [{ $ifNull: ['$video_info.videoId', false] }, '$$REMOVE', true] },
 							videoId: '$video_info.videoId',
 							title: '$video_info.title',
 							image: '$video_info.image',
@@ -156,8 +163,8 @@ export const getUserBrowsingHistoryWithFilterService = async (getUserBrowsingHis
 				]
 
 				try {
-					const result = await selectDataByAggregateFromMongoDB(schemaInstance, collectionName, videoHistoryAggregateProps)
-					const browsingHistory = result.result
+					const result = await selectDataByAggregateFromMongoDB(schemaInstance, collectionName, videoHistoryAggregateProps, { readPreference: 'primary' })
+					const browsingHistory = result.result as GetUserBrowsingHistoryWithFilterResponseDto['result']
 					if (result.success && browsingHistory) {
 						if (browsingHistory.length > 0) {
 							return { success: true, message: '获取用户浏览历史成功', result: browsingHistory }

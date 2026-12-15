@@ -18,6 +18,8 @@ class UserAuthSchemaFactory {
 		passwordHashHash: { type: String, required: true },
 		/** 用户的身分令牌 - 非空 */
 		token: { type: String, required: true, unique: true },
+		/** 用于串行化同一用户开设视频上传会话的内部版本号 */
+		videoUploadQuotaVersion: { type: Number, select: false },
 		/**
 		 * 用户数据初始化提示标识。
 		 * 会被设为 lax 级别的 cookie 存储，用于在获取一些不涉及隐私的数据时的用户凭证。

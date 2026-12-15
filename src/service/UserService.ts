@@ -1,6 +1,7 @@
 import { claimEmailVerificationAttempt, claimTotpVerificationAttempt } from './UserVerificationAttempts.js'
 import mongoose, { InferSchemaType, PipelineStage, ClientSession, Model } from 'mongoose'
-import { createCloudflareImageUploadSignedUrl } from '../cloudflare/index.js'
+import { protectUserImage } from './VideoCoverStorageService.js'
+import { withMongoDBTransaction } from '../common/MongoDBSessionTool.js'
 import { isInvalidEmail, sendMail } from '../common/EmailTool.js'
 import { compareStringSync, hashStringSync } from '../common/HashTool.js'
 import { isEmptyObject } from '../common/ObjectTool.js'
@@ -23,7 +24,6 @@ import {
 	GetBlockedUserResponseDto,
 	GetMyInvitationCodeResponseDto,
 	CheckUserHave2FAResponseDto,
-	GetUserAvatarUploadSignedUrlResponseDto,
 	GetUserInfoByUidRequestDto,
 	GetUserInfoByUidResponseDto,
 	GetUserSettingsResponseDto,
@@ -581,7 +581,23 @@ export const updateOrCreateUserInfoService = async (updateOrCreateUserInfoReques
 			editOperatorUUID: uuid,
 			editDateTime: new Date().getTime(),
 		}
-		const updateResult = await findOneAndUpdateData4MongoDB(updateUserInfoWhere, updateUserInfoUpdate, schemaInstance, collectionName)
+		const updateResult = await withMongoDBTransaction(async session => {
+			const options = { session, preserveError: true } as const
+			const images = await selectDataFromMongoDB<UserInfo>(updateUserInfoWhere, { avatar: 1, userBannerImage: 1 }, schemaInstance, collectionName, options)
+			if (!images.success) { throw new Error('读取现有用户图片失败') }
+			const current = images.result?.[0]
+			const { avatar, userBannerImage } = updateOrCreateUserInfoRequest
+			if (
+				(avatar !== current?.avatar && !await protectUserImage(avatar, 'avatar', uuid, session))
+				|| (userBannerImage !== current?.userBannerImage && !await protectUserImage(userBannerImage, 'profile-banner', uuid, session))
+			) {
+				return undefined
+			}
+			return findOneAndUpdateData4MongoDB(updateUserInfoWhere, updateUserInfoUpdate, schemaInstance, collectionName, options)
+		})
+		if (!updateResult) {
+			return { success: false, message: '图片无效，请重新上传' }
+		}
 
 		if (!updateResult || !updateResult.success || !updateResult.result) {
 			logging('ERROR', '更新用户信息失败，没有返回用户数据', undefined, { updateOrCreateUserInfoRequest, uuid })
@@ -995,34 +1011,6 @@ export const getUserInfoByUidService = async (getUserInfoByUidRequest: GetUserIn
 	} catch (error) {
 		logging('ERROR', '获取用户信息时失败，未知错误：', error)
 		return { success: false, message: '获取用户信息时失败，未知错误', isBlockedByOther: false, isBlocked: false, isHidden: false }
-	}
-}
-
-/**
- * 更新用户头像，并获取用于用户上传头像的预签名 URL, 上传限时 60 秒
- * @param uid 用户 ID
- * @param token 用户 token
- * @returns 用于用户上传头像的预签名 URL 的结果
- */
-export const getUserAvatarUploadSignedUrlService = async (uid: number, token: string): Promise<GetUserAvatarUploadSignedUrlResponseDto> => {
-	// TODO 图片上传逻辑需要重写，当前如何用户上传图片失败，仍然会用新头像链接替换数据库中的旧头像链接，而且当前图片没有加入审核流程
-	try {
-		if (await checkUserToken(uid, token)) {
-			const now = new Date().getTime()
-			const fileName = `avatar-${uid}-${generateSecureRandomString(32)}-${now}`
-			const signedUrl = await createCloudflareImageUploadSignedUrl(fileName, 660)
-			if (signedUrl && fileName) {
-				return { success: true, message: '准备开始上传头像', userAvatarUploadSignedUrl: signedUrl, userAvatarFilename: fileName }
-			} else {
-				// TODO 图片上传逻辑需要重写，当前如何用户上传图片失败，仍然会用新头像链接替换数据库中的旧头像链接，而且当前图片没有加入审核流程
-				return { success: false, message: '上传失败，无法生成图片上传 URL，请重新上传头像' }
-			}
-		} else {
-			logging('ERROR', '获取上传图片用的预签名 URL 失败，用户不合法', undefined, { uid })
-			return { success: false, message: '上传失败，无法获取上传权限' }
-		}
-	} catch (error) {
-		logging('ERROR', '获取上传图片用的预签名 URL 失败，错误信息', error, { uid })
 	}
 }
 

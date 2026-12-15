@@ -5,6 +5,7 @@ import { QueryType, SelectType, UpdateType } from '../dbPool/DbClusterPoolTypes.
 import { VideoVoteRequestDto, VideoUpvoteResponseDto, VideoDownvoteResponseDto } from '../controller/VideoVoteControllerDto.js'
 import { VideoUpvoteSchema, VideoDownvoteSchema } from '../dbPool/schema/VideoVoteSchema.js'
 import { insertData2MongoDB, selectDataFromMongoDB, updateData4MongoDB, selectDataByAggregateFromMongoDB } from '../dbPool/DbClusterPool.js'
+import { isPublicVideoId } from './PublicVideoService.js'
 
 /**
  * 用户给视频点赞
@@ -26,6 +27,7 @@ export const emitVideoUpvoteService = async (emitVideoUpvoteRequest: VideoVoteRe
 		}
 
 		const { videoId } = emitVideoUpvoteRequest
+		if (!(await isPublicVideoId(videoId))) { return { success: false, message: '视频不可用' } }
 
 		const uid = await getUserUid(uuid)
 		if (uid === undefined || uid === null || uid < 1) {
@@ -123,6 +125,7 @@ export const cancelVideoUpvoteService = async (cancelVideoUpvoteRequest: VideoVo
 		}
 
 		const { videoId } = cancelVideoUpvoteRequest
+		if (!(await isPublicVideoId(videoId))) { return { success: false, message: '视频不可用' } }
 
 		const uid = await getUserUid(uuid)
 		if (uid === undefined || uid === null || uid < 1) {
@@ -187,6 +190,7 @@ export const emitVideoDownvoteService = async (emitVideoDownvoteRequest: VideoVo
 		}
 
 		const { videoId } = emitVideoDownvoteRequest
+		if (!(await isPublicVideoId(videoId))) { return { success: false, message: '视频不可用' } }
 
 		const uid = await getUserUid(uuid)
 		if (uid === undefined || uid === null || uid < 1) {
@@ -284,6 +288,7 @@ export const cancelVideoDownvoteService = async (cancelVideoDownvoteRequest: Vid
 		}
 
 		const { videoId } = cancelVideoDownvoteRequest
+		if (!(await isPublicVideoId(videoId))) { return { success: false, message: '视频不可用' } }
 
 		const uid = await getUserUid(uuid)
 		if (uid === undefined || uid === null || uid < 1) {
