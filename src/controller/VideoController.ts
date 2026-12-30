@@ -80,12 +80,14 @@ export const checkVideoExistController = async (ctx: koaCtx, next: koaNext) => {
  * @returns 获取视频信息
  */
 export const getVideoByKvidController = async (ctx: koaCtx, next: koaNext) => {
-	const { videoId } = ctx.query
-	const kvid = typeof videoId === 'string' && /^\d+$/.test(videoId) ? Number(videoId) : NaN
 	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
-	const getVideoByKvidRequest: GetVideoByKvidRequestDto = { videoId: kvid }
-	ctx.body = await getVideoByKvidService(getVideoByKvidRequest, uuid, token, ctx.method === 'HEAD')
+	const videoId = ctx.query.videoId as string
+	const uploadVideoRequest: GetVideoByKvidRequestDto = {
+		videoId: videoId ? parseInteger(videoId) : -1, // WARN -1 means you can't find any video
+	}
+	const getVideoByKvidResponse = await getVideoByKvidService(uploadVideoRequest, uuid, token, ctx.method === 'HEAD')
+	ctx.body = getVideoByKvidResponse
 	await next()
 }
 
