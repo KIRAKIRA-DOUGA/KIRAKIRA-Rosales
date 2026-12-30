@@ -493,9 +493,40 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 				}
 				await createOrUpdateBrowsingHistoryService(createOrUpdateBrowsingHistoryRequest, selectorUuid, selectorToken)
 
-				const watchedCount = await recordVideoWatchAndIncrementCount(videoId, selectorUuid)
-				if (watchedCount !== undefined) {
-					video.watchedCount = watchedCount
+				// 9. 用唯一索引按用户、视频和日期去重，首次插入观看记录时才增加播放量。
+				try {
+					const watchTime = new Date()
+					const uid = await getUserUid(selectorUuid)
+					if (!uid || uid < 1) {
+						throw new Error('获取观看用户 UID 失败')
+					}
+
+					const watchDateTime = watchTime.getTime()
+					const { collectionName, schemaInstance } = VideoWatchRecordSchema
+					type VideoWatchRecord = InferSchemaType<typeof schemaInstance>
+					const watchWhere = { UUID: selectorUuid, videoId, watchDate: getTodayDateString(watchTime) } satisfies QueryType<VideoWatchRecord>
+					const watchRecord: VideoWatchRecord = {
+						...watchWhere,
+						uid,
+						watchDateTime,
+						createDateTime: watchDateTime,
+						createBy: selectorUuid,
+						editDateTime: watchDateTime,
+						editBy: selectorUuid,
+					}
+					const inserted = await insertIfNotExist(watchWhere, watchRecord, schemaInstance, collectionName)
+					if (inserted.success) {
+						const updated = await findOneAndUpdateWithOperators4MongoDB(
+							{ videoId, pendingReview: false }, { $inc: { watchedCount: 1 } }, videoSchemaInstance, videoCollectionName,
+						)
+						if (!updated.success || typeof updated.result?.watchedCount !== 'number') {
+							throw new Error('未能增加已发布视频的播放量')
+						}
+						video.watchedCount = updated.result.watchedCount
+					}
+				} catch (error) {
+					// 计数结果不确定时不重试，避免重复累加。计数失败不影响返回视频详情。
+					logging('ERROR', '记录视频播放失败', error, { videoId })
 				}
 			}
 
@@ -1115,95 +1146,6 @@ export const approvePendingReviewVideoService = async (approvePendingReviewVideo
 	} catch (error) {
 		logging('ERROR', '通过一个待审核视频时出错，未知错误：', error)
 		return { success: false, message: '通过一个待审核视频时出错，未知错误' }
-	}
-}
-
-/**
- * 记录用户今天观看该视频，并增加视频播放量
- * @param videoId 视频 ID
- * @param uuid 用户 UUID
- * @returns 数据库中的播放量，记录失败时返回 undefined
- */
-const recordVideoWatchAndIncrementCount = async (videoId: number, uuid: string): Promise<number | undefined> => {
-	try {
-		if (!videoId || !uuid) {
-			logging('ERROR', '记录视频播放失败：参数异常', undefined, { videoId, uuid })
-			return undefined
-		}
-
-		const watchTime = new Date()
-		const uid = await getUserUid(uuid)
-		if (!uid || uid < 1) {
-			logging('ERROR', '记录视频播放失败：获取用户 UID 失败', undefined, { uuid })
-			return undefined
-		}
-
-		const watchDate = getTodayDateString(watchTime)
-		const watchDateTime = watchTime.getTime()
-		const { collectionName: watchRecordCollectionName, schemaInstance: watchRecordSchemaInstance } = VideoWatchRecordSchema
-		type VideoWatchRecord = InferSchemaType<typeof watchRecordSchemaInstance>
-		const watchRecordWhere = { UUID: uuid, videoId, watchDate } satisfies QueryType<VideoWatchRecord>
-		const watchRecordData: VideoWatchRecord = {
-			...watchRecordWhere,
-			uid,
-			watchDateTime,
-			editDateTime: watchDateTime,
-			editBy: uuid,
-			createDateTime: watchDateTime,
-			createBy: uuid,
-		}
-
-		const { collectionName: videoCollectionName, schemaInstance: videoSchemaInstance } = VideoSchema
-		type Video = InferSchemaType<typeof videoSchemaInstance>
-		const videoWhere: QueryType<Video> = { videoId, pendingReview: false }
-		// 播放量保留并发事务重试；由驱动启动事务，避免复用已开启的事务。
-		const session = await mongoose.startSession()
-		const recordWatch = () => session.withTransaction(async () => {
-			const options = { session, preserveError: true }
-			const watchRecord = await insertIfNotExist<VideoWatchRecord>(
-				watchRecordWhere, watchRecordData, watchRecordSchemaInstance, watchRecordCollectionName, options,
-			)
-			if (watchRecord.success) {
-				const updated = await findOneAndUpdateWithOperators4MongoDB<Video>(
-					videoWhere, { $inc: { watchedCount: 1 } }, videoSchemaInstance, videoCollectionName, options,
-				)
-				if (!updated.success || typeof updated.result?.watchedCount !== 'number') {
-					throw new Error('未能增加已发布视频的播放量')
-				}
-				return updated.result.watchedCount
-			}
-
-			if (!watchRecord.result?.acknowledged || watchRecord.result.matchedCount !== 1) {
-				throw new Error('未确认插入或匹配到观看记录')
-			}
-
-			// 同日重复打开也从主节点读取播放量，避免返回此前查询到的旧值。
-			const current = await selectDataFromMongoDB<Video>(
-				videoWhere, { watchedCount: 1, _id: 0 }, videoSchemaInstance, videoCollectionName, options,
-			)
-			return current.result?.[0]?.watchedCount
-		}, {
-			readPreference: 'primary',
-			readConcern: { level: 'snapshot' },
-			writeConcern: { w: 'majority' },
-			timeoutMS: 60000,
-		})
-
-		try {
-			return await recordWatch()
-		} catch (error) {
-			if (!(error instanceof mongoose.mongo.MongoServerError) || error.code !== 11000 ||
-				error.keyPattern?.UUID !== 1 || error.keyPattern?.videoId !== 1 || error.keyPattern?.watchDate !== 1) {
-				throw error
-			}
-			// 并发 upsert 可能遇到驱动不会重试的唯一键冲突；重新开启事务读取已提交的记录。
-			return await recordWatch()
-		} finally {
-			await session.endSession().catch(error => logging('ERROR', '关闭视频播放记录会话失败', error, undefined, { recordingLogs: false }))
-		}
-	} catch (error) {
-		logging('ERROR', '记录视频播放失败', error, { videoId, uuid })
-		return undefined
 	}
 }
 

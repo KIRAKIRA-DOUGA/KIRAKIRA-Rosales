@@ -68,7 +68,6 @@ function fixture({ failure, updated = { owner: 'user-1', count: 2 }, count = 0,
 
 const operations = [
 	{ name: 'insertData2MongoDB', legacy: true, invoke: (pool, options) => pool.insertData2MongoDB({ owner: 'user-1' }, schema, collection, options) },
-	{ name: 'insertIfNotExist', legacy: false, invoke: (pool, options) => pool.insertIfNotExist(where, { owner: 'user-1' }, schema, collection, options) },
 	{ name: 'selectDataFromMongoDB', legacy: true, invoke: (pool, options) => pool.selectDataFromMongoDB(where, { owner: 1 }, schema, collection, options) },
 	{ name: 'updateData4MongoDB', legacy: true, invoke: (pool, options) => pool.updateData4MongoDB(where, flatUpdate, schema, collection, options) },
 	{ name: 'findOneAndUpdateData4MongoDB', legacy: true, invoke: (pool, options) => pool.findOneAndUpdateData4MongoDB(where, flatUpdate, schema, collection, options) },
@@ -91,6 +90,25 @@ test('conditional insert counts only acknowledged upserts and leaves existing ro
 		assert.equal(calls[0].args[1].$setOnInsert, flatUpdate);
 		assert.equal(calls[0].options.upsert, true);
 	}
+});
+
+test('conditional insert keeps caller options intact and uses primary for sessions', async () => {
+	for (const session of [undefined, {}]) {
+		const { pool, calls } = fixture();
+		const options = Object.freeze({ session, readPreference: 'secondaryPreferred' });
+		await pool.insertIfNotExist(where, flatUpdate, schema, collection, options);
+		assert.equal(calls[0].options.session, session);
+		assert.equal(calls[0].options.readPreference, session ? 'primary' : 'secondaryPreferred');
+		assert.equal(calls[0].options.upsert, true);
+	}
+});
+
+test('conditional insert reports a write failure exactly once', async () => {
+	const failure = new MongoServerError({ message: 'simulated write conflict', code: 112 });
+	const { pool, calls } = fixture({ failure });
+	await assert.rejects(pool.insertIfNotExist(where, flatUpdate, schema, collection), error =>
+		error.success === false && error.error === failure);
+	assert.equal(calls.length, 1);
 });
 
 test('atomic updates forward operators and aggregation pipelines without wrapping them in $set', async () => {

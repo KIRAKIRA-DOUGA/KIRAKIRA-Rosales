@@ -190,10 +190,10 @@ export const insertData2MongoDB = async <T, P = DbPoolOptionsMarkerType>(data: T
  * @param insertData - 要插入的数据
  * @param schema - MongoDB Schema 对象
  * @param collectionName - 数据即将插入的 MongoDB 集合的名字（输入单数名词会自动创建该名词的复数形式的集合名）
- * @param options 数据库选项，事务内可用 preserveError 保留驱动错误以支持重试
+ * @param options 传给 updateOne 的数据库选项，upsert 固定为 true
  * @returns success 仅在 MongoDB 确认插入新记录时为 true；已存在时返回匹配信息
  */
-export const insertIfNotExist = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, insertData: T, schema: Schema<T>, collectionName: string, options?: RetryableDbPoolOptions<T, P>): Promise<UpdateResultType> => {
+export const insertIfNotExist = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, insertData: T, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>): Promise<UpdateResultType> => {
 	try {
 		let mongoModel: Model<T>
 		// 检查模型是否已存在
@@ -203,9 +203,11 @@ export const insertIfNotExist = async <T, P = DbPoolOptionsMarkerType>(where: Qu
 			mongoModel = mongoose.model<T>(collectionName, schema)
 		}
 
-		const { acknowledged, matchedCount, modifiedCount, upsertedCount } = await mongoModel.updateOne(
-			where, { $setOnInsert: insertData }, { ...getMongoDBQueryOptions(options), upsert: true },
-		)
+		const queryOptions = { ...options, upsert: true }
+		if (queryOptions.session) {
+			queryOptions.readPreference = 'primary'
+		}
+		const { acknowledged, matchedCount, modifiedCount, upsertedCount } = await mongoModel.updateOne(where, { $setOnInsert: insertData }, queryOptions)
 		const result = { acknowledged, matchedCount, modifiedCount }
 		if (acknowledged && upsertedCount === 1) {
 			return { success: true, message: '记录不存在则插入 - 数据插入成功', result }
@@ -217,7 +219,6 @@ export const insertIfNotExist = async <T, P = DbPoolOptionsMarkerType>(where: Qu
 		logging('WARN', warningMessage, undefined, undefined, { recordingLogs: false })
 		return { success: false, message: warningMessage, result }
 	} catch (error) {
-		if (options?.preserveError) { throw error }
 		const errorMessage = '记录不存在则插入 - 数据插入失败'
 		logging('ERROR', errorMessage, error, undefined, { recordingLogs: false })
 		throw { success: false, message: errorMessage, error }
