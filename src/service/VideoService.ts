@@ -341,13 +341,14 @@ export const checkVideoBlockedByKvidService = async (videoId: number, selectorUu
 }
 
 /**
- * 根据 KVID 获取视频详情，预览时保留登录态和屏蔽检查，跳过观看记录。
- * @param getVideoByKvidRequest 视频 ID 和预览选项
+ * 根据 KVID 获取视频详情
+ * @param getVideoByKvidRequest 视频 ID
  * @param selectorUuid 当前用户的 UUID
  * @param selectorToken 当前用户的登录令牌
+ * @param isHeadRequest 是否为只获取响应头的 HEAD 请求
  * @returns 视频数据
  */
-export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvidRequestDto, selectorUuid?: string, selectorToken?: string): Promise<GetVideoByKvidResponseDto> => {
+export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvidRequestDto, selectorUuid?: string, selectorToken?: string, isHeadRequest = false): Promise<GetVideoByKvidResponseDto> => {
 	try {
 		const { videoId } = getVideoByKvidRequest
 		const { collectionName: videoCollectionName, schemaInstance: videoSchemaInstance } = VideoSchema
@@ -486,7 +487,7 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 				video.userHasDownvoted = userHasDownvoted
 
 				// 8. 详情查询成功后再记录浏览历史和播放量，避免查询中途失败也占用当天的观看次数。
-				if (!getVideoByKvidRequest.preview) {
+				if (!isHeadRequest) {
 					const createOrUpdateBrowsingHistoryRequest: CreateOrUpdateBrowsingHistoryRequestDto = {
 						uuid: selectorUuid,
 						category: 'video',

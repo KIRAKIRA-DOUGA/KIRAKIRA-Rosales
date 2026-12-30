@@ -427,8 +427,7 @@ router.get('/video/exists', checkVideoExistController) // 根据视频 ID (KVID)
 
 router.get('/video', getVideoByKvidController) // 根据视频 ID (KVID) 获取视频的数据
 // https://localhost:30000/video?videoId=1
-// https://localhost:30000/video?videoId=1&preview=true
-// 可选 Cookie 为 uuid 和 token。预览和 HEAD 请求保留登录态，不记录播放量和浏览历史。
+// 可选 Cookie 为 uuid 和 token。登录用户获取详情时记录播放量和浏览历史，HEAD 请求除外。
 
 router.get('/video/user', getVideoByUidController) // 根据 UID 获取该用户上传的视频
 // https://localhost:30000/video/user?uid=2
