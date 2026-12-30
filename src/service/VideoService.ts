@@ -344,7 +344,7 @@ export const checkVideoBlockedByKvidService = async (videoId: number, selectorUu
  * @param getVideoByKvidRequest 包含视频 KVID 的查询参数
  * @param selectorUuid 当前观看者的 UUID，游客可省略
  * @param selectorToken 当前观看者的登录凭据
- * @returns 视频数据
+ * @returns 视频详情，已登录用户的浏览历史保存失败时不返回视频
  */
 export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvidRequestDto, selectorUuid?: string, selectorToken?: string): Promise<GetVideoByKvidResponseDto> => {
 	try {
@@ -484,13 +484,16 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 				video.userHasUpvoted = userHasUpvoted
 				video.userHasDownvoted = userHasDownvoted
 
-				// 8. 详情查询成功后再记录浏览历史和播放量，避免查询中途失败也占用当天的观看次数。
+				// 8. 每次打开都要先保存浏览历史，失败时不返回视频，也不占用当天的观看次数。
 				const createOrUpdateBrowsingHistoryRequest: CreateOrUpdateBrowsingHistoryRequestDto = {
 					uuid: selectorUuid,
 					category: 'video',
 					id: String(video.videoId),
 				}
-				await createOrUpdateBrowsingHistoryService(createOrUpdateBrowsingHistoryRequest, selectorUuid, selectorToken)
+				const historyResult = await createOrUpdateBrowsingHistoryService(createOrUpdateBrowsingHistoryRequest, selectorUuid, selectorToken)
+				if (!historyResult?.success) {
+					return { success: false, message: '视频页 - 保存浏览历史失败，请稍后重试', isBlocked: false, isBlockedByOther, isHidden }
+				}
 
 				// 9. 用唯一索引按用户、视频和日期去重，首次插入观看记录时才增加播放量。
 				try {
@@ -533,6 +536,7 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 				}
 			}
 
+			video.watchedCount = Math.max(0, video.watchedCount ?? 0)
 			return {
 				success: true,
 				message: '视频页 - 获取视频成功',
