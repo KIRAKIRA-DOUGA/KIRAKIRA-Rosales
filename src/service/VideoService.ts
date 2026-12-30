@@ -4,6 +4,7 @@ import { createCloudflareImageUploadSignedUrl } from '../cloudflare/index.js'
 import { isEmptyObject } from '../common/ObjectTool.js'
 import { abortAndEndSession, commitAndEndSession, createAndStartSession } from '../common/MongoDBSessionTool.js'
 import { generateSecureRandomString } from '../common/RandomTool.js'
+import { isPositiveSafeInteger } from '../common/ValidTool.js'
 import { CreateOrUpdateBrowsingHistoryRequestDto } from '../controller/BrowsingHistoryControllerDto.js'
 import { ApprovePendingReviewVideoRequestDto, ApprovePendingReviewVideoResponseDto, CheckVideoBlockedByKvidResponseDto, CheckVideoExistRequestDto, CheckVideoExistResponseDto, DeleteVideoRequestDto, DeleteVideoResponseDto, GetVideoByKvidRequestDto, GetVideoByKvidResponseDto, GetVideoByUidRequestDto, GetVideoByUidResponseDto, GetVideoCoverUploadSignedUrlResponseDto, GetVideoFileTusEndpointRequestDto, PendingReviewVideoResponseDto, SearchVideoByKeywordRequestDto, SearchVideoByKeywordResponseDto, SearchVideoByVideoTagIdRequestDto, SearchVideoByVideoTagIdResponseDto, ThumbVideoResponseDto, UploadVideoRequestDto, UploadVideoResponseDto, VideoPartDto } from '../controller/VideoControllerDto.js'
 import { countDataFromMongoDB, deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB, insertIfNotExist } from '../dbPool/DbClusterPool.js'
@@ -259,8 +260,7 @@ export const checkVideoExistByKvidService = async (checkVideoExistRequestDto: Ch
 				return { success: false, message: '获取视频信息错误，视频不存在', exist: false }
 			}
 		} else {
-			logging('ERROR', 'KVID 为空')
-			return { success: false, message: '获取视频信息错误，KVID 为空', exist: false }
+			return { success: false, message: '获取视频信息错误，视频 ID 无效', exist: false }
 		}
 	} catch (error) {
 		logging('ERROR', '获取视频失败：', error)
@@ -348,17 +348,15 @@ export const checkVideoBlockedByKvidService = async (videoId: number, selectorUu
  */
 export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvidRequestDto, selectorUuid?: string, selectorToken?: string): Promise<GetVideoByKvidResponseDto> => {
 	try {
+		if (!checkGetVideoByKvidRequest(getVideoByKvidRequest)) {
+			return { success: false, message: '视频页 - 视频 ID 无效', isBlocked: false, isBlockedByOther: false, isHidden: false }
+		}
+
 		const { videoId } = getVideoByKvidRequest
 		const { collectionName: videoCollectionName, schemaInstance: videoSchemaInstance } = VideoSchema
 
 		let isHidden = false
 		let isBlockedByOther = false
-
-		// 判断请求参数是否合法
-		if (!checkGetVideoByKvidRequest(getVideoByKvidRequest)) {
-			logging('ERROR', '视频页 - KVID 为空')
-			return { success: false, message: '视频页 - 必要的请求参数为空', isBlocked: false, isBlockedByOther, isHidden }
-		}
 
 		// 构建视频查询 Pipeline
 		const getThumbVideoPipeline: PipelineStage[] = [
@@ -1159,12 +1157,12 @@ const checkVideoPartData = (videoPartDate: VideoPartDto) => {
 }
 
 /**
- * 检查根据 kvid 获取视频时的 kvid 是否存在
- * @param getVideoByKvidRequest 根据 kvid 获取视频数据时携带的请求参数
- * @returns 检查结果，合法返回 true，不合法返回 false
+ * 校验视频详情和存在性查询的请求参数
+ * @param request 包含视频 ID 的请求载荷
+ * @returns 视频 ID 为正安全整数时返回 true
  */
-const checkGetVideoByKvidRequest = (getVideoByKvidRequest: GetVideoByKvidRequestDto) => {
-	return (getVideoByKvidRequest.videoId !== null && getVideoByKvidRequest.videoId !== undefined)
+const checkGetVideoByKvidRequest = (request: GetVideoByKvidRequestDto): boolean => {
+	return isPositiveSafeInteger(request?.videoId)
 }
 
 /**
@@ -1201,7 +1199,7 @@ const checkSearchVideoByVideoTagIdRequest = (searchVideoByVideoTagIdRequest: Sea
  * @returns 检查结果，合法返回 true，不合法返回 false
  */
 const checkDeleteVideoRequest = (deleteVideoRequest: DeleteVideoRequestDto): boolean => {
-	return Number.isSafeInteger(deleteVideoRequest?.videoId) && deleteVideoRequest.videoId > 0
+	return isPositiveSafeInteger(deleteVideoRequest?.videoId)
 }
 
 /**
@@ -1210,6 +1208,6 @@ const checkDeleteVideoRequest = (deleteVideoRequest: DeleteVideoRequestDto): boo
  * @returns 检查结果，合法返回 true，不合法返回 false
  */
 const checkApprovePendingReviewVideoRequest = (approvePendingReviewVideoRequest: ApprovePendingReviewVideoRequestDto) => {
-	return (!!approvePendingReviewVideoRequest.videoId && typeof approvePendingReviewVideoRequest.videoId === 'number' && approvePendingReviewVideoRequest.videoId >= 0)
+	return isPositiveSafeInteger(approvePendingReviewVideoRequest?.videoId)
 }
 

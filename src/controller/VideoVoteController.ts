@@ -2,7 +2,6 @@ import { isPassRbacCheck } from '../service/RbacService.js'
 import { emitVideoUpvoteService, emitVideoDownvoteService, cancelVideoUpvoteService, cancelVideoDownvoteService } from '../service/VideoVoteService.js'
 import { koaCtx, koaNext } from '../type/koaTypes.js'
 import { VideoVoteRequestDto } from './VideoVoteControllerDto.js'
-import { parseInteger } from '../common/ValidTool.js'
 
 /**
  * 用户给视频点赞
@@ -21,7 +20,7 @@ export const emitVideoUpvoteController = async (ctx: koaCtx, next: koaNext) => {
 
 	const data = ctx.request.body as Partial<VideoVoteRequestDto>
 	const emitVideoUpvoteRequest: VideoVoteRequestDto = {
-		videoId: parseInteger(data.videoId) ?? -1,
+		videoId: data?.videoId,
 	}
 	const emitVideoUpvoteResponse = await emitVideoUpvoteService(emitVideoUpvoteRequest, uuid, token)
 	ctx.body = emitVideoUpvoteResponse
@@ -45,7 +44,7 @@ export const emitVideoDownvoteController = async (ctx: koaCtx, next: koaNext) =>
 
 	const data = ctx.request.body as Partial<VideoVoteRequestDto>
 	const emitVideoDownvoteRequest: VideoVoteRequestDto = {
-		videoId: parseInteger(data.videoId) ?? -1,
+		videoId: data?.videoId,
 	}
 	const emitVideoDownvoteResponse = await emitVideoDownvoteService(emitVideoDownvoteRequest, uuid, token)
 	ctx.body = emitVideoDownvoteResponse
@@ -69,7 +68,7 @@ export const cancelVideoUpvoteController = async (ctx: koaCtx, next: koaNext) =>
 
 	const data = ctx.request.body as Partial<VideoVoteRequestDto>
 	const cancelVideoUpvoteRequest: VideoVoteRequestDto = {
-		videoId: parseInteger(data.videoId) ?? -1,
+		videoId: data?.videoId,
 	}
 	const cancelVideoUpvoteResponse = await cancelVideoUpvoteService(cancelVideoUpvoteRequest, uuid, token)
 	ctx.body = cancelVideoUpvoteResponse
@@ -93,7 +92,7 @@ export const cancelVideoDownvoteController = async (ctx: koaCtx, next: koaNext) 
 
 	const data = ctx.request.body as Partial<VideoVoteRequestDto>
 	const cancelVideoDownvoteRequest: VideoVoteRequestDto = {
-		videoId: parseInteger(data.videoId) ?? -1,
+		videoId: data?.videoId,
 	}
 	const cancelVideoDownvoteResponse = await cancelVideoDownvoteService(cancelVideoDownvoteRequest, uuid, token)
 	ctx.body = cancelVideoDownvoteResponse

@@ -1,6 +1,6 @@
 import { isPassRbacCheck } from '../service/RbacService.js'
 import { adminDeleteVideoService, approvePendingReviewVideoService, checkVideoExistByKvidService, deleteSelfVideoService, getPendingReviewVideoService, getThumbVideoService, getVideoByKvidService, getVideoByUidRequestService, getVideoCoverUploadSignedUrlService, getVideoFileTusEndpointService, searchVideoByKeywordService, searchVideoByVideoTagIdService, updateVideoService } from '../service/VideoService.js'
-import { parseInteger } from '../common/ValidTool.js'
+import { parseInteger, parseUnsignedInteger } from '../common/ValidTool.js'
 import { koaCtx, koaNext } from '../type/koaTypes.js'
 import { ApprovePendingReviewVideoRequestDto, CheckVideoExistRequestDto, DeleteVideoRequestDto, GetVideoByKvidRequestDto, GetVideoByUidRequestDto, GetVideoFileTusEndpointRequestDto, SearchVideoByKeywordRequestDto, SearchVideoByVideoTagIdRequestDto, UploadVideoRequestDto } from './VideoControllerDto.js'
 
@@ -62,12 +62,10 @@ export const getThumbVideoController = async (ctx: koaCtx, next: koaNext) => {
  * @returns 获取视频是否存在
  */
 export const checkVideoExistController = async (ctx: koaCtx, next: koaNext) => {
-	const videoId = ctx.query.videoId as string
-	const CheckVideoExistRequestDto: CheckVideoExistRequestDto = {
-		videoId: videoId ? parseInteger(videoId) : -1, // WARN -1 means you can't find any video
+	const checkVideoExistRequest: CheckVideoExistRequestDto = {
+		videoId: parseUnsignedInteger(ctx.query.videoId),
 	}
-	const getVideoByKvidResponse = await checkVideoExistByKvidService(CheckVideoExistRequestDto)
-	ctx.body = getVideoByKvidResponse
+	ctx.body = await checkVideoExistByKvidService(checkVideoExistRequest)
 	await next()
 }
 
@@ -80,12 +78,10 @@ export const checkVideoExistController = async (ctx: koaCtx, next: koaNext) => {
 export const getVideoByKvidController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
-	const videoId = ctx.query.videoId as string
-	const uploadVideoRequest: GetVideoByKvidRequestDto = {
-		videoId: videoId ? parseInteger(videoId) : -1, // WARN -1 means you can't find any video
+	const getVideoByKvidRequest: GetVideoByKvidRequestDto = {
+		videoId: parseUnsignedInteger(ctx.query.videoId),
 	}
-	const getVideoByKvidResponse = await getVideoByKvidService(uploadVideoRequest, uuid, token)
-	ctx.body = getVideoByKvidResponse
+	ctx.body = await getVideoByKvidService(getVideoByKvidRequest, uuid, token)
 	await next()
 }
 

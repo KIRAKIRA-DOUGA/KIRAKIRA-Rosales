@@ -1,4 +1,5 @@
 import { InferSchemaType, PipelineStage } from 'mongoose'
+import { isPositiveSafeInteger } from '../common/ValidTool.js'
 import { EmitDanmakuRequestDto, EmitDanmakuResponseDto, GetDanmakuByKvidDto, GetDanmakuByKvidRequestDto, GetDanmakuByKvidResponseDto } from '../controller/DanmakuControllerDto.js'
 import { insertData2MongoDB, selectDataByAggregateFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { DanmakuSchema } from '../dbPool/schema/DanmakuSchema.js'
@@ -195,7 +196,7 @@ const checkEmitDanmakuRequest = (emitDanmakuRequest: EmitDanmakuRequestDto): boo
 		logging('ERROR', '发送弹幕出错，弹幕数据非法：弹幕模式为空或格式错误', undefined, emitDanmakuRequest)
 		return false
 	}
-	if (!emitDanmakuRequest.text || emitDanmakuRequest.time === undefined || emitDanmakuRequest.time === null || !emitDanmakuRequest.videoId) {
+	if (!emitDanmakuRequest.text || emitDanmakuRequest.time === undefined || emitDanmakuRequest.time === null || !isPositiveSafeInteger(emitDanmakuRequest.videoId)) {
 		logging('ERROR', '发送弹幕出错，弹幕数据非法：必要的请求参数为空或格式错误', undefined, emitDanmakuRequest)
 		return false
 	}
@@ -210,5 +211,5 @@ const checkEmitDanmakuRequest = (emitDanmakuRequest: EmitDanmakuRequestDto): boo
  */
 const checkGetDanmakuByKvidRequest = (getDanmakuByKvidRequest: GetDanmakuByKvidRequestDto): boolean => {
 	// TODO 可能需要增加增加更多验证用来判断当前视频是否是一个已经存在的视频
-	return (getDanmakuByKvidRequest.videoId !== undefined && getDanmakuByKvidRequest.videoId !== null)
+	return isPositiveSafeInteger(getDanmakuByKvidRequest?.videoId)
 }

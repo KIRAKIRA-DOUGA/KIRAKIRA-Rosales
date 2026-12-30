@@ -2,7 +2,7 @@ import { isPassRbacCheck } from '../service/RbacService.js'
 import { adminDeleteVideoCommentService, cancelVideoCommentDownvoteService, cancelVideoCommentUpvoteService, deleteSelfVideoCommentService, emitVideoCommentDownvoteService, emitVideoCommentService, emitVideoCommentUpvoteService, getVideoCommentListByKvidService } from '../service/VideoCommentService.js'
 import { koaCtx, koaNext } from '../type/koaTypes.js'
 import { AdminDeleteVideoCommentRequestDto, CancelVideoCommentDownvoteRequestDto, CancelVideoCommentUpvoteRequestDto, DeleteSelfVideoCommentRequestDto, EmitVideoCommentDownvoteRequestDto, EmitVideoCommentRequestDto, EmitVideoCommentUpvoteRequestDto, GetVideoCommentByKvidRequestDto } from './VideoCommentControllerDto.js'
-import { parseInteger } from '../common/ValidTool.js'
+import { parseInteger, parseUnsignedInteger } from '../common/ValidTool.js'
 
 /**
  * 用户发送视频评论
@@ -36,11 +36,10 @@ export const emitVideoCommentController = async (ctx: koaCtx, next: koaNext) => 
  * @param next context
  */
 export const getVideoCommentListByKvidController = async (ctx: koaCtx, next: koaNext) => {
-	const videoId = ctx.query.videoId as string
 	const page = ctx.query.page as string
 	const pageSize = ctx.query.pageSize as string
 	const getVideoCommentByKvidRequest: GetVideoCommentByKvidRequestDto = {
-		videoId: videoId ? parseInteger(videoId) : -1, // WARN -1 means you can't find any video
+		videoId: parseUnsignedInteger(ctx.query.videoId),
 		pagination: {
 			page: parseInteger(page || '1') ?? 1,
 			pageSize: parseInteger(pageSize) ?? Number.MAX_SAFE_INTEGER,

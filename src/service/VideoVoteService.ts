@@ -1,3 +1,4 @@
+import { isPositiveSafeInteger } from '../common/ValidTool.js'
 import type { VideoVoteRequestDto, VideoUpvoteResponseDto, VideoDownvoteResponseDto } from '../controller/VideoVoteControllerDto.js'
 import { countDataFromMongoDB, deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB } from '../dbPool/DbClusterPool.js'
 import { VideoVoteSchema } from '../dbPool/schema/VideoVoteSchema.js'
@@ -114,5 +115,5 @@ export const cancelVideoDownvoteService = async (request: VideoVoteRequestDto, u
  * @returns 视频 ID 合法且两项凭据均已提供时返回 true
  */
 const checkVideoVoteRequest = (request: VideoVoteRequestDto, uuid: string | undefined, token: string | undefined): boolean => {
-	return Number.isSafeInteger(request?.videoId) && request.videoId > 0 && !!uuid && !!token
+	return isPositiveSafeInteger(request?.videoId) && !!uuid && !!token
 }

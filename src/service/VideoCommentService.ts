@@ -1,5 +1,6 @@
 import { InferSchemaType, PipelineStage } from 'mongoose'
 import { createAndStartSession } from '../common/MongoDBSessionTool.js'
+import { isPositiveSafeInteger } from '../common/ValidTool.js'
 import { GetUserInfoByUidRequestDto } from '../controller/UserControllerDto.js'
 import { AdminDeleteVideoCommentRequestDto, AdminDeleteVideoCommentResponseDto, CancelVideoCommentDownvoteRequestDto, CancelVideoCommentDownvoteResponseDto, CancelVideoCommentUpvoteRequestDto, CancelVideoCommentUpvoteResponseDto, DeleteSelfVideoCommentRequestDto, DeleteSelfVideoCommentResponseDto, EmitVideoCommentDownvoteRequestDto, EmitVideoCommentDownvoteResponseDto, EmitVideoCommentRequestDto, EmitVideoCommentResponseDto, EmitVideoCommentUpvoteRequestDto, EmitVideoCommentUpvoteResponseDto, GetVideoCommentByKvidRequestDto, GetVideoCommentByKvidResponseDto, VideoCommentResult } from '../controller/VideoCommentControllerDto.js'
 import { insertData2MongoDB, selectDataFromMongoDB, deleteOneDataFromMongoDB, selectDataByAggregateFromMongoDB, findOneAndUpdateData4MongoDB } from '../dbPool/DbClusterPool.js'
@@ -712,7 +713,7 @@ export const adminDeleteVideoCommentService = async (adminDeleteVideoCommentRequ
  * @returns 视频 ID 为正安全整数且评论路由为非空白字符串时返回 true
  */
 const checkChangeCommentVoteRequest = (request: CommentVoteRequest): boolean => {
-	return Number.isSafeInteger(request?.videoId) && request.videoId > 0
+	return isPositiveSafeInteger(request?.videoId)
 		&& typeof request.commentRoute === 'string' && request.commentRoute.trim().length > 0
 }
 
@@ -724,7 +725,7 @@ const checkChangeCommentVoteRequest = (request: CommentVoteRequest): boolean => 
 const checkEmitVideoCommentRequest = (emitVideoCommentRequest: EmitVideoCommentRequestDto): boolean => {
 	return (
 		emitVideoCommentRequest.text && emitVideoCommentRequest.text.length < 20000 // 视频评论正文不为空，且不长于 20000 字
-		&& emitVideoCommentRequest.videoId !== undefined && emitVideoCommentRequest.videoId !== null // 视频评论不能缺少视频 ID
+		&& isPositiveSafeInteger(emitVideoCommentRequest.videoId)
 	)
 }
 
@@ -734,7 +735,7 @@ const checkEmitVideoCommentRequest = (emitVideoCommentRequest: EmitVideoCommentR
  * @returns 校验结果，合法返回 true，不合法返回 false
  */
 const checkGetVideoCommentByKvidRequest = (getVideoCommentByKvidRequest: GetVideoCommentByKvidRequestDto): boolean => {
-	return (getVideoCommentByKvidRequest.videoId !== undefined && getVideoCommentByKvidRequest.videoId !== null)
+	return isPositiveSafeInteger(getVideoCommentByKvidRequest?.videoId)
 }
 
 /**
@@ -744,7 +745,7 @@ const checkGetVideoCommentByKvidRequest = (getVideoCommentByKvidRequest: GetVide
  */
 const checkDeleteSelfVideoCommentRequest = (deleteSelfVideoCommentRequest: DeleteSelfVideoCommentRequestDto): boolean => {
 	return (
-		deleteSelfVideoCommentRequest.videoId !== undefined && deleteSelfVideoCommentRequest.videoId !== null
+		isPositiveSafeInteger(deleteSelfVideoCommentRequest?.videoId)
 		&& !!deleteSelfVideoCommentRequest.commentRoute
 	)
 }
@@ -756,7 +757,7 @@ const checkDeleteSelfVideoCommentRequest = (deleteSelfVideoCommentRequest: Delet
  */
 const checkAdminDeleteVideoCommentRequest = (adminDeleteVideoCommentRequest: AdminDeleteVideoCommentRequestDto): boolean => {
 	return (
-		adminDeleteVideoCommentRequest.videoId !== undefined && adminDeleteVideoCommentRequest.videoId !== null
+		isPositiveSafeInteger(adminDeleteVideoCommentRequest?.videoId)
 		&& !!adminDeleteVideoCommentRequest.commentRoute
 	)
 }
