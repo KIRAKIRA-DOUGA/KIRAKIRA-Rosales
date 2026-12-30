@@ -8,6 +8,11 @@ permissions:
   contents: read
   pull-requests: write
 
+# 同一 PR 的检查依次执行，避免连续推送时重复留言。
+concurrency:
+  group: env-warning-${{ github.event.pull_request.number }}
+  queue: max
+
 jobs:
   check-process-env:
     runs-on: ubuntu-latest
@@ -21,7 +26,24 @@ jobs:
       shell: bash
       run: |
         gh pr diff "$PR_NUMBER" --color never > "$RUNNER_TEMP/pr.diff"
+        warningIds=$(gh api --paginate "repos/$GH_REPO/issues/$PR_NUMBER/comments?per_page=100" --jq '
+          .[] | select(.user.login == "github-actions[bot]")
+              | select(.body | startswith("Potential environment variable theft detected:"))
+              | .id')
+
         if grep -qE '^\+.*process\.env' "$RUNNER_TEMP/pr.diff"; then
+          if [[ -n "$warningIds" ]]; then
+            exit 1
+          fi
+
           gh pr comment "$PR_NUMBER" --body 'Potential environment variable theft detected: this PR adds references to `process.env`. Please review whether these changes could expose secrets. This is a heuristic warning, not proof of theft.'
           exit 1
+        elif [[ $? -ne 1 ]]; then
+          # grep 返回 1 才表示没有匹配，读取失败时保留原警告。
+          exit 1
         fi
+
+        # 旧版可能留下多条警告。改为“已修改”后，再次命中时会重新提醒。
+        for id in $warningIds; do
+          gh api --method PATCH "repos/$GH_REPO/issues/comments/$id" -f body='**已修改** 本次检查未发现新增的环境变量读取。' --silent
+        done

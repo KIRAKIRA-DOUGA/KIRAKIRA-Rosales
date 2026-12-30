@@ -74,7 +74,7 @@ export const getRandomNumberInRange = (num1: number, num2: number): number => {
 
 /**
  * 生成不可预测的数字验证码
- * @param 验证码的位数
+ * @param length 验证码的位数
  * @returns 不可预测的数字验证码
  */
 export const generateSecureVerificationNumberCode = (length: number): string => {

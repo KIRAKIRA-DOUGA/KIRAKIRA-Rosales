@@ -12,9 +12,9 @@ class VideoWatchRecordSchemaFactory {
 		uid: { type: Number, required: true, index: true },
 		/** 视频 ID (KVID) - 非空 */
 		videoId: { type: Number, required: true, index: true },
-		/** 服务器本地观看日期（YYYY-MM-DD）- 非空 */
+		/** 最近一次观看的服务器本地日期（YYYY-MM-DD）- 非空 */
 		watchDate: { type: String, required: true },
-		/** 观看时间（毫秒时间戳）- 非空 */
+		/** 上述日期首次观看的时间（毫秒时间戳）- 非空 */
 		watchDateTime: { type: Number, required: true, index: true },
 		/** 系统专用字段-创建时间 - 非空 */
 		createDateTime: { type: Number, required: true },
@@ -30,10 +30,9 @@ class VideoWatchRecordSchemaFactory {
 	/** Mongoose Schema 实例 */
 	schemaInstance = new Schema(this.schema)
 
-	// 构造器
 	constructor() {
-		// 添加用户UUID、视频ID和观看日期的组合唯一索引，防止重复记录
-		this.schemaInstance.index({ UUID: 1, videoId: 1, watchDate: 1 }, { unique: true })
+		// 每个用户对每个视频只保留一条观看记录，跨天观看时更新原记录。
+		this.schemaInstance.index({ UUID: 1, videoId: 1 }, { unique: true })
 	}
 }
 export const VideoWatchRecordSchema = new VideoWatchRecordSchemaFactory()

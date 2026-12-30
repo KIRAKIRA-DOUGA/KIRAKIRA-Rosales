@@ -186,12 +186,6 @@ class UserSettingsSchemaFactory {
 		unitSystemType: { type: String },
 		/** 是否进入了开发者模式 - 布尔 */
 		devMode: { type: Boolean },
-		/** 实验性：启用动态背景 - 布尔 */ // DELETE ME: 已废弃
-		showCssDoodle: { type: Boolean },
-		/** 实验性：启用直角模式 - 布尔 */
-		sharpAppearanceMode: { type: Boolean },
-		/** 实验性：启用扁平模式 - 布尔 */
-		flatAppearanceMode: { type: Boolean },
 		/** 用户关联网站的隐私设置 */
 		userWebsitePrivacySetting: { type: String },
 		/** 用户隐私数据可见性设置 */
@@ -262,7 +256,7 @@ class UserTotpAuthenticatorSchemaFactory {
 		recoveryCodeHash: { type: String },
 		/** 备份码 */
 		backupCodeHash: { type: [String] },
-		/** QRcode */
+		/** 用于生成验证器绑定二维码的 otpauth URI - 唯一 */
 		otpAuth: { type: String, unique: true },
 		/** 尝试次数 */
 		attempts: { type: Number },
@@ -278,9 +272,8 @@ class UserTotpAuthenticatorSchemaFactory {
 	/** Mongoose Schema 实例 */
 	schemaInstance = new Schema(this.schema)
 
-	// 构造器
 	constructor() {
-		// 添加 UUID 和 secret 组合的唯一索引
+		// 为用户 UUID 和验证器密钥声明联合唯一索引。
 		this.schemaInstance.index({ UUID: 1, secret: 1 }, { unique: true })
 	}
 }
@@ -320,7 +313,7 @@ class General2FAEmailVerificationCodeSchemaFactory {
 	schema = {
 		/** 用户的 UUID - 非空 - 唯一 */
 		uuid: { type: String, required: true, unique: true },
-		/** 传入该验证码独占的业务名 - 非空 -（即验证验证码时必须传入创建验证码时相同的 exclusive 字段，使该业务在这个验证码的生命周期内永远占用，一旦用户在中途使用其他业务发送了验证码，则会导致“独占”中断，无法完成验证），某些要求比较严格的业务可能需要 - 可选 */
+		/** 验证码绑定的业务名，按业务校验时须与发送时的名称一致 - 非空 （例如：请求发送一个修改密码的邮箱验证码，该验证码能且仅能在相同业务时验证）*/
 		exclusive: { type: String, required: true },
 		/** 用户的验证码 - 非空 */
 		verificationCode: { type: String, required: true },
@@ -330,8 +323,11 @@ class General2FAEmailVerificationCodeSchemaFactory {
 		totalCreateTimesToday: { type: Number, required: true },
 		/** 用户今日连续请求验证该验证码的次数，用于防止滥用 - 非空 */
 		totalVerifierTimesToday: { type: Number, required: true },
-		/** Last verification attempt; optional for records created before attempt tracking. */
-		lastVerifierAttemptDate: { type: Number },
+		/**
+		 * 上一次发送或校验验证码的时间（毫秒） - 非空
+		 * 例如，今天已试过 3 次，今天重发验证码后再试算第 4 次。到了明天，再试就算第 1 次。
+		 */
+		lastVerifierAttemptDate: { type: Number, required: true },
 		/** 该验证码是否已经用于一次验证，用于防止滥用 - 非空 */
 		used: { type: Boolean, required: true },
 		/** 系统专用字段-创建时间 - 非空 */
@@ -360,7 +356,7 @@ class GeneralEmailVerificationCodeSchemaFactory {
 		email: { type: String, required: true, unique: true },
 		/** 用户的全小写 email - 非空 - 唯一 */
 		emailLowerCase: { type: String, required: true, unique: true },
-		/** 传入该验证码独占的业务名 - 非空（即验证验证码时必须传入创建验证码时相同的 exclusive 字段，使该业务在这个验证码的生命周期内永远占用，一旦用户在中途使用其他业务发送了验证码，则会导致“独占”中断，无法完成验证），某些要求比较严格的业务可能需要 - 可选 */
+		/** 验证码绑定的业务名，按业务校验时须与发送时的名称一致 - 非空 （例如：请求发送一个注册的邮箱验证码，该验证码能且仅能在相同业务时验证）*/
 		exclusive: { type: String, required: true },
 		/** 用户的验证码 - 非空 */
 		verificationCode: { type: String, required: true },
@@ -370,8 +366,11 @@ class GeneralEmailVerificationCodeSchemaFactory {
 		totalCreateTimesToday: { type: Number, required: true },
 		/** 用户今日连续请求验证该验证码的次数，用于防止滥用 - 非空 */
 		totalVerifierTimesToday: { type: Number, required: true },
-		/** Last verification attempt; optional for records created before attempt tracking. */
-		lastVerifierAttemptDate: { type: Number },
+		/**
+		 * 上一次发送或校验验证码的时间（毫秒） - 非空
+		 * 例如，今天已试过 3 次，今天重发验证码后再试算第 4 次。到了明天，再试就算第 1 次。
+		 */
+		lastVerifierAttemptDate: { type: Number, required: true },
 		/** 该验证码是否已经用于一次验证，用于防止滥用 - 非空 */
 		used: { type: Boolean, required: true },
 		/** 系统专用字段-创建时间 - 非空 */

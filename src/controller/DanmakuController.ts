@@ -1,5 +1,5 @@
 import { emitDanmakuService, getDanmakuListByKvidService } from '../service/DanmakuService.js'
-import { parseInteger } from '../common/ValidTool.js'
+import { parseUnsignedInteger } from '../common/ValidTool.js'
 import { isPassRbacCheck } from '../service/RbacService.js'
 import { koaCtx, koaNext } from '../type/koaTypes.js'
 import { EmitDanmakuRequestDto, GetDanmakuByKvidRequestDto } from './DanmakuControllerDto.js'
@@ -49,14 +49,13 @@ export const emitDanmakuController = async (ctx: koaCtx, next: koaNext) => {
  * @returns 根据 KVID 获取弹幕列表的请求响应
  */
 export const getDanmakuListByKvidController = async (ctx: koaCtx, next: koaNext) => {
-	const videoId = ctx.query.videoId as string
 	const getDanmakuByKvidRequest: GetDanmakuByKvidRequestDto = {
-		videoId: videoId ? parseInteger(videoId) : -1, // WARN -1 means you can't find any video
+		videoId: parseUnsignedInteger(ctx.query.videoId),
 	}
-	const uid = parseInteger(ctx.cookies.get('uid'), -1)
+	const token = ctx.cookies.get('token')
 	const uuid = ctx.cookies.get('uuid')
 	const userDataBootstrapHint = ctx.cookies.get('user-data-bootstrap-hint')
-	const danmakuListResponse = await getDanmakuListByKvidService(getDanmakuByKvidRequest, uid, uuid, userDataBootstrapHint)
+	const danmakuListResponse = await getDanmakuListByKvidService(getDanmakuByKvidRequest, uuid, token, userDataBootstrapHint)
 	ctx.body = danmakuListResponse
 	await next()
 }

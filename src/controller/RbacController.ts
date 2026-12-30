@@ -217,24 +217,10 @@ export const adminUpdateUserRoleController = async (ctx: koaCtx, next: koaNext) 
 		return
 	}
 
-	let adminUpdateUserRoleRequest: AdminUpdateUserRoleRequestDto = {
-		uuid: undefined as never,
-		uid: undefined as never,
-		newRoles: [],
-	}
-
-	if ('uuid' in data && data.uuid) {
-		adminUpdateUserRoleRequest = {
-			uuid: data.uuid ?? '',
-			uid: undefined as never, // 触发类型校验
-			newRoles: data.newRoles ?? [],
-		}
-	} else if ('uid' in data && data.uid !== undefined && data.uid !== null) {
-		adminUpdateUserRoleRequest = {
-			uid: data.uid ?? 0,
-			uuid: undefined as never, // 触发类型校验
-			newRoles: data.newRoles ?? [],
-		}
+	const adminUpdateUserRoleRequest: AdminUpdateUserRoleRequestDto = {
+		uid: data?.uid,
+		uuid: data?.uuid,
+		newRoles: data?.newRoles,
 	}
 
 	const adminUpdateUserRoleResponseDto = await adminUpdateUserRoleService(adminUpdateUserRoleRequest, adminUuid, adminToken)
@@ -243,13 +229,11 @@ export const adminUpdateUserRoleController = async (ctx: koaCtx, next: koaNext) 
 }
 
 /**
- * 通过 uid 获取一个用户的角色
+ * 管理员通过 UID 获取目标用户的 UUID 和角色
  * @param ctx context
  * @param next context
  */
 export const adminGetUserRolesByUidController = async (ctx: koaCtx, next: koaNext) => {
-	const uid = parseInteger(ctx.query.uid as string)
-
 	const adminUuid = ctx.cookies.get('uuid') ?? ''
 	const adminToken = ctx.cookies.get('token') ?? ''
 
@@ -258,10 +242,12 @@ export const adminGetUserRolesByUidController = async (ctx: koaCtx, next: koaNex
 		return
 	}
 
+	const rawUid = ctx.query.uid
 	const adminGetUserRolesByUidRequest: AdminGetUserRolesByUidRequestDto = {
-		uid,
+		uid: typeof rawUid === 'string' && /^\d+$/.test(rawUid) ? Number(rawUid) : NaN,
 	}
 	const adminGetUserRolesByUidResponse = await adminGetUserRolesByUidService(adminGetUserRolesByUidRequest, adminUuid, adminToken)
+	ctx.set('Cache-Control', 'private, no-store')
 	ctx.body = adminGetUserRolesByUidResponse
 	await next()
 }

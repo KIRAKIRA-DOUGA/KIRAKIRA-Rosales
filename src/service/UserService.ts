@@ -1,11 +1,10 @@
-import { claimEmailVerificationAttempt, claimTotpVerificationAttempt } from './UserVerificationAttempts.js'
 import mongoose, { InferSchemaType, PipelineStage, ClientSession, Model } from 'mongoose'
 import { createCloudflareImageUploadSignedUrl } from '../cloudflare/index.js'
 import { isInvalidEmail, sendMail } from '../common/EmailTool.js'
 import { compareStringSync, hashStringSync } from '../common/HashTool.js'
 import { isEmptyObject } from '../common/ObjectTool.js'
 import { parseInteger, validateNameField } from '../common/ValidTool.js'
-import { generateRandomString, generateSecureRandomString, generateSecureVerificationNumberCode, generateSecureVerificationStringCode } from '../common/RandomTool.js'
+import { generateSecureRandomString, generateSecureVerificationNumberCode, generateSecureVerificationStringCode } from '../common/RandomTool.js'
 import {
 	AdminClearUserInfoRequestDto,
 	AdminClearUserInfoResponseDto,
@@ -13,6 +12,7 @@ import {
 	AdminGetUserInfoResponseDto,
 	ApproveUserInfoRequestDto,
 	ApproveUserInfoResponseDto,
+	BasicUserSettingsDto,
 	CheckInvitationCodeRequestDto,
 	CheckInvitationCodeResponseDto,
 	CheckUsernameRequestDto,
@@ -72,7 +72,7 @@ import {
 	GetUserBootstrapDataByHintResponseDto,
 	GetUserBootstrapDataByHintRequestDto,
 } from '../controller/UserControllerDto.js'
-import { findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataFromMongoDB, updateData4MongoDB, selectDataByAggregateFromMongoDB, deleteOneDataFromMongoDB } from '../dbPool/DbClusterPool.js'
+import { findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataFromMongoDB, selectDataByAggregateFromMongoDB, deleteOneDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { DbPoolResultsType, QueryType, SelectType, UpdateType } from '../dbPool/DbClusterPoolTypes.js'
 import {
 	UserAuthSchema,
@@ -119,6 +119,9 @@ export const userRegistrationService = async (userRegistrationRequest: UserRegis
 		}
 
 		const session = await createAndStartSession() // 启动事务
+		if (!session) {
+			return { success: false, message: '用户注册失败，请稍后再试' }
+		}
 
 		const { collectionName: userAuthCollectionName, schemaInstance: userAuthSchemaInstance } = UserAuthSchema
 		type UserAuth = InferSchemaType<typeof userAuthSchemaInstance>
@@ -156,7 +159,11 @@ export const userRegistrationService = async (userRegistrationRequest: UserRegis
 		const token = generateSecureRandomString(64)
 		const userDataBootstrapHint = generateSecureRandomString(64)
 		const uid = (await getNextSequenceValueService('user', 1, 1, session)).sequenceValue
-		const uuid = generateRandomString(24)
+		const uuid = generateSecureRandomString(24)
+		if (!uuid || !token || !userDataBootstrapHint) {
+			await abortAndEndSession(session)
+			return { success: false, message: '生成登录凭据失败，请重试' }
+		}
 
 		const userAuthData: UserAuth = {
 			UUID: uuid,
@@ -242,9 +249,14 @@ export const userRegistrationService = async (userRegistrationRequest: UserRegis
 	}
 }
 
-/** 撤销当前账户凭据；过期 token 不能再次撤销已轮换的凭据。 */
+/**
+ * 撤销当前账户凭据；过期 token 不能再次撤销已轮换的凭据。
+ * @param uuid 当前用户的 UUID
+ * @param token 当前用户的登录凭据
+ * @returns 登出结果，凭据缺失或已失效时也视为登出成功
+ */
 export const userLogoutService = async (uuid: string, token: string): Promise<{ success: boolean, message: string }> => {
-	if (typeof uuid !== 'string' || !uuid || typeof token !== 'string' || !token) {
+	if (!checkLoginCredentialsFormat(uuid, token)) {
 		return { success: true, message: '登出成功' }
 	}
 	try {
@@ -254,7 +266,7 @@ export const userLogoutService = async (uuid: string, token: string): Promise<{ 
 			token: generateSecureRandomString(64),
 			userDataBootstrapHint: generateSecureRandomString(64),
 			editDateTime: Date.now(),
-		}, schemaInstance, collectionName, undefined, false)
+		}, schemaInstance, collectionName)
 		return { success: true, message: '登出成功' }
 	} catch (error) {
 		logging('ERROR', '登出失败，无法撤销用户凭据', error)
@@ -264,8 +276,8 @@ export const userLogoutService = async (uuid: string, token: string): Promise<{ 
 
 /**
  * 用户登录
- * @param userLoginRequest 用户登录时需要传入的信息（用户名，密码）
- * @return UserLoginResponseDto 用户登录结果，如果登录成功会包含 token
+ * @param userLoginRequest 用户登录时需要传入的信息（邮箱、密码哈希等）
+ * @returns UserLoginResponseDto 用户登录结果，如果登录成功会包含 token
  */
 export const userLoginService = async (userLoginRequest: UserLoginRequestDto): Promise<UserLoginResponseDto> => {
 	try {
@@ -371,8 +383,8 @@ export const userLoginService = async (userLoginRequest: UserLoginRequestDto): P
 
 /**
  * 检查一个用户邮箱是否存在（检查一个邮箱是否已经注册）
- * @param checkUserExistsCheckRequest 检查用户是否存在需要的信息（用户邮箱）
- * @return UserExistsCheckResponseDto 检查结果，如果存在或查询失败则 exists: true
+ * @param userEmailExistsCheckRequest 检查用户是否存在需要的信息（用户邮箱）
+ * @returns UserEmailExistsCheckResponseDto 邮箱查询结果，查询成功时通过 exists 判断邮箱是否已注册
  */
 export const userEmailExistsCheckService = async (userEmailExistsCheckRequest: UserEmailExistsCheckRequestDto): Promise<UserEmailExistsCheckResponseDto> => {
 	try {
@@ -444,6 +456,9 @@ export const updateUserEmailService = async (updateUserEmailRequest: UpdateUserE
 
 		// 启动事务
 		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, message: '更新用户邮箱失败，请稍后再试' }
+		}
 
 		const { collectionName, schemaInstance } = UserAuthSchema
 		type UserAuth = InferSchemaType<typeof schemaInstance>
@@ -493,18 +508,15 @@ export const updateUserEmailService = async (updateUserEmailRequest: UpdateUserE
 			return { success: false, message: errorMessage }
 		}
 
-		const updateUserEmailWhere: QueryType<UserAuth> = {
-			UUID: cookieUuid,
-		}
-		const updateUserEmailUpdate: QueryType<UserAuth> = {
+		const updateUserEmailUpdate: UpdateType<UserAuth> = {
 			email: newEmail,
 			emailLowerCase: newEmailLowerCase,
 			editDateTime: now,
 		}
 		try {
-			const updateResult = await updateData4MongoDB(updateUserEmailWhere, updateUserEmailUpdate, schemaInstance, collectionName)
+			const updateResult = await findOneAndUpdateData4MongoDB(userAuthWhere, updateUserEmailUpdate, schemaInstance, collectionName, { session })
 
-			if (!updateResult || !updateResult.success || !updateResult.result) {
+			if (!updateResult.success) {
 				logging('ERROR', '更新用户邮箱时，更新数量为 0', undefined, { cookieUuid, oldEmail, newEmail })
 				await abortAndEndSession(session)
 				return { success: false, message: '用户邮箱更新失败，无法更新用户邮箱' }
@@ -525,7 +537,7 @@ export const updateUserEmailService = async (updateUserEmailRequest: UpdateUserE
 
 /**
  * 根据 UUID 更新或创建用户信息
- * @param updateUserInfoRequest 更新或创建用户信息时的请求参数
+ * @param updateOrCreateUserInfoRequest 更新或创建用户信息时的请求参数
  * @param uuid 用户 UUID
  * @param token 用户 token
  * @returns 更新或创建用户信息的请求结果
@@ -581,7 +593,7 @@ export const updateOrCreateUserInfoService = async (updateOrCreateUserInfoReques
 			editOperatorUUID: uuid,
 			editDateTime: new Date().getTime(),
 		}
-		const updateResult = await findOneAndUpdateData4MongoDB(updateUserInfoWhere, updateUserInfoUpdate, schemaInstance, collectionName)
+		const updateResult = await findOneAndUpdateData4MongoDB(updateUserInfoWhere, updateUserInfoUpdate, schemaInstance, collectionName, { upsert: true })
 
 		if (!updateResult || !updateResult.success || !updateResult.result) {
 			logging('ERROR', '更新用户信息失败，没有返回用户数据', undefined, { updateOrCreateUserInfoRequest, uuid })
@@ -597,7 +609,7 @@ export const updateOrCreateUserInfoService = async (updateOrCreateUserInfoReques
 
 /**
  * 根据 UID 获取用户是否存在
- * @param UserExistsCheckByUIDRequestDto 获取用户是否存在的请求参数
+ * @param userExistsCheckByUIDRequest 获取用户是否存在的请求参数
  * @returns 获取用户是否存在的请求结果
  */
 export const checkUserExistsByUIDService = async (userExistsCheckByUIDRequest: UserExistsCheckByUIDRequestDto): Promise<UserExistsCheckByUIDResponseDto> => {
@@ -631,7 +643,7 @@ export const checkUserExistsByUIDService = async (userExistsCheckByUIDRequest: U
 
 /**
  * 通过 UUID 获取当前登录的用户信息
- * @param getSelfUserInfoRequest 通过 UUID 获取当前登录的用户信息的请求参数
+ * @param getSelfUserInfoByUuidRequest 通过 UUID 获取当前登录的用户信息的请求参数
  * @returns 通过 UUID 获取当前登录的用户信息的请求响应
  */
 export const getSelfUserInfoByUuidService = async (getSelfUserInfoByUuidRequest: GetSelfUserInfoByUuidRequestDto): Promise<GetSelfUserInfoByUuidResponseDto> => {
@@ -744,32 +756,26 @@ export const getSelfUserInfoByUuidService = async (getSelfUserInfoByUuidRequest:
 }
 
 /**
- * 根据 uid 和标识获取用户初始化数据
- * @param getSelfUserInfoRequest 根据 uid 和标识获取用户初始化数据的请求参数
- * @returns 根据 uid 和标识获取用户初始化数据的请求响应
+ * 根据页面初始化标识获取用户展示数据
+ * @param getUserBootstrapDataByHintRequest 根据页面初始化标识获取用户展示数据的请求参数
+ * @returns 根据页面初始化标识获取用户展示数据的请求响应
  */
 export const getUserBootstrapDataByHintService = async (getUserBootstrapDataByHintRequest: GetUserBootstrapDataByHintRequestDto): Promise<GetUserBootstrapDataByHintResponseDto> => {
 	try {
-		const { uid, userDataBootstrapHint } = getUserBootstrapDataByHintRequest
-		if (!userDataBootstrapHint) {
-			const errorMessage = '根据 uid 和标识获取用户初始化数据失败，uid 或 userDataBootstrapHint 为空'
-			logging('ERROR', errorMessage)
-			return { success: false, message: errorMessage }
-		}
-
-		if (!await checkUserBootstrapHintByUid(uid, userDataBootstrapHint)) {
-			const errorMessage = '根据 uid 和标识获取用户初始化数据失败，用户的 userDataBootstrapHint 校验未通过，非法用户！'
-			logging('ERROR', errorMessage)
-			return { success: false, message: errorMessage }
+		const { userDataBootstrapHint } = getUserBootstrapDataByHintRequest
+		const uuid = await getUserUuidByBootstrapHint(userDataBootstrapHint)
+		if (!uuid) {
+			return { success: false, message: '页面初始化标识无效' }
 		}
 
 		const { collectionName: userAuthCollectionName, schemaInstance: userAuthSchemaInstance } = UserAuthSchema
 		type UserAuth = InferSchemaType<typeof userAuthSchemaInstance>
 
-		const selfUserInfoPipeline: PipelineStage[] = [
+		const bootstrapDataPipeline: PipelineStage[] = [
 			{
 				$match: {
-					uid,
+					UUID: uuid,
+					userDataBootstrapHint,
 				},
 			},
 			{
@@ -803,12 +809,8 @@ export const getUserBootstrapDataByHintService = async (getUserBootstrapDataByHi
 			{
 				$project: {
 					uid: 1, // 用户 UID
-					uuid: '$UUID', // 用户 UUID
 					userCreateDateTime: 1, // 用户创建日期
-					passwordUpdateDateTime: 1, // 密码最后更新时间
 					roles: 1, // 用户的角色
-					authenticatorType: 1, // 2FA 的类型
-					userDataBootstrapHint: 1, // 用户数据初始化提示标识。
 					username: '$user_info_data.username', // 用户名
 					userNickname: '$user_info_data.userNickname', // 用户昵称
 					avatar: '$user_info_data.avatar', // 用户头像
@@ -831,21 +833,19 @@ export const getUserBootstrapDataByHintService = async (getUserBootstrapDataByHi
 					timezone: '$user_settings_data.timezone', // 时区
 					unitSystemType: '$user_settings_data.unitSystemType', // 单位系统类型
 					devMode: '$user_settings_data.devMode', // 是否进入开发者模式
-					sharpAppearanceMode: '$user_settings_data.sharpAppearanceMode', // 实验性：启用直角模式
-					flatAppearanceMode: '$user_settings_data.flatAppearanceMode', // 实验性：启用扁平模式
 				},
 			},
 		]
 
 		try {
-			const userBootstrapDataResult = await selectDataByAggregateFromMongoDB<UserAuth>(userAuthSchemaInstance, userAuthCollectionName, selfUserInfoPipeline)
+			const userBootstrapDataResult = await selectDataByAggregateFromMongoDB<UserAuth>(userAuthSchemaInstance, userAuthCollectionName, bootstrapDataPipeline)
 			if (
 				!userBootstrapDataResult
 				|| !userBootstrapDataResult.success
 				|| !userBootstrapDataResult.result
 				|| userBootstrapDataResult.result.length !== 1
 			) {
-				const errorMessage = '通过 UID 获取用户信息时失败，查询数据时出错'
+				const errorMessage = '查询页面初始化数据时失败，查询数据时出错'
 				logging('ERROR', errorMessage)
 				return { success: false, message: errorMessage }
 			}
@@ -857,12 +857,12 @@ export const getUserBootstrapDataByHintService = async (getUserBootstrapDataByHi
 				result: userBootstrapData,
 			}
 		} catch (error) {
-			const errorMessage = '通过 UUID 获取用户信息时出错，查询数据时出错。'
+			const errorMessage = '查询页面初始化数据时出错，查询数据时出错。'
 			logging('ERROR', errorMessage, error)
 			return { success: false, message: errorMessage }
 		}
 	} catch (error) {
-		const errorMessage = '通过 UUID 获取用户信息时出错，未知错误。'
+		const errorMessage = '查询页面初始化数据时出错，未知错误。'
 		logging('ERROR', errorMessage, error)
 		return { success: false, message: errorMessage }
 	}
@@ -933,6 +933,9 @@ export const getUserInfoByUidService = async (getUserInfoByUidRequest: GetUserIn
 
 		try {
 			const session = await createAndStartSession()
+			if (!session) {
+				return { success: false, message: '获取用户信息失败，请稍后再试', isBlockedByOther, isBlocked: false, isHidden }
+			}
 			const userAuthPromise = selectDataFromMongoDB<UserAuth>(userAuthWhere, userAuthSelect, userAuthSchemaInstance, userAuthCollectionName)
 			const userInfoPromise = selectDataFromMongoDB<UserInfo>(getUserInfoWhere, getUserInfoSelect, userInfoSchemaInstance, userInfoCollectionName)
 			const [userAuthResult, userInfoResult] = await Promise.all([userAuthPromise, userInfoPromise])
@@ -950,9 +953,10 @@ export const getUserInfoByUidService = async (getUserInfoByUidRequest: GetUserIn
 				return { success: false, message: '获取用户信息时失败，结果异常', isBlockedByOther, isBlocked: false, isHidden }
 			}
 
-			const isSelf = uuid === selectorUuid // 查询的用户是否是自己。
+			const isLoggedIn = !!selectorUuid && !!selectorToken && await checkUserTokenByUUID(selectorUuid, selectorToken)
+			const isSelf = isLoggedIn && uuid === selectorUuid // 查询的用户是否是自己。
 			let isFollowing = false // 是否已关注该用户，默认没有被关注。
-			if (selectorUuid && selectorToken && !isSelf && await checkUserTokenByUUID(selectorUuid, selectorToken)) { // 如果传递了 uuid 和 token，而且用户不是自己，且校验通过，则检查被获取信息的用户是否是已被关注。
+			if (isLoggedIn && !isSelf) { // 如果传递了 uuid 和 token，而且用户不是自己，且校验通过，则检查被获取信息的用户是否是已被关注。
 				const { collectionName: followingSchemaCollectionName, schemaInstance: followingSchemaInstance } = FollowingSchema
 				type Following = InferSchemaType<typeof followingSchemaInstance>
 
@@ -1000,16 +1004,16 @@ export const getUserInfoByUidService = async (getUserInfoByUidRequest: GetUserIn
 
 /**
  * 更新用户头像，并获取用于用户上传头像的预签名 URL, 上传限时 60 秒
- * @param uid 用户 ID
+ * @param uuid 当前用户的 UUID
  * @param token 用户 token
  * @returns 用于用户上传头像的预签名 URL 的结果
  */
-export const getUserAvatarUploadSignedUrlService = async (uid: number, token: string): Promise<GetUserAvatarUploadSignedUrlResponseDto> => {
+export const getUserAvatarUploadSignedUrlService = async (uuid: string, token: string): Promise<GetUserAvatarUploadSignedUrlResponseDto> => {
 	// TODO 图片上传逻辑需要重写，当前如何用户上传图片失败，仍然会用新头像链接替换数据库中的旧头像链接，而且当前图片没有加入审核流程
 	try {
-		if (await checkUserToken(uid, token)) {
+		if (await checkUserTokenByUUID(uuid, token)) {
 			const now = new Date().getTime()
-			const fileName = `avatar-${uid}-${generateSecureRandomString(32)}-${now}`
+			const fileName = `avatar-${generateSecureRandomString(32)}-${now}`
 			const signedUrl = await createCloudflareImageUploadSignedUrl(fileName, 660)
 			if (signedUrl && fileName) {
 				return { success: true, message: '准备开始上传头像', userAvatarUploadSignedUrl: signedUrl, userAvatarFilename: fileName }
@@ -1018,17 +1022,18 @@ export const getUserAvatarUploadSignedUrlService = async (uid: number, token: st
 				return { success: false, message: '上传失败，无法生成图片上传 URL，请重新上传头像' }
 			}
 		} else {
-			logging('ERROR', '获取上传图片用的预签名 URL 失败，用户不合法', undefined, { uid })
+			logging('ERROR', '获取上传图片用的预签名 URL 失败，用户不合法')
 			return { success: false, message: '上传失败，无法获取上传权限' }
 		}
 	} catch (error) {
-		logging('ERROR', '获取上传图片用的预签名 URL 失败，错误信息', error, { uid })
+		logging('ERROR', '获取上传图片用的预签名 URL 失败，错误信息', error)
+		return { success: false, message: '获取头像上传地址失败' }
 	}
 }
 
 /**
  * 获取用户个性设置数据
- * @param uid 用户 ID
+ * @param uuid 当前用户的 UUID
  * @param token 用户 token
  * @returns 用户个性设置数据
  */
@@ -1045,34 +1050,8 @@ export const getUserSettingsService = async (uuid: string, token: string): Promi
 		const getUserSettingsWhere: QueryType<UserSettings> = {
 			UUID: uuid,
 		}
-		const getUserSettingsSelect: SelectType<UserSettings> = {
-			uid: 1,
-			enableCookie: 1,
-			themeType: 1,
-			themeColor: 1,
-			themeColorCustom: 1,
-			wallpaper: 1, // TODO
-			coloredSideBar: 1,
-			dataSaverMode: 1,
-			noSearchRecommendations: 1,
-			noRelatedVideos: 1,
-			noRecentSearch: 1,
-			noViewHistory: 1,
-			openInNewWindow: 1,
-			currentLocale: 1,
-			timezone: 1,
-			unitSystemType: 1,
-			devMode: 1,
-			showCssDoodle: 1,
-			sharpAppearanceMode: 1,
-			flatAppearanceMode: 1,
-			userPrivaryVisibilitiesSetting: 1,
-			userLinkedAccountsVisibilitiesSetting: 1,
-			userWebsitePrivacySetting: 1,
-			editDateTime: 1,
-		}
-
-		const userSettingsResult = await selectDataFromMongoDB<UserSettings>(getUserSettingsWhere, getUserSettingsSelect, schemaInstance, collectionName)
+		const allUserSettingsFields: SelectType<UserSettings> = {}
+		const userSettingsResult = await selectDataFromMongoDB<UserSettings>(getUserSettingsWhere, allUserSettingsFields, schemaInstance, collectionName)
 
 		if (!userSettingsResult.success || !userSettingsResult.result || userSettingsResult.result.length !== 1) {
 			const errorMessage = '获取用户个性设置失败，查询未成功'
@@ -1080,17 +1059,38 @@ export const getUserSettingsService = async (uuid: string, token: string): Promi
 			return { success: false, message: errorMessage }
 		}
 
-		const userSettings = userSettingsResult.result[0]
+		const settings = userSettingsResult.result[0]
 		return {
 			success: true,
 			message: '获取用户设置成功！',
 			userSettings: {
-				...userSettings,
-				themeType: userSettings.themeType as 'light' | 'dark' | 'system',
-				dataSaverMode: userSettings.dataSaverMode as 'limit' | 'standard' | 'preview',
-				userWebsitePrivacySetting: userSettings.userWebsitePrivacySetting as 'public' | 'private' | 'following',
-				userPrivaryVisibilitiesSetting: userSettings.userPrivaryVisibilitiesSetting as GetUserSettingsResponseDto['userSettings']['userPrivaryVisibilitiesSetting'],
-				userLinkedAccountsVisibilitiesSetting: userSettings.userLinkedAccountsVisibilitiesSetting as GetUserSettingsResponseDto['userSettings']['userLinkedAccountsVisibilitiesSetting'],
+				uid: settings.uid,
+				editDateTime: settings.editDateTime,
+				enableCookie: settings.enableCookie,
+				themeType: settings.themeType as BasicUserSettingsDto['themeType'],
+				themeColor: settings.themeColor,
+				themeColorCustom: settings.themeColorCustom,
+				wallpaper: settings.wallpaper, // TODO
+				coloredSideBar: settings.coloredSideBar,
+				dataSaverMode: settings.dataSaverMode as BasicUserSettingsDto['dataSaverMode'],
+				noSearchRecommendations: settings.noSearchRecommendations,
+				noRelatedVideos: settings.noRelatedVideos,
+				noRecentSearch: settings.noRecentSearch,
+				noViewHistory: settings.noViewHistory,
+				openInNewWindow: settings.openInNewWindow,
+				currentLocale: settings.currentLocale,
+				timezone: settings.timezone,
+				unitSystemType: settings.unitSystemType,
+				devMode: settings.devMode,
+				userWebsitePrivacySetting: settings.userWebsitePrivacySetting as BasicUserSettingsDto['userWebsitePrivacySetting'],
+				userPrivaryVisibilitiesSetting: settings.userPrivaryVisibilitiesSetting?.map(({ privaryId, visibilitiesType }) => ({
+					privaryId,
+					visibilitiesType: visibilitiesType as BasicUserSettingsDto['userWebsitePrivacySetting'],
+				})),
+				userLinkedAccountsVisibilitiesSetting: settings.userLinkedAccountsVisibilitiesSetting?.map(({ platformId, visibilitiesType }) => ({
+					platformId,
+					visibilitiesType: visibilitiesType as BasicUserSettingsDto['userWebsitePrivacySetting'],
+				})),
 			},
 		}
 	} catch (error) {
@@ -1101,49 +1101,83 @@ export const getUserSettingsService = async (uuid: string, token: string): Promi
 }
 
 /**
- * 根据 UID 更新或创建用户设置
+ * 更新或创建当前登录用户的设置
  * @param updateOrCreateUserSettingsRequest 更新或创建用户设置时的请求参数
- * @param uid 用户 ID
+ * @param uuid 当前用户的 UUID
  * @param token 用户 token
  * @returns 更新或创建用户设置的请求结果
  */
-export const updateOrCreateUserSettingsService = async (updateOrCreateUserSettingsRequest: UpdateOrCreateUserSettingsRequestDto, uid: number, token: string): Promise<UpdateOrCreateUserSettingsResponseDto> => {
+export const updateOrCreateUserSettingsService = async (updateOrCreateUserSettingsRequest: UpdateOrCreateUserSettingsRequestDto, uuid: string, token: string): Promise<UpdateOrCreateUserSettingsResponseDto> => {
 	try {
 		const now = new Date().getTime()
-		if (await checkUserToken(uid, token)) {
-			const UUID = await getUserUuid(uid)
-			if (!UUID) {
-				logging('ERROR', '更新或创建用户设置失败，UUID 不存在', undefined, { updateOrCreateUserSettingsRequest, uid })
-				return { success: false, message: '更新或创建用户设置失败，UUID 不存在' }
-			}
+		if (checkUpdateOrCreateUserSettingsRequest(updateOrCreateUserSettingsRequest)) {
+			if (await checkUserTokenByUUID(uuid, token)) {
+				const uid = await getUserUid(uuid)
+				if (!uid) {
+					logging('ERROR', '更新或创建用户设置失败，找不到账号')
+					return { success: false, message: '更新或创建用户设置失败，找不到账号' }
+				}
 
-			if (checkUpdateOrCreateUserSettingsRequest(updateOrCreateUserSettingsRequest)) {
 				const { collectionName, schemaInstance } = UserSettingsSchema
 				type UserSettings = InferSchemaType<typeof schemaInstance>
 				const updateOrCreateUserSettingsWhere: QueryType<UserSettings> = {
-					uid,
+					UUID: uuid,
 				}
 				const updateOrCreateUserSettingsUpdate: UpdateType<UserSettings> = {
 					...updateOrCreateUserSettingsRequest,
+					uid,
+					UUID: uuid,
 					userPrivaryVisibilitiesSetting: updateOrCreateUserSettingsRequest.userPrivaryVisibilitiesSetting as UserSettings['userPrivaryVisibilitiesSetting'], // TODO: Mongoose issue: #12420
 					userLinkedAccountsVisibilitiesSetting: updateOrCreateUserSettingsRequest.userLinkedAccountsVisibilitiesSetting as UserSettings['userLinkedAccountsVisibilitiesSetting'], // TODO: Mongoose issue: #12420
 					editDateTime: now,
 				}
-				const updateResult = await findOneAndUpdateData4MongoDB(updateOrCreateUserSettingsWhere, updateOrCreateUserSettingsUpdate, schemaInstance, collectionName)
-				const userSettings = updateResult?.result?.[0]
-				if (updateResult?.success) {
-					return { success: true, message: '更新或创建用户设置成功', userSettings: userSettings || updateOrCreateUserSettingsUpdate }
+				const updateResult = await findOneAndUpdateData4MongoDB(updateOrCreateUserSettingsWhere, updateOrCreateUserSettingsUpdate, schemaInstance, collectionName, { upsert: true })
+				if (updateResult.success && updateResult.result) {
+					const settings = updateResult.result
+					return {
+						success: true,
+						message: '更新或创建用户设置成功',
+						userSettings: {
+							uid: settings.uid,
+							editDateTime: settings.editDateTime,
+							enableCookie: settings.enableCookie,
+							themeType: settings.themeType as BasicUserSettingsDto['themeType'],
+							themeColor: settings.themeColor,
+							themeColorCustom: settings.themeColorCustom,
+							wallpaper: settings.wallpaper, // TODO
+							coloredSideBar: settings.coloredSideBar,
+							dataSaverMode: settings.dataSaverMode as BasicUserSettingsDto['dataSaverMode'],
+							noSearchRecommendations: settings.noSearchRecommendations,
+							noRelatedVideos: settings.noRelatedVideos,
+							noRecentSearch: settings.noRecentSearch,
+							noViewHistory: settings.noViewHistory,
+							openInNewWindow: settings.openInNewWindow,
+							currentLocale: settings.currentLocale,
+							timezone: settings.timezone,
+							unitSystemType: settings.unitSystemType,
+							devMode: settings.devMode,
+							userWebsitePrivacySetting: settings.userWebsitePrivacySetting as BasicUserSettingsDto['userWebsitePrivacySetting'],
+							userPrivaryVisibilitiesSetting: settings.userPrivaryVisibilitiesSetting?.map(({ privaryId, visibilitiesType }) => ({
+								privaryId,
+								visibilitiesType: visibilitiesType as BasicUserSettingsDto['userWebsitePrivacySetting'],
+							})),
+							userLinkedAccountsVisibilitiesSetting: settings.userLinkedAccountsVisibilitiesSetting?.map(({ platformId, visibilitiesType }) => ({
+								platformId,
+								visibilitiesType: visibilitiesType as BasicUserSettingsDto['userWebsitePrivacySetting'],
+							})),
+						},
+					}
 				} else {
-					logging('ERROR', '更新或创建用户设置失败，没有返回用户设置数据', undefined, { updateOrCreateUserSettingsRequest, uid })
+					logging('ERROR', '更新或创建用户设置失败，没有返回用户设置数据')
 					return { success: false, message: '更新或创建用户设置失败，没有返回用户设置数据' }
 				}
 			} else {
-				logging('ERROR', '更新或创建用户设置失败，未找到必要的数据，或者关联账户平台类型不合法：', undefined, { updateOrCreateUserSettingsRequest, uid })
-				return { success: false, message: '更新或创建用户设置失败，必要的数据为空或关联平台信息出错' }
+				logging('ERROR', '更新或创建用户设置失败，token 校验失败，非法用户！')
+				return { success: false, message: '更新或创建用户设置失败，非法用户！' }
 			}
 		} else {
-			logging('ERROR', '更新或创建用户设置失败，token 校验失败，非法用户！', undefined, { updateOrCreateUserSettingsRequest, uid })
-			return { success: false, message: '更新或创建用户设置失败，非法用户！' }
+			logging('ERROR', '更新或创建用户设置失败，未找到必要的数据，或者关联账户平台类型不合法：')
+			return { success: false, message: '更新或创建用户设置失败，必要的数据为空或关联平台信息出错' }
 		}
 	} catch (error) {
 		logging('ERROR', '更新或创建用户设置时失败，未知异常', error)
@@ -1152,35 +1186,9 @@ export const updateOrCreateUserSettingsService = async (updateOrCreateUserSettin
 }
 
 /**
- * 用户校验
- * @param uid 用户 ID, 为空时会导致校验失败
- * @param token 用户 ID 对应的 token，为空时会导致校验失败
- * @returns 校验结果
- */
-export const checkUserTokenService = async (uid: number, token: string): Promise<CheckUserTokenResponseDto> => {
-	try {
-		if (uid !== undefined && uid !== null && token) {
-			const checkUserTokenResult = await checkUserToken(uid, token)
-			if (checkUserTokenResult) {
-				return { success: true, message: '用户校验成功', userTokenOk: true }
-			} else {
-				logging('ERROR', `用户校验失败！非法用户！用户 UID：${uid}`)
-				return { success: false, message: '用户校验失败！非法用户！', userTokenOk: false }
-			}
-		} else {
-			logging('ERROR', `用户校验失败！用户 uid 或 token 不存在，用户 UID：${uid}`)
-			return { success: false, message: '用户校验失败！', userTokenOk: false }
-		}
-	} catch {
-		logging('ERROR', `用户校验异常！用户 UID：${uid}`)
-		return { success: false, message: '用户校验异常！', userTokenOk: false }
-	}
-}
-
-/**
  * 通过 UUID 校验用户
  * @param UUID 用户 UUID
- * @param token 用户 ID 对应的 token，为空时会导致校验失败
+ * @param token 当前用户的登录凭据，为空时会导致校验失败
  * @returns 校验结果
  */
 export const checkUserTokenByUuidService = async (UUID: string, token: string): Promise<CheckUserTokenResponseDto> => {
@@ -1190,15 +1198,15 @@ export const checkUserTokenByUuidService = async (UUID: string, token: string): 
 			if (checkUserTokenResult) {
 				return { success: true, message: '用户校验成功', userTokenOk: true }
 			} else {
-				logging('ERROR', `用户校验失败！非法用户！用户 UUID：${UUID}`)
+				logging('ERROR', '用户校验失败，凭据不匹配')
 				return { success: false, message: '用户校验失败！非法用户！', userTokenOk: false }
 			}
 		} else {
-			logging('ERROR', `用户校验失败！用户 UUID 或 token 不存在，用户 UUID：${UUID}`)
+			logging('ERROR', '用户校验失败，缺少登录凭据')
 			return { success: false, message: '用户校验失败！', userTokenOk: false }
 		}
 	} catch {
-		logging('ERROR', `用户校验异常！用户 UUID：${UUID}`)
+		logging('ERROR', '用户校验异常')
 		return { success: false, message: '用户校验异常！', userTokenOk: false }
 	}
 }
@@ -1207,8 +1215,8 @@ export const checkUserTokenByUuidService = async (UUID: string, token: string): 
  * 发送通用 2FA 邮箱验证码
  * 有别于函数 sendGeneralEmailVerificationCodeService，本函数专门用于 2FA 邮箱验证码发送
  * @param sendGeneral2FAEmailVerificationCodeRequest 发送通用 2FA 邮箱验证码的请求载荷
- * @param uuid
- * @param token
+ * @param uuid 当前用户的 UUID
+ * @param token 当前用户的登录凭据
  * @returns 发送通用 2FA 邮箱验证码的请求响应
  */
 export const sendGeneral2FAEmailVerificationCodeService = async (sendGeneral2FAEmailVerificationCodeRequest: SendGeneral2FAEmailVerificationCodeRequestDto = { clientLanguage: 'zh-Hans-CN', mailTemplate: 'SendGeneral2FAEmailVerificationCode', exclusiveBusinessName: 'unknown' }, uuid: string, token: string): Promise<SendGeneral2FAEmailVerificationCodeResponseDto> => {
@@ -1226,6 +1234,9 @@ export const sendGeneral2FAEmailVerificationCodeService = async (sendGeneral2FAE
 		}
 
 		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, message: '发送通用 2FA 邮箱验证码失败，请稍后再试', isUsingOtherVerificationMethodOtherThanEmail: false, isCoolingDown: false, isMaxDailyCreateAttempts: false, isMaxDailyVerifierAttempts: false }
+		}
 
 		const { collectionName: userAuthCollectionName, schemaInstance: userAuthSchemaInstance } = UserAuthSchema
 		type UserAuth = InferSchemaType<typeof userAuthSchemaInstance>
@@ -1293,7 +1304,7 @@ export const sendGeneral2FAEmailVerificationCodeService = async (sendGeneral2FAE
 			const GENERAL_2FA_EMAIL_VERIFICATION_CODE_COOLINGDOWN_SECONDS = parseInteger(process.env.GENERAL_2FA_EMAIL_VERIFICATION_CODE_COOLINGDOWN_SECONDS, 55) || 55 // 默认冷却时间 55 秒，这里没使用 60 秒是为了给前端留出时间差
 
 			isVerificationCodeCreatedDateToday = isToday(verificationCreatedDate)
-			const isLastVerificationAttemptToday = isToday(lastVerifierAttemptDate ?? verificationCreatedDate)
+			const isLastVerificationAttemptToday = isToday(lastVerifierAttemptDate)
 			verifierAttemptsToday = isLastVerificationAttemptToday ? totalVerifierTimesToday : 0
 			if (
 				totalVerifierTimesToday === undefined || totalVerifierTimesToday === null
@@ -1358,7 +1369,7 @@ export const sendGeneral2FAEmailVerificationCodeService = async (sendGeneral2FAE
 			editedDateTime: now,
 			editedBy: uuid,
 		}
-		const updateResult = await findOneAndUpdateData4MongoDB<General2FAEmailVerificationCode>(getGeneral2FAEmailVerificationCodeHistoryWhere, general2FAEmailVerificationCodeUpdate, general2FAEmailVerificationCodeSchemaInstance, general2FAEmailVerificationCodeCollectionName, { session })
+		const updateResult = await findOneAndUpdateData4MongoDB<General2FAEmailVerificationCode>(getGeneral2FAEmailVerificationCodeHistoryWhere, general2FAEmailVerificationCodeUpdate, general2FAEmailVerificationCodeSchemaInstance, general2FAEmailVerificationCodeCollectionName, { session, upsert: true })
 
 		if (!updateResult.success) {
 			const errorMessage = '发送通用 2FA 邮箱验证码失败，存储验证码失败'
@@ -1483,14 +1494,30 @@ export class General2FAEmailVerifier {
 				return { success: false, isTimeout: true, isMaxVerifierTimesToday: false, message: errorMessage }
 			}
 
-			const claimedAttempt = await claimEmailVerificationAttempt(
+			const dayStart = new Date(now)
+			dayStart.setHours(0, 0, 0, 0)
+			const attemptsToday = {
+				$cond: [
+					{ $lt: ['$lastVerifierAttemptDate', dayStart.getTime()] },
+					0,
+					{ $ifNull: ['$totalVerifierTimesToday', 0] },
+				],
+			}
+			// 只对刚读到的验证码检查上限并加一次，避免并发请求同时用掉最后一次机会。
+			const attemptWhere: QueryType<General2FAEmailVerificationCode> = {
+				...verifyWhere,
+				verificationCreatedDate,
+				verificationCode,
+				$expr: { $lt: [attemptsToday, GENERAL_2FA_EMAIL_VERIFICATION_CODE_DAILY_MAX_VERIFIER_ATTEMPTS] },
+			}
+			// 次数达到上限时，不能新建记录来占用验证机会。
+			const attemptResult = await findOneAndUpdateData4MongoDB(
+				attemptWhere,
+				[{ $set: { totalVerifierTimesToday: { $add: [attemptsToday, 1] }, lastVerifierAttemptDate: now } }],
 				general2FAEmailVerificationCodeSchemaInstance,
 				general2FAEmailVerificationCodeCollectionName,
-				{ ...verifyWhere, verificationCreatedDate, verificationCode },
-				now,
-				GENERAL_2FA_EMAIL_VERIFICATION_CODE_DAILY_MAX_VERIFIER_ATTEMPTS,
 			)
-			if (!claimedAttempt) {
+			if (!attemptResult.success || !attemptResult.result) {
 				return { success: false, isTimeout: false, isMaxVerifierTimesToday: true, message: '通用 2FA 邮箱验证码验证失败，已达今日验证上限或验证码已更新' }
 			}
 
@@ -1500,8 +1527,11 @@ export class General2FAEmailVerifier {
 				return { success: false, isTimeout: false, isMaxVerifierTimesToday: false, message: errorMessage }
 			}
 
-			this.#session = await createAndStartSession()
-			const session = this.#session
+			const session = await createAndStartSession()
+			if (!session) {
+				return { success: false, message: '验证通用 2FA 邮箱验证码失败，请稍后再试', isTimeout: false, isMaxVerifierTimesToday: false }
+			}
+			this.#session = session
 
 			const verifyUpdate: UpdateType<General2FAEmailVerificationCode> = {
 				used: true,
@@ -1585,8 +1615,8 @@ export class General2FAEmailVerifier {
  * 发送通用邮箱验证码
  * 有别于函数 sendGeneral2FAEmailVerificationCodeService，本函数用于发送非 2FA 场景下的通用邮箱验证码
  * @param sendGeneralEmailVerificationCodeRequest 发送通用邮箱验证码的请求载荷
- * @param uuid
- * @param token
+ * @param uuid 已登录用户的 UUID
+ * @param token 已登录用户的登录凭据
  * @returns 发送通用邮箱验证码的请求响应
  */
 export const sendGeneralEmailVerificationCodeService = async (sendGeneralEmailVerificationCodeRequest: SendGeneralEmailVerificationCodeRequestDto = { email: '', clientLanguage: 'zh-Hans-CN', mailTemplate: 'SendGeneralEmailVerificationCode', exclusiveBusinessName: 'unknown' }, uuid?: string, token?: string): Promise<SendGeneralEmailVerificationCodeResponseDto> => {
@@ -1604,6 +1634,9 @@ export const sendGeneralEmailVerificationCodeService = async (sendGeneralEmailVe
 		}
 
 		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, message: '发送通用邮箱验证码失败，请稍后再试', isCoolingDown: false, isMaxDailyCreateAttempts: false, isMaxDailyVerifierAttempts: false }
+		}
 
 		const { email, clientLanguage, mailTemplate, exclusiveBusinessName } = sendGeneralEmailVerificationCodeRequest
 		const emailLowerCase = email.toLowerCase()
@@ -1639,7 +1672,7 @@ export const sendGeneralEmailVerificationCodeService = async (sendGeneralEmailVe
 			const GENERAL_EMAIL_VERIFICATION_CODE_COOLINGDOWN_SECONDS = parseInteger(process.env.GENERAL_EMAIL_VERIFICATION_CODE_COOLINGDOWN_SECONDS, 55) || 55 // 默认冷却时间 55 秒，这里没使用 60 秒是为了给前端留出时间差
 
 			isVerificationCodeCreatedDateToday = isToday(verificationCreatedDate)
-			const isLastVerificationAttemptToday = isToday(lastVerifierAttemptDate ?? verificationCreatedDate)
+			const isLastVerificationAttemptToday = isToday(lastVerifierAttemptDate)
 			verifierAttemptsToday = isLastVerificationAttemptToday ? totalVerifierTimesToday : 0
 			if (
 				totalVerifierTimesToday === undefined || totalVerifierTimesToday === null
@@ -1704,7 +1737,7 @@ export const sendGeneralEmailVerificationCodeService = async (sendGeneralEmailVe
 			editedDateTime: now,
 			editedBy: uuid,
 		}
-		const updateResult = await findOneAndUpdateData4MongoDB<GeneralEmailVerificationCode>(getGeneralEmailVerificationCodeHistoryWhere, generalEmailVerificationCodeUpdate, generalEmailVerificationCodeSchemaInstance, generalEmailVerificationCodeCollectionName, { session })
+		const updateResult = await findOneAndUpdateData4MongoDB<GeneralEmailVerificationCode>(getGeneralEmailVerificationCodeHistoryWhere, generalEmailVerificationCodeUpdate, generalEmailVerificationCodeSchemaInstance, generalEmailVerificationCodeCollectionName, { session, upsert: true })
 
 		if (!updateResult.success) {
 			const errorMessage = '发送通用邮箱验证码失败，存储验证码失败'
@@ -1833,14 +1866,30 @@ export class GeneralEmailVerifier {
 				return { success: false, isTimeout: true, isMaxVerifierTimesToday: false, message: errorMessage }
 			}
 
-			const claimedAttempt = await claimEmailVerificationAttempt(
+			const dayStart = new Date(now)
+			dayStart.setHours(0, 0, 0, 0)
+			const attemptsToday = {
+				$cond: [
+					{ $lt: ['$lastVerifierAttemptDate', dayStart.getTime()] },
+					0,
+					{ $ifNull: ['$totalVerifierTimesToday', 0] },
+				],
+			}
+			// 只对刚读到的验证码检查上限并加一次，避免并发请求同时用掉最后一次机会。
+			const attemptWhere: QueryType<GeneralEmailVerificationCode> = {
+				...verifyWhere,
+				verificationCreatedDate,
+				verificationCode,
+				$expr: { $lt: [attemptsToday, GENERAL_EMAIL_VERIFICATION_CODE_DAILY_MAX_VERIFIER_ATTEMPTS] },
+			}
+			// 次数达到上限时，不能新建记录来占用验证机会。
+			const attemptResult = await findOneAndUpdateData4MongoDB(
+				attemptWhere,
+				[{ $set: { totalVerifierTimesToday: { $add: [attemptsToday, 1] }, lastVerifierAttemptDate: now } }],
 				generalEmailVerificationCodeSchemaInstance,
 				generalEmailVerificationCodeCollectionName,
-				{ ...verifyWhere, verificationCreatedDate, verificationCode },
-				now,
-				GENERAL_EMAIL_VERIFICATION_CODE_DAILY_MAX_VERIFIER_ATTEMPTS,
 			)
-			if (!claimedAttempt) {
+			if (!attemptResult.success || !attemptResult.result) {
 				return { success: false, isTimeout: false, isMaxVerifierTimesToday: true, message: '通用邮箱验证码验证失败，已达今日验证上限或验证码已更新' }
 			}
 
@@ -1850,8 +1899,11 @@ export class GeneralEmailVerifier {
 				return { success: false, isTimeout: false, isMaxVerifierTimesToday: false, message: errorMessage }
 			}
 
-			this.#session = await createAndStartSession()
-			const session = this.#session
+			const session = await createAndStartSession()
+			if (!session) {
+				return { success: false, message: '验证通用邮箱验证码失败，请稍后再试', isTimeout: false, isMaxVerifierTimesToday: false }
+			}
+			this.#session = session
 
 			const verifyUpdate: UpdateType<GeneralEmailVerificationCode> = {
 				used: true,
@@ -1948,6 +2000,8 @@ namespace General2FATotpVerifier {
 		 * 如果为真值或未提供该参数（即使提供的是一个‘假’值），则默认视为对已启用的 TOTP 进行验证，只有显式指定为 false 时才会对 enabled 为 false 的 TOTP 进行验证。其目的是为了用户第一次设置 TOTP 时，允许用户验证未启用的 TOTP 验证器。
 		 */
 		totpEnableStatus?: boolean,
+		/** 确认绑定时，只校验本次选择的 TOTP 设备。 */
+		otpAuth?: string,
 	}
 
 	/** 验证 TOTP 验证码的结果 */
@@ -1999,8 +2053,8 @@ export class General2FATotpVerifier {
 
 	/**
 	 * 验证用户的 TOTP 2FA 验证码
-	 * @param options
-	 * @returns
+	 * @param options 设备启用状态、备份码和恢复码的使用限制及尝试次数重置设置
+	 * @returns 验证结果，包含是否达到尝试上限或使用了受限的验证码
 	 */
 	async verify(options: General2FATotpVerifier.VerifyOptions): Promise<General2FATotpVerifier.VerifyResult> {
 		try {
@@ -2029,6 +2083,7 @@ export class General2FATotpVerifier {
 			}
 			const userTotpAuthenticatorSelect: SelectType<UserTotpAuthenticator> = {
 				secret: 1,
+				otpAuth: 1,
 				backupCodeHash: 1,
 				lastAttemptTime: 1,
 				attempts: 1,
@@ -2036,30 +2091,51 @@ export class General2FATotpVerifier {
 			}
 
 			const selectResult = await selectDataFromMongoDB<UserTotpAuthenticator>(userTotpAuthenticatorWhere, userTotpAuthenticatorSelect, userTotpAuthenticatorSchemaInstance, userTotpAuthenticatorCollectionName)
-			if (!selectResult.success || selectResult.result.length !== 1) {
+			if (!selectResult.success || selectResult.result?.length !== 1 || !selectResult.result[0]._id) {
 				const errorMessage = '验证 TOTP 2FA 失败，获取验证数据失败'
 				logging('ERROR', errorMessage)
 				return { success: false, message: errorMessage, isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp }
 			}
 
-			const { secret: totpSecret, backupCodeHash: listOfBackupCodeHash, recoveryCodeHash } = selectResult.result[0]
-			const claimedAttempt = await claimTotpVerificationAttempt(
+			const { _id, secret: totpSecret, backupCodeHash: listOfBackupCodeHash, recoveryCodeHash } = selectResult.result[0]
+			if (options.otpAuth !== undefined && options.otpAuth !== selectResult.result[0].otpAuth) {
+				return { success: false, message: '验证 TOTP 2FA 失败，待绑定设备不匹配', isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp }
+			}
+			const verifiedDeviceWhere: QueryType<UserTotpAuthenticator> = { ...userTotpAuthenticatorWhere, _id }
+			// 冷却结束后从零计数。检查上限和加一次必须在同一次设备更新中完成。
+			const attemptsInWindow = {
+				$cond: [
+					{ $gte: [{ $subtract: [now, { $ifNull: ['$lastAttemptTime', 0] }] }, lockTime] },
+					0,
+					{ $ifNull: ['$attempts', 0] },
+				],
+			}
+			const attemptWhere: QueryType<UserTotpAuthenticator> = {
+				...verifiedDeviceWhere,
+				$expr: { $lt: [attemptsInWindow, maxAttempts] },
+			}
+			// 次数达到上限时，不能新建记录来占用验证机会。
+			const attemptResult = await findOneAndUpdateData4MongoDB(
+				attemptWhere,
+				[{ $set: { attempts: { $add: [attemptsInWindow, 1] }, lastAttemptTime: now } }],
 				userTotpAuthenticatorSchemaInstance,
 				userTotpAuthenticatorCollectionName,
-				userTotpAuthenticatorWhere,
-				now, maxAttempts, lockTime,
 			)
-			if (!claimedAttempt) {
+			if (!attemptResult.success || !attemptResult.result) {
 				return { success: false, message: '验证 TOTP 2FA 失败，已达最大尝试次数，请稍后再试', isMaxAttemptsReachedWithinTime: true, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp }
 			}
 
-			this.#session = await createAndStartSession()
-			const session = this.#session
+			const session = await createAndStartSession()
+			if (!session) {
+				return { success: false, message: '验证 TOTP 验证码失败，请稍后再试', isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: false, isNotAllowRecoveryCodeAndDeleteTotp: false }
+			}
+			this.#session = session
 
 			if (this.#clientOtp.length > 6) { // 大于六位时，视为使用 TOTP 恢复码进行验证（成功后会删除 TOTP 2FA）
 				if (!isAllowRecoveryCodeAndDeleteTotp) {
 					const errorMessage = '验证 TOTP 2FA 失败，使用恢复码验证未被允许'
 					logging('ERROR', errorMessage, undefined, { uuid: this.#uuid })
+					await abortAndEndSession(session)
 					return { success: false, message: errorMessage, isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp }
 				}
 
@@ -2067,6 +2143,7 @@ export class General2FATotpVerifier {
 				if (!isCorrectRecoveryCode) {
 					const errorMessage = '验证 TOTP 2FA 失败，恢复码错误'
 					logging('ERROR', errorMessage)
+					await abortAndEndSession(session)
 					return { success: false, message: errorMessage, isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp }
 				}
 
@@ -2084,9 +2161,7 @@ export class General2FATotpVerifier {
 				}
 
 				await commitAndEndSession(session)
-				if (!isResetAttemptsImmediately) {
-					return { success: true, message: '通过恢复码验证 TOTP 2FA 成功，并且你的 TOTP 2FA 已删除，请手动重置尝试次数', isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp, resetAttemptsCallback: this.#resetAttempts.bind(this) }
-				}
+				return { success: true, message: '通过恢复码验证 TOTP 2FA 成功，并且你的 TOTP 2FA 已删除', isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp }
 			} else { // 不大于六位数时，视为使用 TOTP 验证码或 TOTP 备份码进行验证。先视为 TOTP 验证码尝试，如果验证失败，则视为 TOTP 备份码尝试，如果都失败，则返回失败
 				if (!authenticator.check(this.#clientOtp, totpSecret)) {
 					// attempts += 1
@@ -2114,7 +2189,7 @@ export class General2FATotpVerifier {
 						lastAttemptTime: now,
 					}
 					// 使用备份码验证后，将除了已使用的备份码之外的备份码写回数据库（这样一来，备份码就无法被重复使用了）
-					const updateAuthenticatorResult = await findOneAndUpdateData4MongoDB<UserTotpAuthenticator>(userTotpAuthenticatorWhere, userLoginByBackupCodeUpdate, userTotpAuthenticatorSchemaInstance, userTotpAuthenticatorCollectionName, { session })
+					const updateAuthenticatorResult = await findOneAndUpdateData4MongoDB<UserTotpAuthenticator>(verifiedDeviceWhere, userLoginByBackupCodeUpdate, userTotpAuthenticatorSchemaInstance, userTotpAuthenticatorCollectionName, { session })
 					if (!updateAuthenticatorResult.success) {
 						const errorMessage = '验证 TOTP 2FA 失败，更新备份码失败'
 						logging('ERROR', errorMessage)
@@ -2123,20 +2198,19 @@ export class General2FATotpVerifier {
 					}
 
 					if (!isResetAttemptsImmediately) {
-						return { success: true, message: '用户使用备用码验证 TOTP 2FA 成功，请手动重置尝试次数', isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp, resetAttemptsCallback: this.#resetAttempts.bind(this) }
+						return { success: true, message: '用户使用备用码验证 TOTP 2FA 成功，请手动重置尝试次数', isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp, resetAttemptsCallback: this.#resetAttempts.bind(this, verifiedDeviceWhere) }
 					}
 				}
 
 				if (!isResetAttemptsImmediately) {
-					return { success: true, message: '验证 TOTP 2FA 成功，请手动重置尝试次数', isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp, resetAttemptsCallback: this.#resetAttempts.bind(this) }
+					return { success: true, message: '验证 TOTP 2FA 成功，请手动重置尝试次数', isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp, resetAttemptsCallback: this.#resetAttempts.bind(this, verifiedDeviceWhere) }
 				}
 			}
 
-			const resetAttemptsResult = await this.#resetAttempts()
+			const resetAttemptsResult = await this.#resetAttempts(verifiedDeviceWhere)
 			if (!resetAttemptsResult.success) {
 				const errorMessage = '验证 TOTP 2FA 失败，重置尝试次数失败'
 				logging('ERROR', errorMessage, undefined, { uuid: this.#uuid })
-				await abortAndEndSession(session)
 				return { success: false, message: errorMessage, isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp }
 			}
 
@@ -2144,6 +2218,9 @@ export class General2FATotpVerifier {
 			return { success: true, message: '验证 TOTP 2FA 成功，并且尝试次数已重置', isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: !isAllowBackupCode, isNotAllowRecoveryCodeAndDeleteTotp: !isAllowRecoveryCodeAndDeleteTotp }
 		} catch (error) {
 			const errorMessage = '通用 2FA TOTP 验证码验证失败，未知错误'
+			if (this.#session) {
+				await abortAndEndSession(this.#session)
+			}
 			logging('ERROR', errorMessage, error, { uuid: this.#uuid })
 			return { success: false, message: errorMessage, isMaxAttemptsReachedWithinTime: false, isNotAllowBackupCode: false, isNotAllowRecoveryCodeAndDeleteTotp: false }
 		}
@@ -2151,9 +2228,10 @@ export class General2FATotpVerifier {
 
 	/**
 	 * 重置尝试次数的私有方法
+	 * @param verifiedDeviceWhere 本次验证的设备及其启用状态
 	 * @returns 重置尝试次数的结果
 	 */
-	async #resetAttempts(): Promise<{ success: boolean, message: string }> {
+	async #resetAttempts(verifiedDeviceWhere: QueryType<InferSchemaType<typeof UserTotpAuthenticatorSchema.schemaInstance>>): Promise<{ success: boolean, message: string }> {
 		const session = this.#session
 		if (!session) {
 			const errorMessage = '通用 2FA TOTP 验证码尝试次数重置失败，内部 session 不存在'
@@ -2164,15 +2242,11 @@ export class General2FATotpVerifier {
 		try {
 			const { collectionName: userTotpAuthenticatorCollectionName, schemaInstance: userTotpAuthenticatorSchemaInstance } = UserTotpAuthenticatorSchema
 			type UserTotpAuthenticator = InferSchemaType<typeof userTotpAuthenticatorSchemaInstance>
-			const resetAttemptsWhere: QueryType<UserTotpAuthenticator> = {
-				UUID: this.#uuid,
-				enabled: true,
-			}
 			const resetAttemptsUpdate: UpdateType<UserTotpAuthenticator> = {
 				attempts: 0,
 			}
 
-			const resetAttemptsResult = await findOneAndUpdateData4MongoDB<UserTotpAuthenticator>(resetAttemptsWhere, resetAttemptsUpdate, userTotpAuthenticatorSchemaInstance, userTotpAuthenticatorCollectionName, { session })
+			const resetAttemptsResult = await findOneAndUpdateData4MongoDB<UserTotpAuthenticator>(verifiedDeviceWhere, resetAttemptsUpdate, userTotpAuthenticatorSchemaInstance, userTotpAuthenticatorCollectionName, { session })
 			if (!resetAttemptsResult.success) {
 				const errorMessage = '通用 2FA TOTP 验证码验证码尝试次数重置失败，存储尝试次数失败'
 				logging('ERROR', errorMessage, undefined, { uuid: this.#uuid })
@@ -2241,8 +2315,6 @@ export class General2FAVerifier {
 	#token: string
 	/** 验证码 */
 	#verificationCode: string
-	/** Mongoose 事务 session */
-	#session?: mongoose.ClientSession
 
 
 	/**
@@ -2259,8 +2331,8 @@ export class General2FAVerifier {
 
 	/**
 	 * 验证用户的 2FA 验证码
-	 * @param options
-	 * @returns
+	 * @param options 业务名称、严格模式及尝试次数重置设置
+	 * @returns 验证结果、所用验证方式和是否达到尝试上限
 	 */
 	async verify(options: General2FAVerifier.VerifyOptions): Promise<General2FAVerifier.VerifyResult> {
 		try {
@@ -2268,8 +2340,10 @@ export class General2FAVerifier {
 			let { isStrictMode } = options
 			if (isStrictMode !== false) { isStrictMode = true } // 只要不是显式的 false 都视为 true
 
-			this.#session = await createAndStartSession()
-			const session = this.#session
+			const session = await createAndStartSession()
+			if (!session) {
+				return { success: false, message: '通用 2FA 验证失败，请稍后再试', verificationType: 'unknown', isMaxAttemptsTime: false }
+			}
 
 			if (!await checkUserTokenByUUID(this.#uuid, this.#token)) {
 				const errorMessage = '通用 2FA 验证码验证失败，用户校验未通过'
@@ -2352,18 +2426,17 @@ export class General2FAVerifier {
 
 /**
  * 生成邀请码
- * // FIXME: 这是一个临时解决方法，应该使用 cookie 中的 uuid
- * @param uid 申请生成邀请码的用户
+ * @param uuid 当前用户的 UUID
  * @param token 申请生成邀请码的用户 token
  * @returns 生成的邀请码
  */
-export const createInvitationCodeService = async (uid: number, token: string): Promise<CreateInvitationCodeResponseDto> => {
+export const createInvitationCodeService = async (uuid: string, token: string): Promise<CreateInvitationCodeResponseDto> => {
 	try {
-		if (await checkUserToken(uid, token)) {
-			const UUID = await getUserUuid(uid) // FIXME: 这是一个临时解决方法，应该使用 cookie 中的 uuid
-			if (!UUID) {
-				logging('ERROR', '生成邀请码失败，UUID 不存在', undefined, { uid })
-				return { success: false, isCoolingDown: false, message: '生成邀请码失败，UUID 不存在' }
+		if (await checkUserTokenByUUID(uuid, token)) {
+			const uid = await getUserUid(uuid)
+			if (!uid) {
+				logging('ERROR', '生成邀请码失败，找不到账号')
+				return { success: false, isCoolingDown: false, message: '生成邀请码失败，找不到账号' }
 			}
 
 			const nowTime = new Date().getTime()
@@ -2371,7 +2444,7 @@ export const createInvitationCodeService = async (uid: number, token: string): P
 			const { collectionName, schemaInstance } = UserInvitationCodeSchema
 			type UserInvitationCode = InferSchemaType<typeof schemaInstance>
 			const userInvitationCodeWhere: QueryType<UserInvitationCode> = {
-				creatorUid: uid,
+				creatorUUID: uuid,
 				generationDateTime: { $gt: nowTime - sevenDaysInMillis },
 			}
 
@@ -2385,7 +2458,7 @@ export const createInvitationCodeService = async (uid: number, token: string): P
 				// 检查用户上一次创建时间是否在七天内
 				try {
 					const getSelfUserInfoByUuidRequest: GetSelfUserInfoByUuidRequestDto = {
-						uuid: UUID,
+						uuid,
 						token,
 					}
 					const selfUserInfo = await getSelfUserInfoByUuidService(getSelfUserInfoByUuidRequest)
@@ -2425,7 +2498,7 @@ export const createInvitationCodeService = async (uid: number, token: string): P
 
 						if (finalInvitationCode) {
 							const userInvitationCode: UserInvitationCode = {
-								creatorUUID: UUID,
+								creatorUUID: uuid,
 								creatorUid: uid,
 								isPending: false,
 								disabled: false,
@@ -2438,7 +2511,7 @@ export const createInvitationCodeService = async (uid: number, token: string): P
 							try {
 								const insertResult = await insertData2MongoDB(userInvitationCode, schemaInstance, collectionName)
 								if (insertResult.success) {
-									return { success: true, isCoolingDown: false, message: '生成邀请码成功', invitationCodeResult: userInvitationCode }
+									return { success: true, isCoolingDown: false, message: '生成邀请码成功', invitationCodeResult: { creatorUid: uid, invitationCode: finalInvitationCode, generationDateTime: nowTime, isPending: false, disabled: false } }
 								} else {
 									logging('ERROR', '生成邀请码失败，存储邀请码失败', undefined, { uid })
 									return { success: false, isCoolingDown: false, message: '生成邀请码失败，存储邀请码失败' }
@@ -2464,7 +2537,7 @@ export const createInvitationCodeService = async (uid: number, token: string): P
 				return { success: false, isCoolingDown: true, message: '生成邀请码失败，查询是否超出邀请码生成期限出错' }
 			}
 		} else {
-			logging('ERROR', '生成邀请码失败，非法用户！', undefined, { uid })
+			logging('ERROR', '生成邀请码失败，非法用户！')
 			return { success: false, isCoolingDown: false, message: '生成邀请码失败，非法用户！' }
 		}
 	} catch (error) {
@@ -2475,18 +2548,17 @@ export const createInvitationCodeService = async (uid: number, token: string): P
 
 /**
  * 获取自己的邀请码列表
- * // FIXME: 应该使用 UUID
- * @param uid 用户 UID
+ * @param uuid 当前用户的 UUID
  * @param token 用户 token
  * @returns 获取自己的邀请码列表的请求结果
  */
-export const getMyInvitationCodeService = async (uid: number, token: string): Promise<GetMyInvitationCodeResponseDto> => {
+export const getMyInvitationCodeService = async (uuid: string, token: string): Promise<GetMyInvitationCodeResponseDto> => {
 	try {
-		if (await checkUserToken(uid, token)) { // FIXME: 应该使用 UUID
+		if (await checkUserTokenByUUID(uuid, token)) {
 			const { collectionName, schemaInstance } = UserInvitationCodeSchema
 			type UserInvitationCode = InferSchemaType<typeof schemaInstance>
 			const myInvitationCodeWhere: QueryType<UserInvitationCode> = {
-				creatorUid: uid,
+				creatorUUID: uuid,
 			}
 
 			const myInvitationCodeSelect: SelectType<UserInvitationCode> = {
@@ -2507,15 +2579,15 @@ export const getMyInvitationCodeService = async (uid: number, token: string): Pr
 						return { success: true, message: '自己的邀请码列表为空', invitationCodeResult: [] }
 					}
 				} else {
-					logging('ERROR', '获取自己的邀请码失败，请求失败', undefined, { uid })
+					logging('ERROR', '获取自己的邀请码失败，请求失败')
 					return { success: false, message: '获取自己的邀请码失败，请求失败！', invitationCodeResult: [] }
 				}
 			} catch (error) {
-				logging('ERROR', '获取自己的邀请码失败，请求时出错', error, { uid })
+				logging('ERROR', '获取自己的邀请码失败，请求时出错', error)
 				return { success: false, message: '获取自己的邀请码失败，请求时出错！', invitationCodeResult: [] }
 			}
 		} else {
-			logging('ERROR', '获取自己的邀请码失败，非法用户！', undefined, { uid })
+			logging('ERROR', '获取自己的邀请码失败，非法用户！')
 			return { success: false, message: '获取自己的邀请码失败，非法用户！', invitationCodeResult: [] }
 		}
 	} catch (error) {
@@ -2526,7 +2598,7 @@ export const getMyInvitationCodeService = async (uid: number, token: string): Pr
 
 /**
  * 使用邀请码注册
- * @param userInvitationCodeDto 使用邀请码注册的参数
+ * @param useInvitationCodeDto 使用邀请码注册的参数
  * @returns 使用邀请码注册的结果
  */
 const useInvitationCode = async (useInvitationCodeDto: UseInvitationCodeDto): Promise<UseInvitationCodeResultDto> => {
@@ -2621,6 +2693,7 @@ export const checkInvitationCodeService = async (checkInvitationCodeRequestDto: 
  * @param invitationCode 邀请码
  * @param AdminUUID 管理员 UUID
  * @param AdminToken 管理员 token
+ * @returns 邀请码关联的用户信息及查询结果
  */
 export const adminGetUserByInvitationCodeService = async (invitationCode: string, AdminUUID: string, AdminToken: string): Promise<AdminGetUserByInvitationCodeResponseDto> => {
 	try {
@@ -2646,7 +2719,6 @@ export const adminGetUserByInvitationCodeService = async (invitationCode: string
 		}
 		const userInvitationCodeSelect: SelectType<UserInvitationCode> = {
 			assignee: 1,
-			assigneeUUID: 1,
 		}
 
 		const userInvitationCodeResult = await selectDataFromMongoDB<UserInvitationCode>(userInvitationCodeWhere, userInvitationCodeSelect, schemaInstance, collectionName)
@@ -2655,11 +2727,11 @@ export const adminGetUserByInvitationCodeService = async (invitationCode: string
 			logging('ERROR', '管理员以邀请码查询用户失败，查询失败')
 			return { success: false, message: '管理员以邀请码查询用户失败，查询失败', userInfoResult: {} }
 		}
-		if (!userInvitationCodeData || !userInvitationCodeData.assignee || !userInvitationCodeData.assigneeUUID) {
+		if (!userInvitationCodeData || !userInvitationCodeData.assignee) {
 			logging('ERROR', '管理员以邀请码查询用户失败，未找到用户信息', undefined, { invitationCode })
 			return { success: false, message: '管理员以邀请码查询用户失败，未找到用户信息', userInfoResult: {} }
 		}
-		return { success: true, message: '管理员以邀请码查询用户成功', userInfoResult: { uid: userInvitationCodeData?.assignee, uuid: userInvitationCodeData?.assigneeUUID } }
+		return { success: true, message: '管理员以邀请码查询用户成功', userInfoResult: { uid: userInvitationCodeData?.assignee } }
 	} catch (error) {
 		logging('ERROR', '管理员以邀请码查询用户失败，未知错误', error)
 		return { success: false, message: '管理员以邀请码查询用户失败，未知错误', userInfoResult: {} }
@@ -2669,8 +2741,8 @@ export const adminGetUserByInvitationCodeService = async (invitationCode: string
 /**
  * 更新密码
  * @param updateUserPasswordRequest 更新密码的请求载荷
- * @param uid 用户 UID
- * @param token 用户 token
+ * @param cookieUuid 当前用户的 UUID
+ * @param cookieToken 当前用户的登录凭据
  * @returns 更新密码的请求响应
  */
 export const changePasswordService = async (updateUserPasswordRequest: UpdateUserPasswordRequestDto, cookieUuid: string, cookieToken: string): Promise<UpdateUserPasswordResponseDto> => {
@@ -2692,6 +2764,9 @@ export const changePasswordService = async (updateUserPasswordRequest: UpdateUse
 
 		// 启动事务
 		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, message: '修改密码失败，请稍后再试' }
+		}
 
 		// 验证 2FA 验证码
 		const general2FAVerifier = new General2FAVerifier(cookieUuid, verificationCode, cookieToken)
@@ -2753,7 +2828,7 @@ export const changePasswordService = async (updateUserPasswordRequest: UpdateUse
 			editDateTime: now,
 		}
 
-		const updateResult = await findOneAndUpdateData4MongoDB(changePasswordWhere, changePasswordUpdate, schemaInstance, collectionName, { session }, false)
+		const updateResult = await findOneAndUpdateData4MongoDB(changePasswordWhere, changePasswordUpdate, schemaInstance, collectionName, { session })
 		if (!updateResult.success) {
 			const errorMessage = '修改密码时出错，更新密码失败'
 			logging('ERROR', errorMessage, undefined, { uuid: cookieUuid })
@@ -2795,8 +2870,10 @@ export const forgotPasswordService = async (forgotPasswordRequest: ForgotPasswor
 		}
 
 		// 启动事务
-		const session = await mongoose.startSession()
-		session.startTransaction()
+		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, message: '找回密码失败，无法启动事务' }
+		}
 
 		const newPasswordHashHash = hashStringSync(newPasswordHash)
 		if (!newPasswordHashHash) {
@@ -2820,7 +2897,7 @@ export const forgotPasswordService = async (forgotPasswordRequest: ForgotPasswor
 		}
 
 		try {
-			const updateResult = await findOneAndUpdateData4MongoDB(changePasswordWhere, changePasswordUpdate, schemaInstance, collectionName, { session }, false)
+			const updateResult = await findOneAndUpdateData4MongoDB(changePasswordWhere, changePasswordUpdate, schemaInstance, collectionName, { session })
 
 			if (!updateResult.success) {
 				await abortAndEndSession(session)
@@ -2847,6 +2924,7 @@ export const forgotPasswordService = async (forgotPasswordRequest: ForgotPasswor
 /**
  * 检查用户名是否可用
  * @param checkUsernameRequest 检查用户名是否可用的请求载荷
+ * @param excluedUuid 要从重名检查中排除的用户 UUID 列表，默认检查所有用户
  * @returns 检查用户名是否可用的请求响应，可用返回 true，否则返回 false
  */
 export const checkUsernameService = async (checkUsernameRequest: CheckUsernameRequestDto, excluedUuid: 'none' | string[] = 'none'): Promise<CheckUsernameResponseDto> => {
@@ -2913,7 +2991,7 @@ export const checkUserExistsByUuidService = async (checkUserExistsByUuidRequest:
 		const { collectionName, schemaInstance } = UserAuthSchema
 		type UserAuth = InferSchemaType<typeof schemaInstance>
 		const where: QueryType<UserAuth> = {
-			uuid,
+			UUID: uuid,
 		}
 		const select: SelectType<UserAuth> = {
 			UUID: 1,
@@ -2944,20 +3022,20 @@ export const checkUserExistsByUuidService = async (checkUserExistsByUuidRequest:
 
 /**
  * 获取所有被封禁用户的信息
- * @param adminUid 管理员的 UID
+ * @param adminUUID 管理员的 UUID
  * @param adminToken 管理员的 Token
  * @param GetBlockedUserRequest 获取被封禁用户的请求载荷
  * @returns 获取所有被封禁用户的信息的请求响应
  */
 export const getBlockedUserService = async (adminUUID: string, adminToken: string, GetBlockedUserRequest: GetBlockedUserRequestDto): Promise<GetBlockedUserResponseDto> => {
 	try {
-		if (await checkUserTokenByUUID(adminUUID, adminToken)) {
-			const { sortBy, sortOrder } = GetBlockedUserRequest
-			if (!checkSortVariablesForGetBlockedUserService(sortBy, sortOrder)) {
-				logging('ERROR', '获取所有被封禁用户的信息失败，排序参数不合法')
-				return { success: false, message: '获取所有被封禁用户的信息失败，排序参数不合法', totalCount: 0 }
-			}
+		const { sortBy, sortOrder } = GetBlockedUserRequest ?? {}
+		if (!checkSortVariablesForGetBlockedUserService(sortBy, sortOrder)) {
+			logging('ERROR', '获取所有被封禁用户的信息失败，排序参数不合法')
+			return { success: false, message: '获取所有被封禁用户的信息失败，排序参数不合法', totalCount: 0 }
+		}
 
+		if (await checkUserTokenByUUID(adminUUID, adminToken)) {
 			let pageSize = undefined
 			let skip = 0
 			if (GetBlockedUserRequest.pagination && GetBlockedUserRequest.pagination.page > 0 && GetBlockedUserRequest.pagination.pageSize > 0) {
@@ -3017,7 +3095,6 @@ export const getBlockedUserService = async (adminUUID: string, adminToken: strin
 			const projectStep = {
 				$project: {
 					uid: 1,
-					UUID: 1,
 					userCreateDateTime: 1, // 用户创建日期
 					roles: 1, // 用户的角色
 					username: '$user_info_data.username', // 用户名
@@ -3058,7 +3135,7 @@ export const getBlockedUserService = async (adminUUID: string, adminToken: strin
 
 /**
  * 管理员获取用户信息
- * @param adminGetUserInfoServiceRequest 管理员获取用户信息的请求载荷
+ * @param adminGetUserInfoRequest 管理员获取用户信息的请求载荷
  * @param adminUUID 管理员的 UUID
  * @param adminToken 管理员的 Token
  * @returns 管理员获取用户信息的请求响应
@@ -3070,14 +3147,15 @@ export const adminGetUserInfoService = async (adminGetUserInfoRequest: AdminGetU
 			return { success: false, message: '管理员获取用户信息失败，请求参数不合法', totalCount: 0 }
 		}
 
-		if (!await checkUserTokenByUUID(adminUUID, adminToken)) {
-			logging('ERROR', '管理员获取用户信息失败，用户校验未通过')
-			return { success: false, message: '管理员获取用户信息失败，用户校验未通过', totalCount: 0 }
-		}
 		const { sortBy, sortOrder } = adminGetUserInfoRequest
 		if (!checkSortVariablesForAdminGetUserInfoService(sortBy, sortOrder)) {
 			logging('ERROR', '管理员获取用户信息失败，排序参数不合法')
 			return { success: false, message: '管理员获取用户信息失败，排序参数不合法', totalCount: 0 }
+		}
+
+		if (!await checkUserTokenByUUID(adminUUID, adminToken)) {
+			logging('ERROR', '管理员获取用户信息失败，用户校验未通过')
+			return { success: false, message: '管理员获取用户信息失败，用户校验未通过', totalCount: 0 }
 		}
 
 		let pageSize = undefined
@@ -3088,7 +3166,11 @@ export const adminGetUserInfoService = async (adminGetUserInfoRequest: AdminGetU
 		}
 
 		const { collectionName: userAuthCollectionName, schemaInstance: userAuthSchemaInstance } = UserAuthSchema
-		const adminGetUserInfoCountPipeline: PipelineStage[] = [
+		const userInfoFilters: PipelineStage[] = []
+		if (adminGetUserInfoRequest.uid !== undefined && adminGetUserInfoRequest.uid !== -1) {
+			userInfoFilters.push({ $match: { uid: adminGetUserInfoRequest.uid } })
+		}
+		userInfoFilters.push(
 			{
 				$lookup: {
 					from: 'user-infos', // WARN: 别忘了加复数
@@ -3103,23 +3185,13 @@ export const adminGetUserInfoService = async (adminGetUserInfoRequest: AdminGetU
 					preserveNullAndEmptyArrays: true, // 保留空数组和null值
 				},
 			},
-		]
-
+		)
+		if (adminGetUserInfoRequest.isOnlyShowUserInfoUpdatedAfterReview) {
+			userInfoFilters.push({ $match: { 'user_info_data.isUpdatedAfterReview': true } })
+		}
+		const adminGetUserInfoCountPipeline: PipelineStage[] = [...userInfoFilters, { $count: 'totalCount' }]
 		const adminGetUserInfoPipeline: PipelineStage[] = [
-			{
-				$lookup: {
-					from: 'user-infos', // WARN: 别忘了加复数
-					localField: 'UUID',
-					foreignField: 'UUID',
-					as: 'user_info_data',
-				},
-			},
-			{
-				$unwind: {
-					path: '$user_info_data',
-					preserveNullAndEmptyArrays: true, // 保留空数组和null值
-				},
-			},
+			...userInfoFilters,
 			{
 				$lookup: {
 					from: 'user-invitation-codes',
@@ -3139,26 +3211,6 @@ export const adminGetUserInfoService = async (adminGetUserInfoRequest: AdminGetU
 			{ $limit: pageSize }, // 限制返回的文档数量
 		]
 
-		if (adminGetUserInfoRequest.isOnlyShowUserInfoUpdatedAfterReview) {
-			const userInfoFilter = {
-				$match: {
-					'user_info_data.isUpdatedAfterReview': true,
-				},
-			}
-			adminGetUserInfoCountPipeline.push(userInfoFilter)
-			adminGetUserInfoPipeline.push(userInfoFilter)
-		}
-
-		if (adminGetUserInfoRequest.uid !== undefined && adminGetUserInfoRequest.uid !== null && adminGetUserInfoRequest.uid !== -1) {
-			const userInfoFilter = {
-				$match: {
-					uid: adminGetUserInfoRequest.uid,
-				},
-			}
-			adminGetUserInfoCountPipeline.push(userInfoFilter)
-			adminGetUserInfoPipeline.push(userInfoFilter)
-		}
-
 		const projectStep = {
 			$project: {
 				uid: 1,
@@ -3175,17 +3227,11 @@ export const adminGetUserInfoService = async (adminGetUserInfoRequest: AdminGetU
 				userBirthday: '$user_info_data.userBirthday', // 用户出生日期
 				invitationCode: '$invitation_codes_data.invitationCode', // 用户的邀请码
 				isUpdatedAfterReview: '$user_info_data.isUpdatedAfterReview', // 是否经过审核
-				editOperatorUUID: '$user_info_data.editOperatorUUID', // 编辑操作员的 UUID
 				editDateTime: '$user_info_data.editDateTime', // 编辑时间
 				totalCount: 1, // 总文档数
 			},
 		}
 		adminGetUserInfoPipeline.push(projectStep)
-
-		const countStep = {
-			$count: 'totalCount', // 统计总文档数
-		}
-		adminGetUserInfoCountPipeline.push(countStep)
 
 		try {
 			const userCountResult = await selectDataByAggregateFromMongoDB(userAuthSchemaInstance, userAuthCollectionName, adminGetUserInfoCountPipeline)
@@ -3208,14 +3254,15 @@ export const adminGetUserInfoService = async (adminGetUserInfoRequest: AdminGetU
 
 /**
  * 管理员通过用户信息审核
- * @param approveUserInfoRequest 管理员通过用户信息审核的请求载荷
+ * @param approveUserInfoRequest 包含目标用户 UID 和 UUID 的审核请求
  * @param adminUUID 管理员的 UUID
  * @param adminToken 管理员的 Token
  * @returns 管理员通过用户信息审核的请求响应
  */
 export const approveUserInfoService = async (approveUserInfoRequest: ApproveUserInfoRequestDto, adminUUID: string, adminToken: string): Promise<ApproveUserInfoResponseDto> => {
 	try {
-		if (!checkApproveUserInfoRequest(approveUserInfoRequest)) {
+		const { uid, uuid } = approveUserInfoRequest
+		if (!checkAdminUserInfoTargetIds(uid, uuid)) {
 			logging('ERROR', '管理员通过用户信息审核失败，参数不合法')
 			return { success: false, message: '管理员通过用户信息审核失败，参数不合法' }
 		}
@@ -3225,12 +3272,12 @@ export const approveUserInfoService = async (approveUserInfoRequest: ApproveUser
 			return { success: false, message: '管理员通过用户信息审核失败，用户校验未通过' }
 		}
 
-		const UUID = approveUserInfoRequest.UUID
 		const { collectionName, schemaInstance } = UserInfoSchema
 		type UserInfo = InferSchemaType<typeof schemaInstance>
 
 		const approveUserInfoWhere: QueryType<UserInfo> = {
-			UUID,
+			uid,
+			UUID: uuid,
 		}
 		const approveUserInfoUpdate: UpdateType<UserInfo> = {
 			isUpdatedAfterReview: false,
@@ -3256,14 +3303,15 @@ export const approveUserInfoService = async (approveUserInfoRequest: ApproveUser
 
 /**
  * 管理员清空某个用户的信息
- * @param approveUserInfoRequest 管理员清空某个用户的信息的请求载荷
+ * @param adminClearUserInfoRequest 包含目标用户 UID 和 UUID 的请求载荷
  * @param adminUUID 管理员的 UUID
  * @param adminToken 管理员的 Token
  * @returns 管理员清空某个用户的信息请求响应
  */
 export const adminClearUserInfoService = async (adminClearUserInfoRequest: AdminClearUserInfoRequestDto, adminUUID: string, adminToken: string): Promise<AdminClearUserInfoResponseDto> => {
 	try {
-		if (!checkAdminClearUserInfoRequest(adminClearUserInfoRequest)) {
+		const { uid, uuid } = adminClearUserInfoRequest
+		if (!checkAdminUserInfoTargetIds(uid, uuid)) {
 			logging('ERROR', '管理员清空某个用户的信息失败，参数不合法')
 			return { success: false, message: '管理员清空某个用户的信息失败，参数不合法' }
 		}
@@ -3273,27 +3321,22 @@ export const adminClearUserInfoService = async (adminClearUserInfoRequest: Admin
 			return { success: false, message: '管理员清空某个用户的信息失败，用户校验未通过' }
 		}
 
-		const uid = adminClearUserInfoRequest.uid
-		const UUID = await getUserUuid(uid)
-		if (!UUID) {
-			logging('ERROR', '管理员清空某个用户的信息失败，UUID 不存在', undefined, { uid })
-			return { success: false, message: '管理员清空某个用户的信息失败，UUID 不存在' }
+		// 清空时也可能首次写入资料，先在账号表核对两个标识。
+		if (await getUserUid(uuid) !== uid) {
+			logging('ERROR', '管理员清空用户信息失败，未能找到目标账号', undefined, { uid })
+			return { success: false, message: '管理员清空用户信息失败，未能找到目标账号' }
 		}
-		let username: string
-		while (true) {
-			username = `${UUID}_${generateSecureRandomString(6)}`
-			const checkResult = await checkUsernameService({ username })
-			if (checkResult.success && checkResult.isAvailableUsername) {
-				break
-			}
+		const username = `user_${generateSecureRandomString(12)}`
+		const check = await checkUsernameService({ username })
+		if (!check.success || !check.isAvailableUsername) {
+			return { success: false, message: '替代用户名不可用，请重试' }
 		}
-
 		const { collectionName, schemaInstance } = UserInfoSchema
 		type UserInfo = InferSchemaType<typeof schemaInstance>
 
 		const adminClearUserInfoWhere: QueryType<UserInfo> = {
-			uid, // TODO: 也许可以删掉
-			UUID,
+			uid,
+			UUID: uuid,
 		}
 		const adminClearUserInfoUpdate: UpdateType<UserInfo> = {
 			username,
@@ -3312,7 +3355,7 @@ export const adminClearUserInfoService = async (adminClearUserInfoRequest: Admin
 			editDateTime: new Date().getTime(),
 		}
 		try {
-			const updateResult = await findOneAndUpdateData4MongoDB(adminClearUserInfoWhere, adminClearUserInfoUpdate, schemaInstance, collectionName)
+			const updateResult = await findOneAndUpdateData4MongoDB(adminClearUserInfoWhere, adminClearUserInfoUpdate, schemaInstance, collectionName, { upsert: true })
 			if (!updateResult.success) {
 				logging('ERROR', '管理员清空某个用户的信息失败，向数据库更新数据失败')
 				return { success: false, message: '管理员清空某个用户的信息失败，向数据库更新数据失败' }
@@ -3331,10 +3374,10 @@ export const adminClearUserInfoService = async (adminClearUserInfoRequest: Admin
 
 /**  TODO:1231
  * 管理员编辑用户信息
- * @param AdminEditUserInfoRequestDto 管理员编辑用户信息的请求载荷
+ * @param adminEditUserInfoRequest 包含目标用户 UID、UUID 和待更新资料的请求载荷
  * @param adminUUID 管理员的 UUID
  * @param adminToken 管理员的 Token
- * @return 管理员编辑用户信息的请求响应
+ * @returns 管理员编辑用户信息的请求响应
  */
 export const adminEditUserInfoService = async (adminEditUserInfoRequest: AdminEditUserInfoRequestDto, adminUUID: string, adminToken: string): Promise<AdminEditUserInfoResponseDto> => {
 	try {
@@ -3343,42 +3386,37 @@ export const adminEditUserInfoService = async (adminEditUserInfoRequest: AdminEd
 			return { success: false, message: '管理员编辑用户信息失败，参数不合法' }
 		}
 
-		const { uid } = adminEditUserInfoRequest
-		const { username } = adminEditUserInfoRequest.userInfo
-		const usernameStandardized = username.trim().normalize()
-		const { collectionName: userInfoCollectionName, schemaInstance: userInfoSchemaInstance } = UserInfoSchema
-
-		if (username) {
-			const checkResult = await checkUsernameService({ username: usernameStandardized })
-
-			if (!checkResult.success || !checkResult.isAvailableUsername) {
-				logging('ERROR', '管理员编辑用户信息失败，用户名不可用', undefined, { adminEditUserInfoRequest, uid })
-				return { success: false, message: '管理员编辑用户信息失败，用户名不可用' }
-			}
-		}
-
-		const UUID = await getUserUuid(uid)
-		if (!UUID) {
-			logging('ERROR', '管理员编辑用户信息失败，UUID 不存在', undefined, { uid })
-			return { success: false, message: '管理员编辑用户信息失败，UUID 不存在' }
-		}
-
 		if (!await checkUserTokenByUUID(adminUUID, adminToken)) {
 			logging('ERROR', '管理员编辑用户信息失败，用户校验未通过')
 			return { success: false, message: '管理员编辑用户信息失败，用户校验未通过' }
 		}
 
+		const { uid, uuid, userInfo } = adminEditUserInfoRequest
+		// 允许为已有账号首次填写资料，因此先在账号表核对两个标识。
+		if (await getUserUid(uuid) !== uid) {
+			return { success: false, message: '管理员编辑用户信息失败，未能找到目标账号' }
+		}
+		if (userInfo.username !== undefined) {
+			const checkResult = await checkUsernameService({ username: userInfo.username }, [uuid])
+			if (!checkResult.success || !checkResult.isAvailableUsername) {
+				logging('ERROR', '管理员编辑用户信息失败，用户名不可用', undefined, { uid })
+				return { success: false, message: '管理员编辑用户信息失败，用户名不可用' }
+			}
+		}
+
+		const { collectionName: userInfoCollectionName, schemaInstance: userInfoSchemaInstance } = UserInfoSchema
 		type UserInfo = InferSchemaType<typeof userInfoSchemaInstance>
 		const adminEditUserInfoWhere: QueryType<UserInfo> = {
-			UUID,
+			uid,
+			UUID: uuid,
 		}
 		const adminEditUserInfoUpdate: UpdateType<UserInfo> = {
-			...adminEditUserInfoRequest.userInfo,
+			...userInfo,
 			editOperatorUUID: adminUUID,
 			editDateTime: new Date().getTime(),
 		}
 
-		const updateUserInfoResult = await findOneAndUpdateData4MongoDB(adminEditUserInfoWhere, adminEditUserInfoUpdate, userInfoSchemaInstance, userInfoCollectionName)
+		const updateUserInfoResult = await findOneAndUpdateData4MongoDB(adminEditUserInfoWhere, adminEditUserInfoUpdate, userInfoSchemaInstance, userInfoCollectionName, { upsert: true })
 		if (!updateUserInfoResult.success) {
 			logging('ERROR', '管理员编辑用户信息失败，向数据库更新数据失败')
 			return { success: false, message: '管理员编辑用户信息失败，向数据库更新数据失败' }
@@ -3393,7 +3431,7 @@ export const adminEditUserInfoService = async (adminEditUserInfoRequest: AdminEd
 /**
  * 根据 UID 获取 UUID
  * @param uid 用户 UID
- * @returns UUID
+ * @returns 用户的 UUID，查询失败时返回 undefined
  */
 export const getUserUuid = async (uid: number): Promise<string | void> => {
 	try {
@@ -3427,7 +3465,7 @@ export const getUserUuid = async (uid: number): Promise<string | void> => {
 /**
  * 根据 UUID 获取 UID
  * @param uuid 用户 UUID
- * @returns UID
+ * @returns 用户的 UID，查询失败时返回 undefined
  */
 export const getUserUid = async (uuid: string): Promise<number | undefined> => {
 	try {
@@ -3459,52 +3497,6 @@ export const getUserUid = async (uuid: string): Promise<number | undefined> => {
 }
 
 /**
- * 检查用户 Token，检查 Token 和用户 uid 是否吻合，判断用户是否已注册
- * // DELETE ME 这是一个临时的解决方案，以后 Cookie 中直接存储 UUID
- * @param uid 用户 ID
- * @param token 用户 Token
- * @returns boolean 如果验证通过则为 true，不通过为 false
- */
-const checkUserToken = async (uid: number, token: string): Promise<boolean> => {
-	try {
-		if (Number.isSafeInteger(uid) && uid >= 0 && typeof token === 'string' && token.length > 0) {
-			const { collectionName, schemaInstance } = UserAuthSchema
-			type UserAuth = InferSchemaType<typeof schemaInstance>
-			const userTokenWhere: QueryType<UserAuth> = {
-				uid,
-				token,
-			}
-			const userTokenSelect: SelectType<UserAuth> = {
-				uid: 1,
-			}
-			try {
-				const userInfo = await selectDataFromMongoDB<UserAuth>(userTokenWhere, userTokenSelect, schemaInstance, collectionName, { readPreference: 'primary' })
-				if (userInfo && userInfo.success) {
-					if (userInfo.result?.length === 1) {
-						return true
-					} else {
-						logging('ERROR', `查询用户 Token 时，用户信息长度不为 1，用户uid：【${uid}】`)
-						return false
-					}
-				} else {
-					logging('ERROR', `查询用户 Token 时未查询到用户信息，用户uid：【${uid}】，错误描述：${userInfo.message}，错误信息：${userInfo.error}`)
-					return false
-				}
-			} catch (error) {
-				logging('ERROR', `查询用户 Token 时出错，用户uid：【${uid}】，错误信息：`, error)
-				return false
-			}
-		} else {
-			logging('ERROR', `查询用户 Token 时出错，必要的参数 uid 或 token为空：【${uid}】`)
-			return false
-		}
-	} catch (error) {
-		logging('ERROR', '查询用户 Token 时出错，未知错误：', error)
-		return false
-	}
-}
-
-/**
  * 检查用户 Token，检查 Token 和用户 uuid 是否吻合，判断用户是否已注册
  * @param UUID 用户 UUID
  * @param token 用户 Token
@@ -3512,7 +3504,7 @@ const checkUserToken = async (uid: number, token: string): Promise<boolean> => {
  */
 const checkUserTokenByUUID = async (UUID: string, token: string): Promise<boolean> => {
 	try {
-		if (typeof UUID === 'string' && UUID.length > 0 && typeof token === 'string' && token.length > 0) {
+		if (checkLoginCredentialsFormat(UUID, token)) {
 			const { collectionName, schemaInstance } = UserAuthSchema
 			type UserAuth = InferSchemaType<typeof schemaInstance>
 			const userTokenWhere: QueryType<UserAuth> = {
@@ -3528,19 +3520,19 @@ const checkUserTokenByUUID = async (UUID: string, token: string): Promise<boolea
 					if (userInfo.result?.length === 1) {
 						return true
 					} else {
-						logging('ERROR', `查询用户 Token 时，用户信息长度不为 1，用户 UUID: ${UUID}`)
+						logging('ERROR', '查询登录凭据时未匹配到唯一账号')
 						return false
 					}
 				} else {
-					logging('ERROR', `查询用户 Token 时未查询到用户信息，用户 UUID: ${UUID}，错误描述：${userInfo.message}，错误信息：${userInfo.error}`)
+					logging('ERROR', '查询登录凭据失败')
 					return false
 				}
 			} catch (error) {
-				logging('ERROR', `查询用户 Token 时出错，用户 UUID: ${UUID}，错误信息：`, error)
+				logging('ERROR', '查询登录凭据时出错', error)
 				return false
 			}
 		} else {
-			logging('ERROR', `查询用户 Token 时出错，必要的参数 uid 或 token为空 UUID: ${UUID}`)
+			logging('ERROR', '查询登录凭据时缺少必要参数')
 			return false
 		}
 	} catch (error) {
@@ -3550,47 +3542,24 @@ const checkUserTokenByUUID = async (UUID: string, token: string): Promise<boolea
 }
 
 /**
- * 检查用户数据初始化提示标识和用户 uid 是否吻合。
- * @param uid 用户 UID
- * @param userDataBootstrapHint 用户数据初始化提示标识
- * @returns boolean 如果验证通过则为 true，不通过为 false
+ * 根据页面初始化标识查找账号，供服务端读取展示数据和列表过滤偏好。
+ * @param userDataBootstrapHint 页面初始化标识
+ * @returns 与标识对应的用户 UUID，未匹配到唯一账号时返回 undefined
  */
-export const checkUserBootstrapHintByUid = async (uid: number, userDataBootstrapHint: string): Promise<boolean> => {
+export const getUserUuidByBootstrapHint = async (userDataBootstrapHint: string): Promise<string | undefined> => {
+	if (!checkUserDataBootstrapHint(userDataBootstrapHint)) {
+		return undefined
+	}
 	try {
-		if (!Number.isSafeInteger(uid) || uid < 0 || typeof userDataBootstrapHint !== 'string' || userDataBootstrapHint.length === 0) {
-			logging('ERROR', `用户数据初始化提示标识时出错，必要的参数 uid 或 userDataBootstrapHint 为空: uid: ${uid}`, undefined, { uid })
-			return false
-		}
-
 		const { collectionName, schemaInstance } = UserAuthSchema
 		type UserAuth = InferSchemaType<typeof schemaInstance>
-		const userAuthWhere: QueryType<UserAuth> = {
-			uid,
-			userDataBootstrapHint,
-		}
-		const userAuthSelect: SelectType<UserAuth> = {
-			uid: 1,
-		}
-		try {
-			const userAuthInfo = await selectDataFromMongoDB<UserAuth>(userAuthWhere, userAuthSelect, schemaInstance, collectionName, { readPreference: 'primary' })
-			if (!userAuthInfo || !userAuthInfo.success) {
-				logging('ERROR', `用户数据初始化提示标识时未查询到用户信息，用户 uid: ${uid}，错误描述：${userAuthInfo?.message}，错误信息：${userAuthInfo?.error}`, undefined, { uid })
-				return false
-			}
-
-			if (userAuthInfo.result?.length !== 1) {
-				logging('ERROR', `用户数据初始化提示标识时，用户信息长度不为 1，用户 uid: ${uid}`, undefined, { uid })
-				return false
-			}
-
-			return true
-		} catch (error) {
-			logging('ERROR', `用户数据初始化提示标识时出错，用户 uid: ${uid}，错误信息：`, error, { uid })
-			return false
-		}
+		const accountWhere: QueryType<UserAuth> = { userDataBootstrapHint }
+		const accountUuidSelect: SelectType<UserAuth> = { UUID: 1 }
+		const account = await selectDataFromMongoDB<UserAuth>(accountWhere, accountUuidSelect, schemaInstance, collectionName, { readPreference: 'primary' })
+		return account.success && account.result?.length === 1 ? account.result[0].UUID : undefined
 	} catch (error) {
-		logging('ERROR', '用户数据初始化提示标识时出错，未知错误：', error, { uid })
-		return false
+		logging('ERROR', '读取页面初始化标识对应的账号失败', error)
+		return undefined
 	}
 }
 
@@ -3698,7 +3667,7 @@ export const deleteTotpAuthenticatorByTotpVerificationCodeService = async (delet
 		const TotpVerifier = new General2FATotpVerifier(uuid, clientOtp, token)
 		// ↓ isResetAttemptsImmediately 不能设置为 false，因为重置尝试次数和删除 TOTP 身份验证器操作的同一个集合的同一条记录，但未在同一个事务，会报错。
 		const totpVerificationResult = await TotpVerifier.verify({ isResetAttemptsImmediately: true, isAllowBackupCode: true, isAllowRecoveryCodeAndDeleteTotp: false })
-		if (!totpVerificationResult.success && totpVerificationResult.resetAttemptsCallback) {
+		if (!totpVerificationResult.success) {
 			const errorMessage = `已登录用户通过密码和 TOTP 验证码删除身份验证器失败：${totpVerificationResult.message}`
 			logging('ERROR', errorMessage)
 			return { success: false, message: errorMessage }
@@ -3712,6 +3681,9 @@ export const deleteTotpAuthenticatorByTotpVerificationCodeService = async (delet
 		}
 
 		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, message: '删除 TOTP 身份验证器失败，请稍后再试' }
+		}
 
 		// 调用删除函数
 		const deleteResult = await deleteOneDataFromMongoDB(deleteTotpAuthenticatorByTotpVerificationCodeWhere, userTotpAuthenticatorSchemaInstance, userTotpAuthenticatorCollectionName, { session })
@@ -3736,7 +3708,7 @@ export const deleteTotpAuthenticatorByTotpVerificationCodeService = async (delet
 /**
  * 根据 UUID 重置 user-auth 表中用户的 authenticatorType 字段为 none，在 deleteTotpAuthenticatorByRecoveryCode, deleteTotpAuthenticatorByTotpVerificationCodeService 和 deleteUserEmailAuthenticatorService 中用到
  * @param uuid 用户的 UUID
- * @param session Mongoose Session
+ * @param session 当前操作使用的 Mongoose 会话
  * @returns boolean 执行是否成功
  */
 const resetUser2FATypeByUUID = async (uuid: string, session: ClientSession): Promise<boolean> => {
@@ -3746,9 +3718,9 @@ const resetUser2FATypeByUUID = async (uuid: string, session: ClientSession): Pro
 		const userAuthWhere: QueryType<UserAuth> = { UUID: uuid }
 		const userAuthUpdate: UpdateType<UserAuth> = { authenticatorType: 'none' }
 
-		const updateResult = await updateData4MongoDB<UserAuth>(userAuthWhere, userAuthUpdate, userAuthSchemaInstance, userAuthCollectionName, { session })
+		const updateResult = await findOneAndUpdateData4MongoDB<UserAuth>(userAuthWhere, userAuthUpdate, userAuthSchemaInstance, userAuthCollectionName, { session })
 
-		return !!updateResult.success
+		return updateResult.success
 	} catch (error) {
 		logging('ERROR', '根据 UUID 重置 user-auth 表中用户的 authenticatorType 字段时出错，未知错误：', error)
 		return false
@@ -3771,8 +3743,10 @@ export const createUserTotpAuthenticatorService = async (uuid: string, token: st
 			return { success: false, isExists: false, message: '创建 TOTP 身份验证器失败，非法用户' }
 		}
 
-		const session = await mongoose.startSession()
-		session.startTransaction()
+		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, isExists: false, message: '创建 TOTP 身份验证器失败，无法启动事务' }
+		}
 
 		const { collectionName: userAuthCollectionName, schemaInstance: userAuthSchemaInstance } = UserAuthSchema
 		type UserAuth = InferSchemaType<typeof userAuthSchemaInstance>
@@ -3885,6 +3859,9 @@ export const createUserTotpAuthenticatorService = async (uuid: string, token: st
  */
 export const confirmUserTotpAuthenticatorService = async (confirmUserTotpAuthenticatorRequest: ConfirmUserTotpAuthenticatorRequestDto, uuid: string, token: string): Promise<ConfirmUserTotpAuthenticatorResponseDto> => {
 	try {
+		if (!checkConfirmUserTotpAuthenticatorRequest(confirmUserTotpAuthenticatorRequest)) {
+			return { success: false, message: '确认绑定 TOTP 设备失败，缺少设备地址或验证码' }
+		}
 		if (!await checkUserTokenByUUID(uuid, token)) {
 			const errorMessage = '确认绑定 TOTP 设备失败，非法用户'
 			logging('ERROR', errorMessage)
@@ -3892,15 +3869,11 @@ export const confirmUserTotpAuthenticatorService = async (confirmUserTotpAuthent
 		}
 
 		const { clientOtp, otpAuth } = confirmUserTotpAuthenticatorRequest
-
-		const session = await createAndStartSession()
-
 		const TotpVerifier = new General2FATotpVerifier(uuid, clientOtp, token)
-		const totpVerificationResult = await TotpVerifier.verify({ isResetAttemptsImmediately: true, isAllowBackupCode: false, isAllowRecoveryCodeAndDeleteTotp: false, totpEnableStatus: false })
-		if (!totpVerificationResult.success && totpVerificationResult.resetAttemptsCallback) {
+		const totpVerificationResult = await TotpVerifier.verify({ isResetAttemptsImmediately: true, isAllowBackupCode: false, isAllowRecoveryCodeAndDeleteTotp: false, totpEnableStatus: false, otpAuth })
+		if (!totpVerificationResult.success) {
 			const errorMessage = `确认绑定 TOTP 设备失败，验证失败：${totpVerificationResult.message}`
 			logging('ERROR', errorMessage)
-			await abortAndEndSession(session)
 			return { success: false, message: errorMessage }
 		}
 
@@ -3924,7 +3897,6 @@ export const confirmUserTotpAuthenticatorService = async (confirmUserTotpAuthent
 			backupCodeHash,
 			editDateTime: now,
 		}
-		const updateAuthenticatorResult = await findOneAndUpdateData4MongoDB<UserAuthenticator>(confirmUserTotpAuthenticatorWhere, confirmUserTotpAuthenticatorUpdate, userTotpAuthenticatorSchemaInstance, userTotpAuthenticatorCollectionName, { session })
 
 		const { collectionName: userAuthCollectionName, schemaInstance: userAuthSchemaInstance } = UserAuthSchema
 		type UserAuth = InferSchemaType<typeof userAuthSchemaInstance>
@@ -3936,17 +3908,29 @@ export const confirmUserTotpAuthenticatorService = async (confirmUserTotpAuthent
 			authenticatorType: 'totp',
 			editDateTime: now,
 		}
-		const updateUserAuthResult = await findOneAndUpdateData4MongoDB<UserAuthenticator>(userAuthWhere, userAuthUpdate, userAuthSchemaInstance, userAuthCollectionName, { session })
+		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, message: '确认绑定 TOTP 设备失败，请稍后再试' }
+		}
 
-		if (!updateAuthenticatorResult.success || !updateAuthenticatorResult.result || !updateUserAuthResult.success || !updateUserAuthResult.result) {
-			const errorMessage = '确认绑定 TOTP 设备失败，更新失败'
-			logging('ERROR', errorMessage)
+		try {
+			const updateAuthenticatorResult = await findOneAndUpdateData4MongoDB<UserAuthenticator>(confirmUserTotpAuthenticatorWhere, confirmUserTotpAuthenticatorUpdate, userTotpAuthenticatorSchemaInstance, userTotpAuthenticatorCollectionName, { session })
+			const updateUserAuthResult = await findOneAndUpdateData4MongoDB<UserAuth>(userAuthWhere, userAuthUpdate, userAuthSchemaInstance, userAuthCollectionName, { session })
+
+			if (!updateAuthenticatorResult.success || !updateAuthenticatorResult.result || !updateUserAuthResult.success || !updateUserAuthResult.result) {
+				const errorMessage = '确认绑定 TOTP 设备失败，更新失败'
+				logging('ERROR', errorMessage)
+				await abortAndEndSession(session)
+				return { success: false, message: errorMessage }
+			}
+			await commitAndEndSession(session)
+			return { success: true, result: { backupCode, recoveryCode }, message: '已绑定 TOTP 设备' }
+		} catch (error) {
+			const errorMessage = '确认绑定 TOTP 设备时出错，未知错误'
+			logging('ERROR', errorMessage, error)
 			await abortAndEndSession(session)
 			return { success: false, message: errorMessage }
 		}
-
-		await commitAndEndSession(session)
-		return { success: true, result: { backupCode, recoveryCode }, message: '已绑定 TOTP 设备' }
 	} catch (error) {
 		const errorMessage = '确认绑定 TOTP 设备时出错，未知错误'
 		logging('ERROR', errorMessage, error)
@@ -3968,6 +3952,9 @@ export const createUserEmailAuthenticatorService = async (uuid: string, token: s
 		}
 
 		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, message: '创建 Email 身份验证器失败，请稍后再试', isExists: false }
+		}
 
 		const { collectionName: userAuthCollectionName, schemaInstance: userAuthSchemaInstance } = UserAuthSchema
 		type UserAuth = InferSchemaType<typeof userAuthSchemaInstance>
@@ -4038,9 +4025,10 @@ export const createUserEmailAuthenticatorService = async (uuid: string, token: s
 
 /**
  * 用户删除 Email 2FA
- * @param deleteUserEmailAuthenticatorRequest
+ * @param deleteUserEmailAuthenticatorRequest 删除邮箱 2FA 的请求参数
  * @param uuid 用户的 UUID
  * @param token 用户的 token
+ * @returns 删除邮箱 2FA 的结果
  */
 export const deleteUserEmailAuthenticatorService = async (deleteUserEmailAuthenticatorRequest: DeleteUserEmailAuthenticatorRequestDto, uuid: string, token: string): Promise<DeleteUserEmailAuthenticatorResponseDto> => {
 	try {
@@ -4056,8 +4044,10 @@ export const deleteUserEmailAuthenticatorService = async (deleteUserEmailAuthent
 
 		const { passwordHash, verificationCode } = deleteUserEmailAuthenticatorRequest
 
-		const session = await mongoose.startSession()
-		session.startTransaction()
+		const session = await createAndStartSession()
+		if (!session) {
+			return { success: false, message: '用户删除 Email 2FA 失败，无法启动事务' }
+		}
 
 		const { collectionName: userAuthCollectionName, schemaInstance: userAuthSchemaInstance } = UserAuthSchema
 		type UserAuth = InferSchemaType<typeof userAuthSchemaInstance>
@@ -4223,8 +4213,8 @@ export const checkUserHave2FAByUUIDService = async (uuid: string, token: string)
 
 /**
  * 管理员重置所有用户的 token // DANGER: 请勿调用，除非你知道你自己在做什么！所有用户将会被强制登出！
- * @param adminUUID
- * @param adminToken
+ * @param adminUUID 管理员的 UUID
+ * @param adminToken 管理员的登录凭据
  * @returns 管理员重置所有用户的 token 的请求响应
  */
 export const adminRotationAllUserTokenService = async (adminUUID: string, adminToken: string): Promise<AdminRotationAllUserTokenResponseDto> => {
@@ -4263,9 +4253,9 @@ export const adminRotationAllUserTokenService = async (adminUUID: string, adminT
 
 /**
  * 管理员重置所有用户的 userDataBootstrapHint // DANGER: 请勿调用，除非你知道你自己在做什么！
- * @param adminUUID
- * @param adminToken
- * @returns 管理员重置所有用户的 token 的请求响应
+ * @param adminUUID 管理员的 UUID
+ * @param adminToken 管理员的登录凭据
+ * @returns 管理员重置所有用户的页面初始化标识的结果
  */
 export const adminRotationAllUserDataBootstrapHintService = async (adminUUID: string, adminToken: string): Promise<AdminRotationAllUserDataBootstrapHintResponseDto> => {
 	try {
@@ -4304,7 +4294,7 @@ export const adminRotationAllUserDataBootstrapHintService = async (adminUUID: st
 
 /**
  * 校验用户注册信息
- * @param userRegistrationRequest
+ * @param userRegistrationRequest 用户注册时提交的请求参数
  * @returns boolean 如果合法则返回 true
  */
 const checkUserRegistrationData = (userRegistrationRequest: UserRegistrationRequestDto): boolean => {
@@ -4319,7 +4309,7 @@ const checkUserRegistrationData = (userRegistrationRequest: UserRegistrationRequ
 
 /**
  * 用户邮箱是否存在验证的请求参数的非空验证
- * @param userEmailExistsCheckRequest
+ * @param userEmailExistsCheckRequest 包含待查询邮箱的请求参数
  * @returns boolean 合法则返回 true
  */
 const checkUserEmailExistsCheckRequest = (userEmailExistsCheckRequest: UserEmailExistsCheckRequestDto): boolean => {
@@ -4329,7 +4319,7 @@ const checkUserEmailExistsCheckRequest = (userEmailExistsCheckRequest: UserEmail
 
 /**
  * 用户登录的请求参数的校验
- * @param userExistsCheckRequest
+ * @param userLoginRequest 包含邮箱和密码哈希的登录请求
  * @returns boolean 合法则返回 true
  */
 const checkUserLoginRequest = (userLoginRequest: UserLoginRequestDto): boolean => {
@@ -4339,7 +4329,7 @@ const checkUserLoginRequest = (userLoginRequest: UserLoginRequestDto): boolean =
 
 /**
  * 用户修改邮箱的请求参数的非空验证
- * @param updateUserEmailRequest
+ * @param updateUserEmailRequest 用户修改邮箱时提交的请求参数
  * @returns boolean 合法则返回 true
  */
 const checkUpdateUserEmailRequest = (updateUserEmailRequest: UpdateUserEmailRequestDto): boolean => {
@@ -4419,19 +4409,14 @@ const checkUpdateOrCreateUserInfoRequest = (updateOrCreateUserInfoRequest: Updat
 const checkUpdateOrCreateUserSettingsRequest = (updateOrCreateUserSettingsRequest: UpdateOrCreateUserSettingsRequestDto): boolean => {
 	// TODO 也许我们应该在未来为其添加更多验证以避免可能的注入风险
 
-	if (!updateOrCreateUserSettingsRequest || isEmptyObject(updateOrCreateUserSettingsRequest)) {
+	if (!updateOrCreateUserSettingsRequest || !Object.values(updateOrCreateUserSettingsRequest).some(value => value !== undefined)) {
 		return false
 	}
 
-	if (updateOrCreateUserSettingsRequest?.userLinkedAccountsVisibilitiesSetting?.some(account => !ALLOWED_PLATFORM_ID.includes(account.platformId))) {
-		return false
-	}
-
-	if (updateOrCreateUserSettingsRequest?.userPrivaryVisibilitiesSetting?.some(account => !ALLOWED_PRIVARY_ID.includes(account.privaryId))) {
-		return false
-	}
-
-	return true
+	const linkedAccounts = updateOrCreateUserSettingsRequest.userLinkedAccountsVisibilitiesSetting ?? []
+	const privacySettings = updateOrCreateUserSettingsRequest.userPrivaryVisibilitiesSetting ?? []
+	return Array.isArray(linkedAccounts) && linkedAccounts.every(account => ALLOWED_PLATFORM_ID.includes(account?.platformId))
+		&& Array.isArray(privacySettings) && privacySettings.every(setting => ALLOWED_PRIVARY_ID.includes(setting?.privaryId))
 }
 
 /**
@@ -4499,33 +4484,24 @@ const checkCheckUsernameRequest = (checkUsernameRequest: CheckUsernameRequestDto
 const checkAdminGetUserInfoRequest = (adminGetUserInfoRequest: AdminGetUserInfoRequestDto): boolean => {
 	return (
 		adminGetUserInfoRequest.isOnlyShowUserInfoUpdatedAfterReview !== undefined && adminGetUserInfoRequest.isOnlyShowUserInfoUpdatedAfterReview !== null
+		&& (adminGetUserInfoRequest.uid === undefined || (Number.isSafeInteger(adminGetUserInfoRequest.uid) && adminGetUserInfoRequest.uid >= -1))
 		&& !!adminGetUserInfoRequest.pagination && adminGetUserInfoRequest.pagination.page > 0 && adminGetUserInfoRequest.pagination.pageSize > 0
 	)
 }
 
 /**
- * 检查管理员通过用户信息审核的请求载荷
- * @param approveUserInfoRequest 管理员通过用户信息审核的请求载荷
- * @returns 检查结果，合法返回 true，不合法返回 false
+ * 检查管理员审核、编辑或清空用户资料时传入的目标账号标识
+ * @param uid 目标用户的公开 UID
+ * @param uuid 目标用户的私有 UUID
+ * @returns UID 为非负安全整数且 UUID 为含有非空白字符的字符串时返回 true，否则返回 false
  */
-const checkApproveUserInfoRequest = (approveUserInfoRequest: ApproveUserInfoRequestDto): boolean => {
-	return (!!approveUserInfoRequest.UUID)
-}
-
-/**
- * 检查管理员清空某个用户的信息的请求载荷
- * @param adminClearUserInfoRequest 管理员清空某个用户的信息的请求载荷
- * @returns 检查结果，合法返回 true，不合法返回 false
- */
-const checkAdminClearUserInfoRequest = (adminClearUserInfoRequest: AdminClearUserInfoRequestDto): boolean => {
-	return (
-		adminClearUserInfoRequest.uid !== undefined && adminClearUserInfoRequest.uid !== null && typeof adminClearUserInfoRequest.uid === 'number' && adminClearUserInfoRequest.uid > 0
-	)
+const checkAdminUserInfoTargetIds = (uid: number, uuid: string): boolean => {
+	return Number.isSafeInteger(uid) && uid >= 0 && typeof uuid === 'string' && uuid.trim().length > 0
 }
 
 /**
  * 检查通过恢复码删除用户 2FA 的参数
- * @param deleteAuthenticatorByRecoveryCodeData 通过恢复码删除用户 2FA 的参数
+ * @param deleteTotpAuthenticatorByRecoveryCodeData 通过恢复码删除用户 2FA 的参数
  * @returns 检查结果，合法返回 true，不合法返回 false
  */
 const checkDeleteTotpAuthenticatorByRecoveryCodeData = (deleteTotpAuthenticatorByRecoveryCodeData: DeleteTotpAuthenticatorByRecoveryCodeParametersDto): boolean => {
@@ -4534,7 +4510,7 @@ const checkDeleteTotpAuthenticatorByRecoveryCodeData = (deleteTotpAuthenticatorB
 
 /**
  * 检查已登录用户通过密码和 TOTP 验证码删除身份验证器的请求载荷
- * @param deleteAuthenticatorByTotpVerificationCodeRequest 已登录用户通过密码和 TOTP 验证码删除身份验证器的请求载荷
+ * @param deleteTotpAuthenticatorByTotpVerificationCodeRequest 已登录用户通过密码和 TOTP 验证码删除身份验证器的请求载荷
  * @returns 检查结果，合法返回 true，不合法返回 false
  */
 const checkDeleteTotpAuthenticatorByTotpVerificationCodeRequest = (deleteTotpAuthenticatorByTotpVerificationCodeRequest: DeleteTotpAuthenticatorByTotpVerificationCodeRequestDto): boolean => {
@@ -4559,10 +4535,12 @@ const checkDeleteUserEmailAuthenticatorRequest = (deleteUserEmailAuthenticatorRe
  * @returns 检查结果，合法返回 true，不合法返回 false
  */
 const checkAdminEditUserInfoRequest = (adminEditUserInfoRequest: AdminEditUserInfoRequestDto): boolean => {
-	return (
-		adminEditUserInfoRequest.uid !== null && adminEditUserInfoRequest.uid !== undefined
-		&& !!adminEditUserInfoRequest.userInfo
-	)
+	const { uid, uuid, userInfo } = adminEditUserInfoRequest
+	if (!checkAdminUserInfoTargetIds(uid, uuid) || !userInfo) {
+		return false
+	}
+	const fields = Object.entries(userInfo).filter(([, value]) => value !== undefined)
+	return fields.length > 0 && fields.every(([key, value]) => key === 'isUpdatedAfterReview' ? typeof value === 'boolean' : typeof value === 'string')
 }
 
 /**
@@ -4631,4 +4609,33 @@ const checkSendGeneralEmailVerificationCodeRequest = (sendGeneralEmailVerificati
 		&& !!sendGeneralEmailVerificationCodeRequest.email && !isInvalidEmail(sendGeneralEmailVerificationCodeRequest.email)
 		&& !!sendGeneralEmailVerificationCodeRequest.exclusiveBusinessName && sendGeneralEmailVerificationCodeRequest.exclusiveBusinessName !== 'unknown'
 	)
+}
+
+/**
+ * 检查登录凭据的格式。
+ * @param uuid 用户 UUID
+ * @param token 用户的登录凭据
+ * @returns 两个字段都是非空字符串时返回 true
+ */
+const checkLoginCredentialsFormat = (uuid: string, token: string): boolean => {
+	return typeof uuid === 'string' && uuid.length > 0 && typeof token === 'string' && token.length > 0
+}
+
+/**
+ * 校验页面初始化标识。
+ * @param userDataBootstrapHint 用来查询账号的页面初始化标识
+ * @returns 标识为非空字符串时返回 true
+ */
+const checkUserDataBootstrapHint = (userDataBootstrapHint: string): boolean => {
+	return typeof userDataBootstrapHint === 'string' && userDataBootstrapHint.length > 0
+}
+
+/**
+ * 校验确认绑定 TOTP 设备的请求参数。
+ * @param request 包含设备地址和客户端验证码的请求
+ * @returns 设备地址和验证码都是非空字符串时返回 true
+ */
+const checkConfirmUserTotpAuthenticatorRequest = (request: ConfirmUserTotpAuthenticatorRequestDto): boolean => {
+	return typeof request?.otpAuth === 'string' && request.otpAuth.length > 0
+		&& typeof request.clientOtp === 'string' && request.clientOtp.length > 0
 }

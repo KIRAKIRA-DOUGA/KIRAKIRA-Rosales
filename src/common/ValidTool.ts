@@ -20,7 +20,8 @@ export const validateNameField = fieldValue => {
 
 /**
  * 限制数量最大大小
- * @param size 数量大小
+ * @param field 待转换的数量字符串
+ * @param max 允许的最大数量
  * @returns 限制后的数量大小
  */
 export const limitSize = (field: string, max: number): number => {
@@ -70,6 +71,7 @@ export const limitPageSize = (pageSize: string): number => {
  *
  * @param raw 任意输入
  * @param fallback 可选回退值
+ * @returns 解析得到的整数，解析失败时返回 fallback 或 NaN
  */
 export const parseInteger = (raw: unknown, fallback?: number): number => {
 	if (raw === null || raw === undefined) {
@@ -91,4 +93,30 @@ export const parseInteger = (raw: unknown, fallback?: number): number => {
 	const n = Number(m[1])
 	if (!Number.isFinite(n) || Number.isNaN(n)) { return fallback === undefined ? NaN : fallback }
 	return Math.trunc(n)
+}
+
+/**
+ * 将只含十进制数字的字符串解析为数值，允许前导零
+ * @param raw 待解析的原始参数
+ * @returns 转换后的数值，格式不符时返回 NaN
+ */
+export const parseUnsignedInteger = (raw: unknown): number => {
+	if (typeof raw !== 'string' || raw.length === 0) {
+		return NaN
+	}
+	for (const digit of raw) {
+		if (digit < '0' || digit > '9') {
+			return NaN
+		}
+	}
+	return Number(raw)
+}
+
+/**
+ * 检查数值是否为正安全整数
+ * @param value 待校验的值
+ * @returns 值为正安全整数时返回 true
+ */
+export const isPositiveSafeInteger = (value: unknown): boolean => {
+	return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 }
