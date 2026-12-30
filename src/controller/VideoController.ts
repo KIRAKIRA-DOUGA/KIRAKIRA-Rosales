@@ -82,11 +82,6 @@ export const checkVideoExistController = async (ctx: koaCtx, next: koaNext) => {
 export const getVideoByKvidController = async (ctx: koaCtx, next: koaNext) => {
 	const { videoId } = ctx.query
 	const kvid = typeof videoId === 'string' && /^\d+$/.test(videoId) ? Number(videoId) : NaN
-	if (!Number.isSafeInteger(kvid) || kvid < 1) {
-		ctx.body = { success: false, message: '视频页 - 视频 ID 无效', isBlocked: false, isBlockedByOther: false, isHidden: false }
-		await next()
-		return
-	}
 	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
 	const getVideoByKvidRequest: GetVideoByKvidRequestDto = { videoId: kvid }
