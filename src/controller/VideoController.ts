@@ -86,7 +86,7 @@ export const getVideoByKvidController = async (ctx: koaCtx, next: koaNext) => {
 	const uploadVideoRequest: GetVideoByKvidRequestDto = {
 		videoId: videoId ? parseInteger(videoId) : -1, // WARN -1 means you can't find any video
 	}
-	const getVideoByKvidResponse = await getVideoByKvidService(uploadVideoRequest, uuid, token, ctx.method === 'HEAD')
+	const getVideoByKvidResponse = await getVideoByKvidService(uploadVideoRequest, uuid, token)
 	ctx.body = getVideoByKvidResponse
 	await next()
 }
