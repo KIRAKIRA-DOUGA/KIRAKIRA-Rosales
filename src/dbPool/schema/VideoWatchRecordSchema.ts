@@ -32,6 +32,7 @@ export class VideoWatchRecordSchemaFactory {
 
 	// 构造器
 	constructor() {
+		// 添加用户UUID、视频ID和观看日期的组合唯一索引，防止重复记录
 		this.schemaInstance.index({ UUID: 1, videoId: 1, watchDate: 1 }, { unique: true })
 	}
 }

@@ -195,7 +195,14 @@ export const insertData2MongoDB = async <T, P = DbPoolOptionsMarkerType>(data: T
  */
 export const insertIfNotExist = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, insertData: T, schema: Schema<T>, collectionName: string, options?: RetryableDbPoolOptions<T, P>): Promise<UpdateResultType> => {
 	try {
-		const mongoModel: Model<T> = mongoose.models[collectionName] ?? mongoose.model<T>(collectionName, schema)
+		let mongoModel: Model<T>
+		// 检查模型是否已存在
+		if (mongoose.models[collectionName]) {
+			mongoModel = mongoose.models[collectionName]
+		} else {
+			mongoModel = mongoose.model<T>(collectionName, schema)
+		}
+
 		const { acknowledged, matchedCount, modifiedCount, upsertedCount } = await mongoModel.updateOne(
 			where, { $setOnInsert: insertData }, { ...getMongoDBQueryOptions(options), upsert: true },
 		)
@@ -203,15 +210,17 @@ export const insertIfNotExist = async <T, P = DbPoolOptionsMarkerType>(where: Qu
 		if (acknowledged && upsertedCount === 1) {
 			return { success: true, message: '记录不存在则插入 - 数据插入成功', result }
 		}
-		const message = acknowledged && matchedCount === 1 ? '记录已存在' : '未确认插入记录'
-		return { success: false, message, result }
-	} catch (error) {
-		if (options?.preserveError) {
-			throw error
+		if (acknowledged && matchedCount === 1) {
+			return { success: false, message: '记录已存在', result }
 		}
-		const message = '记录不存在则插入 - 数据插入失败'
-		logging('ERROR', message, error, undefined, { recordingLogs: false })
-		throw { success: false, message, error }
+		const warningMessage = '记录不存在则插入 - 数据库未确认插入记录'
+		logging('WARN', warningMessage, undefined, undefined, { recordingLogs: false })
+		return { success: false, message: warningMessage, result }
+	} catch (error) {
+		if (options?.preserveError) { throw error }
+		const errorMessage = '记录不存在则插入 - 数据插入失败'
+		logging('ERROR', errorMessage, error, undefined, { recordingLogs: false })
+		throw { success: false, message: errorMessage, error }
 	}
 }
 
