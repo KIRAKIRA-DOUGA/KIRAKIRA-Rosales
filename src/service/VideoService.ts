@@ -341,8 +341,10 @@ export const checkVideoBlockedByKvidService = async (videoId: number, selectorUu
 }
 
 /**
- * 根据 kvid 获取视频详细信息（用户打开某个视频页面）
- * @param uploadVideoRequest 根据 kvid 获取视频的请求携带的请求载荷
+ * 根据 KVID 获取视频详情，预览时保留登录态和屏蔽检查，跳过观看记录。
+ * @param getVideoByKvidRequest 视频 ID 和预览选项
+ * @param selectorUuid 当前用户的 UUID
+ * @param selectorToken 当前用户的登录令牌
  * @returns 视频数据
  */
 export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvidRequestDto, selectorUuid?: string, selectorToken?: string): Promise<GetVideoByKvidResponseDto> => {
@@ -447,21 +449,7 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 					return { success: true, message: '视频页 - 未获取到视频，你已屏蔽该用户', isBlockedByOther, isBlocked: true, isHidden }
 				}
 
-				// 5. 记录视频播放量（一人一天看一个视频不管看多少次都只加一次播放量）
-				const watchedCount = await recordVideoWatchAndIncrementCount(videoId, selectorUuid)
-				if (watchedCount !== undefined) {
-					video.watchedCount = watchedCount
-				}
-
-				// 6. 存储浏览历史记录
-				const createOrUpdateBrowsingHistoryRequest: CreateOrUpdateBrowsingHistoryRequestDto = {
-					uuid: selectorUuid,
-					category: 'video',
-					id: String(video.videoId),
-				}
-				await createOrUpdateBrowsingHistoryService(createOrUpdateBrowsingHistoryRequest, selectorUuid, selectorToken)
-
-				// 7. 查询上传者是否被当前登录用户关注
+				// 5. 查询上传者是否被当前登录用户关注
 				const { collectionName: followingSchemaCollectionName, schemaInstance: followingSchemaInstance } = FollowingSchema
 				type Following = InferSchemaType<typeof followingSchemaInstance>
 				const followingWhere: QueryType<Following> = {
@@ -479,12 +467,12 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 					video.uploaderInfo.isFollowing = true
 				}
 
-				// 8. 如果上传者 uuid 和当前登录用户 uuid 相同，则是自己查看自己的视频
+				// 6. 如果上传者 uuid 和当前登录用户 uuid 相同，则是自己查看自己的视频
 				if (video.uploaderUUID === selectorUuid) {
 					video.uploaderInfo.isSelf = true
 				}
 
-				// 9. 查询视频点赞/点踩信息
+				// 7. 查询视频点赞/点踩信息
 				const videoUpvoteCountPromise = getVideoUpvoteCount(videoId)
 				const videoDownvoteCountPromise = getVideoDownvoteCount(videoId)
 				const userHasUpvotedPromise = checkUserHasUpvoted(videoId, selectorUuid)
@@ -496,6 +484,21 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 				video.videoDownvoteCount = videoDownvoteCount
 				video.userHasUpvoted = userHasUpvoted
 				video.userHasDownvoted = userHasDownvoted
+
+				// 8. 详情查询成功后再记录浏览历史和播放量，避免查询中途失败也占用当天的观看次数。
+				if (!getVideoByKvidRequest.preview) {
+					const createOrUpdateBrowsingHistoryRequest: CreateOrUpdateBrowsingHistoryRequestDto = {
+						uuid: selectorUuid,
+						category: 'video',
+						id: String(video.videoId),
+					}
+					await createOrUpdateBrowsingHistoryService(createOrUpdateBrowsingHistoryRequest, selectorUuid, selectorToken)
+
+					const watchedCount = await recordVideoWatchAndIncrementCount(videoId, selectorUuid)
+					if (watchedCount !== undefined) {
+						video.watchedCount = watchedCount
+					}
+				}
 			}
 
 			return {

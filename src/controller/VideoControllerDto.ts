@@ -103,6 +103,8 @@ export type ThumbVideoResponseDto = {
 export type GetVideoByKvidRequestDto = {
 	/** 视频 ID (KVID) */
 	videoId: number;
+	/** 是否仅预览视频信息，跳过播放量和浏览历史记录 */
+	preview?: boolean;
 }
 
 /**

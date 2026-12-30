@@ -80,13 +80,21 @@ export const checkVideoExistController = async (ctx: koaCtx, next: koaNext) => {
  * @returns 获取视频信息
  */
 export const getVideoByKvidController = async (ctx: koaCtx, next: koaNext) => {
+	const { videoId, preview } = ctx.query
+	const kvid = typeof videoId === 'string' && /^\d+$/.test(videoId) ? Number(videoId) : NaN
+	if (!Number.isSafeInteger(kvid) || kvid < 1 || (preview !== undefined && preview !== 'true' && preview !== 'false')) {
+		ctx.body = { success: false, message: '视频页 - 视频 ID 或预览参数无效', isBlocked: false, isBlockedByOther: false, isHidden: false }
+		await next()
+		return
+	}
 	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
-	const videoId = ctx.query.videoId as string
-	const uploadVideoRequest: GetVideoByKvidRequestDto = {
-		videoId: videoId ? parseInteger(videoId) : -1, // WARN -1 means you can't find any video
+	const getVideoByKvidRequest: GetVideoByKvidRequestDto = {
+		videoId: kvid,
+		// 路由也会将 HEAD 请求交给此处，它只获取响应头。
+		preview: ctx.method === 'HEAD' || preview === 'true',
 	}
-	const getVideoByKvidResponse = await getVideoByKvidService(uploadVideoRequest, uuid, token)
+	const getVideoByKvidResponse = await getVideoByKvidService(getVideoByKvidRequest, uuid, token)
 	ctx.body = getVideoByKvidResponse
 	await next()
 }
