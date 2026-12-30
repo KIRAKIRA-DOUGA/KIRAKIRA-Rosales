@@ -5,7 +5,7 @@ import { isEmptyObject } from '../common/ObjectTool.js'
 import { generateSecureRandomString } from '../common/RandomTool.js'
 import { CreateOrUpdateBrowsingHistoryRequestDto } from '../controller/BrowsingHistoryControllerDto.js'
 import { ApprovePendingReviewVideoRequestDto, ApprovePendingReviewVideoResponseDto, CheckVideoBlockedByKvidResponseDto, CheckVideoExistRequestDto, CheckVideoExistResponseDto, DeleteVideoRequestDto, DeleteVideoResponseDto, GetVideoByKvidRequestDto, GetVideoByKvidResponseDto, GetVideoByUidRequestDto, GetVideoByUidResponseDto, GetVideoCoverUploadSignedUrlResponseDto, GetVideoFileTusEndpointRequestDto, PendingReviewVideoResponseDto, SearchVideoByKeywordRequestDto, SearchVideoByKeywordResponseDto, SearchVideoByVideoTagIdRequestDto, SearchVideoByVideoTagIdResponseDto, ThumbVideoResponseDto, UploadVideoRequestDto, UploadVideoResponseDto, VideoPartDto } from '../controller/VideoControllerDto.js'
-import { DbPoolOptions, deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, findOneAndUpdateWithOperators4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
+import { DbPoolOptions, deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, findOneAndUpdateWithOperators4MongoDB, insertData2MongoDB, insertIfNotExist, selectDataByAggregateFromMongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { OrderByType, QueryType, SelectType, UpdateType } from '../dbPool/DbClusterPoolTypes.js'
 import { UserInfoSchema } from '../dbPool/schema/UserSchema.js'
 import { RemovedVideoSchema, VideoSchema } from '../dbPool/schema/VideoSchema.js'
@@ -505,8 +505,10 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 					const month = String(watchTime.getMonth() + 1).padStart(2, '0')
 					const day = String(watchTime.getDate()).padStart(2, '0')
 					const watchDate = `${year}-${month}-${day}`
-					const watchWhere = { UUID: selectorUuid, videoId, watchDate }
-					const watchRecord = {
+					const { collectionName, schemaInstance } = VideoWatchRecordSchema
+					type VideoWatchRecord = InferSchemaType<typeof schemaInstance>
+					const watchWhere = { UUID: selectorUuid, videoId, watchDate } satisfies QueryType<VideoWatchRecord>
+					const watchRecord: VideoWatchRecord = {
 						...watchWhere,
 						uid,
 						watchDateTime,
@@ -515,9 +517,8 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 						editDateTime: watchDateTime,
 						editBy: selectorUuid,
 					}
-					const watchRecordModel = mongoose.model(VideoWatchRecordSchema.collectionName, VideoWatchRecordSchema.schemaInstance)
-					const inserted = await watchRecordModel.updateOne(watchWhere, { $setOnInsert: watchRecord }, { upsert: true })
-					if (inserted.acknowledged && inserted.upsertedCount === 1) {
+					const inserted = await insertIfNotExist(watchWhere, watchRecord, schemaInstance, collectionName)
+					if (inserted.success) {
 						const updated = await findOneAndUpdateWithOperators4MongoDB(
 							{ videoId, pendingReview: false }, { $inc: { watchedCount: 1 } }, videoSchemaInstance, videoCollectionName,
 						)

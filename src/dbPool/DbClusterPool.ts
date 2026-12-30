@@ -190,8 +190,8 @@ export const insertData2MongoDB = async <T, P = DbPoolOptionsMarkerType>(data: T
  * @param insertData - 要插入的数据
  * @param schema - MongoDB Schema 对象
  * @param collectionName - 数据即将插入的 MongoDB 集合的名字（输入单数名词会自动创建该名词的复数形式的集合名）
- * @param options - 设置项（注意：设置项将会传递给 mongoose 的 updateMany 函数，并且无法设置 upsert 无效，该参数将永远为 true）
- * @returns
+ * @param options 传给 updateOne 的数据库选项，upsert 固定为 true
+ * @returns 仅在 MongoDB 确认新插入一条记录时返回 success 为 true
  */
 export const insertIfNotExist = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, insertData: T, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>): Promise<UpdateResultType> => {
 	try {
@@ -212,10 +212,12 @@ export const insertIfNotExist = async <T, P = DbPoolOptionsMarkerType>(where: Qu
 			const acknowledged = insertIfNotExistResult.acknowledged
 			const matchedCount = insertIfNotExistResult.matchedCount
 			const modifiedCount = insertIfNotExistResult.modifiedCount
-			if (acknowledged && matchedCount === 1 && modifiedCount === 1) {
+			if (acknowledged && insertIfNotExistResult.upsertedCount === 1) {
 				return { success: true, message: '记录不存在则插入 - 数据插入成功', result: { acknowledged, matchedCount, modifiedCount } }
+			} else if (acknowledged && matchedCount === 1) {
+				return { success: false, message: '记录已存在', result: { acknowledged, matchedCount, modifiedCount } }
 			} else {
-				const warningMessage = '记录不存在则插入 - 尝试插入数据，但未匹配到数据，可能是因为数据已存在'
+				const warningMessage = '记录不存在则插入 - 数据库未确认插入记录'
 				logging('WARN', warningMessage, undefined, { where, insertData }, { recordingLogs: false })
 				return { success: false, message: warningMessage, result: { acknowledged, matchedCount, modifiedCount } }
 			}
