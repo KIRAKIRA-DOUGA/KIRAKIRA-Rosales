@@ -5,6 +5,7 @@ import https from 'https'
 import Koa from 'koa'
 import bodyParser from 'koa-bodyparser'
 import { connectMongoDBCluster } from './dbPool/DbClusterPool.js'
+import { VideoWatchRecordModel } from './dbPool/schema/VideoWatchRecordSchema.js'
 import elasticsearchMiddleware from './middleware/elasticsearchMiddleware.js'
 import router from './route/router.js'
 import { parseInteger } from './common/ValidTool.js'
@@ -25,11 +26,14 @@ app
 		credentials: true, // 允许跨域，并且允许保存跨域的 Cookie
 	}))
 
-// 连接 MongoDB
-await connectMongoDBCluster().catch(error => {
-	logging('ERROR', '无法连接到 MongoDB', error, undefined, { recordingLogs: false })
+try {
+	await connectMongoDBCluster()
+	// 默认优先读副本，必须在接收请求前显式建好每日观看记录的唯一索引。
+	await VideoWatchRecordModel.createIndexes()
+} catch (error) {
+	logging('ERROR', '连接 MongoDB 或创建观看记录索引失败', error, undefined, { recordingLogs: false })
 	process.exit(1)
-})
+}
 
 const logLevel = process.env.LOG_LEVEL
 console.info(`Set log level to: '${logLevel}'`)

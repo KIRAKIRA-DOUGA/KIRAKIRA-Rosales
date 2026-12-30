@@ -5,7 +5,7 @@ import { isEmptyObject } from '../common/ObjectTool.js'
 import { generateSecureRandomString } from '../common/RandomTool.js'
 import { CreateOrUpdateBrowsingHistoryRequestDto } from '../controller/BrowsingHistoryControllerDto.js'
 import { ApprovePendingReviewVideoRequestDto, ApprovePendingReviewVideoResponseDto, CheckVideoBlockedByKvidResponseDto, CheckVideoExistRequestDto, CheckVideoExistResponseDto, DeleteVideoRequestDto, DeleteVideoResponseDto, GetVideoByKvidRequestDto, GetVideoByKvidResponseDto, GetVideoByUidRequestDto, GetVideoByUidResponseDto, GetVideoCoverUploadSignedUrlResponseDto, GetVideoFileTusEndpointRequestDto, PendingReviewVideoResponseDto, SearchVideoByKeywordRequestDto, SearchVideoByKeywordResponseDto, SearchVideoByVideoTagIdRequestDto, SearchVideoByVideoTagIdResponseDto, ThumbVideoResponseDto, UploadVideoRequestDto, UploadVideoResponseDto, VideoPartDto } from '../controller/VideoControllerDto.js'
-import { DbPoolOptions, deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, findOneAndUpdateWithOperators4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB, insertIfNotExist } from '../dbPool/DbClusterPool.js'
+import { DbPoolOptions, deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, findOneAndUpdateWithOperators4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { OrderByType, QueryType, SelectType, UpdateType } from '../dbPool/DbClusterPoolTypes.js'
 import { UserInfoSchema } from '../dbPool/schema/UserSchema.js'
 import { RemovedVideoSchema, VideoSchema } from '../dbPool/schema/VideoSchema.js'
@@ -17,9 +17,8 @@ import { checkUserTokenByUuidService, checkUserTokenService, getUserUid, getUser
 import { FollowingSchema } from '../dbPool/schema/FeedSchema.js'
 import { buildBlockListMongooseFilter, checkBlockUserService, checkIsBlockedByOtherUserService } from './BlockService.js'
 import { logging } from './loggingService.js'
-import { VideoWatchRecordSchema } from '../dbPool/schema/VideoWatchRecordSchema.js'
+import { VideoWatchRecordModel } from '../dbPool/schema/VideoWatchRecordSchema.js'
 import { checkUserHasDownvoted, checkUserHasUpvoted, getVideoDownvoteCount, getVideoUpvoteCount } from './VideoVoteService.js'
-import { getTodayDateString } from '../common/DateTool.js'
 
 /**
  * 上传视频
@@ -341,10 +340,10 @@ export const checkVideoBlockedByKvidService = async (videoId: number, selectorUu
 }
 
 /**
- * 根据 KVID 获取视频详情
- * @param getVideoByKvidRequest 视频 ID
- * @param selectorUuid 当前用户的 UUID
- * @param selectorToken 当前用户的登录令牌
+ * 根据 kvid 获取视频详细信息（用户打开某个视频页面）
+ * @param getVideoByKvidRequest 包含视频 KVID 的查询参数
+ * @param selectorUuid 当前观看者的 UUID，游客可省略
+ * @param selectorToken 当前观看者的登录凭据
  * @returns 视频数据
  */
 export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvidRequestDto, selectorUuid?: string, selectorToken?: string): Promise<GetVideoByKvidResponseDto> => {
@@ -502,10 +501,12 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 					}
 
 					const watchDateTime = watchTime.getTime()
-					const { collectionName, schemaInstance } = VideoWatchRecordSchema
-					type VideoWatchRecord = InferSchemaType<typeof schemaInstance>
-					const watchWhere = { UUID: selectorUuid, videoId, watchDate: getTodayDateString(watchTime) } satisfies QueryType<VideoWatchRecord>
-					const watchRecord: VideoWatchRecord = {
+					const year = watchTime.getFullYear()
+					const month = String(watchTime.getMonth() + 1).padStart(2, '0')
+					const day = String(watchTime.getDate()).padStart(2, '0')
+					const watchDate = `${year}-${month}-${day}`
+					const watchWhere = { UUID: selectorUuid, videoId, watchDate }
+					const watchRecord = {
 						...watchWhere,
 						uid,
 						watchDateTime,
@@ -514,8 +515,8 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 						editDateTime: watchDateTime,
 						editBy: selectorUuid,
 					}
-					const inserted = await insertIfNotExist(watchWhere, watchRecord, schemaInstance, collectionName)
-					if (inserted.success) {
+					const inserted = await VideoWatchRecordModel.updateOne(watchWhere, { $setOnInsert: watchRecord }, { upsert: true })
+					if (inserted.acknowledged && inserted.upsertedCount === 1) {
 						const updated = await findOneAndUpdateWithOperators4MongoDB(
 							{ videoId, pendingReview: false }, { $inc: { watchedCount: 1 } }, videoSchemaInstance, videoCollectionName,
 						)
