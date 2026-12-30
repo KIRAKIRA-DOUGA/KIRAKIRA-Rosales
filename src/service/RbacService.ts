@@ -11,18 +11,13 @@ import { koaCtx } from '../type/koaTypes.js'
 import { clearUndefinedItemInObject, isEmptyObject } from '../common/ObjectTool.js'
 import { logging } from './loggingService.js'
 
-type RbacAccessCheck = CheckUserRbacParams & {
-	/** 是否拒绝已封禁账号，即使该账号还保留其他角色的权限？ */
-	denyBlocked?: boolean
-}
-
 /**
  * 通过 RBAC 检查发起人是否有权访问当前接口
  * @param params 通过 RBAC 检查用户的权限的参数
  * @param token 检查发起人时必须提供的登录凭据
  * @returns 通过 RBAC 检查用户的权限的结果
  */
-export const checkUserByRbac = async (params: RbacAccessCheck, token: string | undefined): Promise<CheckUserRbacResult> => {
+export const checkUserByRbac = async (params: CheckUserRbacParams, token: string | undefined): Promise<CheckUserRbacResult> => {
 	try {
 		const { uuid, apiPath } = params
 		if (!uuid || !token) {
@@ -30,7 +25,7 @@ export const checkUserByRbac = async (params: RbacAccessCheck, token: string | u
 		}
 
 		const checkUserRbacPipeline: PipelineStage[] = [
-			{ $match: { UUID: uuid, token, ...(params.denyBlocked ? { roles: { $ne: 'blocked' } } : {}) } },
+			{ $match: { UUID: uuid, token } },
 			{
 				$lookup: {
 					from: 'rbac-roles',
@@ -66,7 +61,7 @@ export const checkUserByRbac = async (params: RbacAccessCheck, token: string | u
  * @param ctx koa context
  * @returns boolean 类型的权限检查结果，通过返回 true，不通过返回 false
  */
-export const isPassRbacCheck = async (params: RbacAccessCheck, ctx: koaCtx): Promise<boolean> => {
+export const isPassRbacCheck = async (params: CheckUserRbacParams, ctx: koaCtx): Promise<boolean> => {
 	try {
 		const token = ctx.cookies.get('token')
 		const rbacCheckResult = await checkUserByRbac(params, token)
@@ -659,20 +654,23 @@ export const adminUpdateUserRoleService = async (adminUpdateUserRoleRequest: Adm
 			return { success: false, message: '管理员更新用户角色失败，用户 Token 校验未通过' }
 		}
 
+		const { uid, uuid, newRoles } = adminUpdateUserRoleRequest
+		const uniqueNewRoles = [...new Set(newRoles)]
+		if (uniqueNewRoles.includes('blocked') && uniqueNewRoles.length > 1) {
+			return { success: false, message: '管理员更新用户角色失败，封禁角色（blocked）不能与其他角色同时分配' }
+		}
+
 		const session = await createAndStartSession()
 		if (!session) {
 			return { success: false, message: '更新用户角色失败，请稍后再试' }
 		}
 
 		try {
-			const { uid, uuid, newRoles } = adminUpdateUserRoleRequest
-			const uniqueNewRoels = [...new Set(newRoles)]
-
 			const { collectionName: rbacRoleCollectionName, schemaInstance: _rbacRoleSchemaInstance } = RbacRoleSchema
 			type RbacRole = InferSchemaType<typeof _rbacRoleSchemaInstance>
 
 			const checkNewRoelsCountWhere: QueryType<RbacRole> = {
-				roleName: { $in: uniqueNewRoels },
+				roleName: { $in: uniqueNewRoles },
 			}
 
 			const checkNewRoelsCountSelect: SelectType<RbacRole> = {
@@ -687,7 +685,7 @@ export const adminUpdateUserRoleService = async (adminUpdateUserRoleRequest: Adm
 				return { success: false, message: '管理员更新用户角色失败，检查 API 路径失败' }
 			}
 
-			if (checkNewRoelsCountResult.result.length !== uniqueNewRoels.length) {
+			if (checkNewRoelsCountResult.result.length !== uniqueNewRoles.length) {
 				await abortAndEndSession(session)
 				logging('ERROR', '管理员更新用户角色失败，检查角色未通过，可能是因为将一个不存在的角色绑定给用户')
 				return { success: false, message: '管理员更新用户角色失败，检查角色未通过，可能是因为将一个不存在的角色绑定给用户' }
@@ -703,7 +701,7 @@ export const adminUpdateUserRoleService = async (adminUpdateUserRoleRequest: Adm
 
 			const now = new Date().getTime()
 			const updateApiPathPermissions4RoleData: UpdateType<UserAuth> = {
-				roles: uniqueNewRoels as UserAuth['roles'], // TODO: Mongoose issue: #12420
+				roles: uniqueNewRoles as UserAuth['roles'], // TODO: Mongoose issue: #12420
 				editDateTime: now,
 			}
 

@@ -7,6 +7,8 @@
  *    暂停标签创建及视频读写（含首页、详情、搜索、投稿、审核和删除），避免旧实例按已移除的字段读取或屏蔽标签。
  *    暂停动态分组的读写、封面上传和 RBAC 接口及角色权限编辑，等旧请求完成。
  *    备份业务库（含 rbac-api-lists、rbac-roles）、Elasticsearch 视频索引及受影响的封面原图。
+ *    确认 blocked 角色未获视频及评论的赞踩和取消权限。脚本在写入前检查角色互斥，若发现
+ *    blocked 与其他角色共存，按提示核对 UID，在管理端修正角色后重跑。脚本不会替用户决定是否解封。
  * 3. 通过部署密钥设置 COMMENT_VOTE_MIGRATION_URI（含认证和 TLS 选项）和 MONGODB_NAME（业务库名），
  *    运行 node migrations/pr-119.mjs --list-feed-group-covers，按分组记录 _id 核对清单。清单不显示用户 UUID 或原地址。
  *    旧图名含用户 UUID 时，在本环境的 Cloudflare Images 账号按清单的目标 ID 重传，并从原图文件名中去掉用户 UUID。
@@ -674,6 +676,13 @@ async function migrateMongoDB(mode) {
 		if (mode === '--list-feed-group-covers') {
 			console.info(database, '待迁移的动态分组封面引用数', await migrateFeedGroupCovers(db, true))
 			return
+		}
+		const conflictingAccount = await db.collection('user-auths').findOne(
+			{ roles: { $eq: 'blocked', $elemMatch: { $ne: 'blocked' } } },
+			{ projection: { _id: 0, uid: 1 } },
+		)
+		if (conflictingAccount) {
+			throw new Error(`UID ${conflictingAccount.uid} 的 blocked 角色与其他角色共存，请核对并修正后重跑`)
 		}
 		console.info(database, '本次改名的管理员删除视频权限', await migrateAdminDeleteVideoPermission(db))
 		console.info(database, '本次迁移的动态分组封面引用数', await migrateFeedGroupCovers(db))

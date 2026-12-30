@@ -62,7 +62,7 @@ export const emitVideoCommentUpvoteController = async (ctx: koaCtx, next: koaNex
 	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
 
-	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path, denyBlocked: true }, ctx)) {
+	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path }, ctx)) {
 		return
 	}
 
@@ -87,7 +87,7 @@ export const emitVideoCommentDownvoteController = async (ctx: koaCtx, next: koaN
 	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
 
-	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path, denyBlocked: true }, ctx)) {
+	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path }, ctx)) {
 		return
 	}
 
@@ -112,7 +112,7 @@ export const cancelVideoCommentUpvoteController = async (ctx: koaCtx, next: koaN
 	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
 
-	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path, denyBlocked: true }, ctx)) {
+	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path }, ctx)) {
 		return
 	}
 
@@ -137,7 +137,7 @@ export const cancelVideoCommentDownvoteController = async (ctx: koaCtx, next: ko
 	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
 
-	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path, denyBlocked: true }, ctx)) {
+	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path }, ctx)) {
 		return
 	}
 
