@@ -47,7 +47,7 @@ git clone https://github.com/KIRAKIRA-DOUGA/KIRAKIRA-Rosales.git
 
 ### 2. 设置环境变量
 > [!IMPORTANT]
-> 下方的示例代码中并不包含全部环境变量，在实际使用时必须为每一个环境变量赋值。
+> 下方仅列出部分环境变量。MongoDB 使用包含数据库名称的 `MONGODB_URI`，认证与 TLS 的可选配置见 [MongoDB 连接配置](mongodb-connection.md)。
 > 全部环境变量及其作用请参阅：[.env.template](https://github.com/KIRAKIRA-DOUGA/KIRAKIRA-Rosales/blob/develop/.env.template)。
 ``` powershell
 # 对于不同操作系统，设置环境变量的方式也不同。以下为 Windows PowerShell 的示例
@@ -455,5 +455,5 @@ docker buildx build --platform linux/amd64,linux/arm64 -t <username>/<repo-name>
 > 生产环境及容器镜像环境也不要忘记配置环境变量！
 
 ## 六、开源与安全
-* 本项目遵守 BSD-3-Clause license 开源协议。
+* 本项目采用 [GNU Affero General Public License v3.0 only（AGPL-3.0）](../LICENSE)。
 * 一般问题请创建 Issue，涉及隐私或报告安全问题请前往 [Discord 频道](https://discord.gg/maveEWn6VP)。

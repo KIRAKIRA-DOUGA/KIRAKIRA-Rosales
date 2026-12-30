@@ -1,9 +1,9 @@
-import { URLSearchParams } from 'node:url'
 import { ReadPreferenceMode } from 'mongodb'
-import mongoose, { AnyKeys, ClientSession, ConnectOptions, InferSchemaType, Model, PipelineStage, Schema } from 'mongoose'
+import mongoose, { AnyKeys, ClientSession, FilterQuery, InferSchemaType, Model, PipelineStage, Schema, UpdateQuery, UpdateWithAggregationPipeline } from 'mongoose'
 import { DbPoolResultsType, DbPoolResultType, OrderByType, QueryType, SelectType, UpdateResultType, UpdateType } from './DbClusterPoolTypes.js'
 import { SequenceValueSchema } from './schema/SequenceSchema.js'
 import { UserInfoSchema, UserTotpAuthenticatorSchema } from './schema/UserSchema.js'
+import { VideoWatchRecordSchema } from './schema/VideoWatchRecordSchema.js'
 import { logging } from '../service/loggingService.js'
 
 /**
@@ -59,8 +59,22 @@ export type DbPoolOptions<T = unknown, P = DbPoolOptionsMarkerType> =
 			populate?: MongoDBVirtualSettingType<T, P>['name'];
 		}
 
+/** 支持事务重试的读写选项；仅提供给实现了原始异常透传的共通函数。 */
+export type RetryableDbPoolOptions<T = unknown, P = DbPoolOptionsMarkerType> = DbPoolOptions<T, P> & {
+	/** 保留原始数据库异常，供事务重试识别错误标签；不传给数据库驱动。 */
+	preserveError?: boolean;
+}
+
+/** 移除共通层专用选项，并确保事务始终从主节点读取。 */
+const getMongoDBQueryOptions = <T, P>(options?: RetryableDbPoolOptions<T, P>) => {
+	if (!options) { return undefined }
+	const { preserveError: _preserveError, ...queryOptions } = options
+	return options.session ? { ...queryOptions, readPreference: 'primary' as const } : queryOptions
+}
+
 /**
- * 使用 MONGODB_URI 连接 MongoDB，在系统初始化时调用。
+ * 连接 MongoDB，并在服务启动前创建观看记录的唯一索引。
+ * @returns 连接及索引初始化完成后结束，失败时以状态码 1 退出。
  */
 export const connectMongoDBCluster = async (): Promise<void> => {
 	try {
@@ -72,62 +86,80 @@ export const connectMongoDBCluster = async (): Promise<void> => {
 			process.exit(1)
 		}
 
-		// 读取 MongoDB 连接 URL 中的参数。
-		// 参数名不区分大小写，保留参数值的原始内容。
+		// 保留必填库名检查，防止驱动回退到默认的 test 库并在其中创建索引。
+		const databasePath = databaseUri.match(/^mongodb(?:\+srv)?:\/\/[^/?#]+\/([^/?#]+)(?:\?|$)/)?.[1]
+		const databaseName = decodeURIComponent(databasePath ?? '').trim()
+		if (!databaseName || databaseName === '.' || databaseName === '..') {
+			logging('ERROR', '创建数据库连接失败，MONGODB_URI 必须包含数据库名称', undefined, undefined, { recordingLogs: false })
+			process.exit(1)
+		}
+
+		// 驱动不区分参数名的大小写，参数值保持原样。
 		const query = databaseUri.includes('?') ? databaseUri.slice(databaseUri.indexOf('?') + 1) : ''
 		const uriParameters = new Map<string, string>()
 		for (const [name, value] of new URLSearchParams(query)) {
 			uriParameters.set(name.toLowerCase(), value)
 		}
 
-		// 只允许通过环境变量提供 Base64 的证书，不允许通过 URI 让驱动读取证书或私钥文件。
-		const fileParameters = ['tlscafile', 'tlscertificatekeyfile', 'tlscertificatekeyfilepassword', 'tlscrlfile']
-		if (fileParameters.some(name => uriParameters.has(name))) {
-			logging('ERROR', '创建数据库连接失败，只允许通过环境变量提供 Base64 的证书，不允许通过 URI 让驱动读取证书或私钥文件', undefined, undefined, { recordingLogs: false })
+		// 证书只接受环境变量中的 Base64 文本，禁止通过 URI 传入文件路径或证书内容。
+		const certificateParameters = [
+			'tlscafile', 'tlscertificatekeyfile', 'tlscertificatekeyfilepassword', 'tlscrlfile',
+			'ca', 'cert', 'key', 'pfx', 'passphrase', 'crl', 'securecontext',
+		]
+		if (certificateParameters.some(name => uriParameters.has(name))) {
+			logging('ERROR', '创建数据库连接失败，MongoDB 证书和私钥仅支持 Base64 环境变量', undefined, undefined, { recordingLogs: false })
 			process.exit(1)
 		}
 
-		// 开始构建数据库连接配置。
-		const connectionOptions: ConnectOptions = {}
-
-		// 设置默认优先从副本读取；URI 显式指定读偏好时，以 URI 为准。
+		// TLS 由 URI 控制。启用后始终校验服务端证书和主机名。
+		const connectionOptions: mongoose.ConnectOptions = {
+			tlsAllowInvalidCertificates: false,
+			tlsAllowInvalidHostnames: false,
+		}
+		// 保留原有的读偏好，URI 显式指定时交给驱动处理。
 		if (!uriParameters.has('readpreference')) {
 			connectionOptions.readPreference = ReadPreferenceMode.secondaryPreferred
 		}
 
-		// 从环境变量中加载数据库连接凭据，会覆盖 URI 中的凭据。
+		// 独立凭据整组覆盖 URI 凭据，直接传递原始值，避免密码中的特殊字符被当作 URL 分隔符。
 		if (databaseUsername !== undefined || databasePassword !== undefined) {
-			connectionOptions.auth = {
-				username: databaseUsername,
-				password: databasePassword,
-			}
+			connectionOptions.auth = { username: databaseUsername, password: databasePassword }
 		}
 
-		// 在内存中把 Base64 的证书解码为 PEM 文本，CA 可单独提供。
-		const databaseTlsCa = process.env.MONGODB_TLS_CA_BASE64
-		const databaseTlsCert = process.env.MONGODB_TLS_CERT_BASE64
-		const databaseTlsKey = process.env.MONGODB_TLS_KEY_BASE64
+		// 显式关闭 TLS 时忽略证书。私有 CA 可单独提供，双向认证需同时提供客户端证书和私钥。
 		const tlsDisabled = uriParameters.get('tls') === 'false' || uriParameters.get('ssl') === 'false'
-		if (!tlsDisabled && (!databaseTlsCert !== !databaseTlsKey)) { // 显式关闭 TLS 时跳过证书检查；否则必须同时提供证书和私钥。
-			logging('ERROR', '创建数据库连接失败，MONGODB_TLS_CERT_BASE64 和 MONGODB_TLS_KEY_BASE64 必须同时提供', undefined, undefined, { recordingLogs: false })
-			process.exit(1)
+		if (!tlsDisabled) {
+			const databaseTlsCa = process.env.MONGODB_TLS_CA_BASE64
+			const databaseTlsCert = process.env.MONGODB_TLS_CERT_BASE64
+			const databaseTlsKey = process.env.MONGODB_TLS_KEY_BASE64
+			if (Boolean(databaseTlsCert) !== Boolean(databaseTlsKey)) {
+				logging('ERROR', '创建数据库连接失败，MONGODB_TLS_CERT_BASE64 和 MONGODB_TLS_KEY_BASE64 必须同时提供', undefined, undefined, { recordingLogs: false })
+				process.exit(1)
+			}
+
+			if (databaseTlsCa) {
+				connectionOptions.ca = Buffer.from(databaseTlsCa, 'base64').toString('utf8')
+			}
+			if (databaseTlsCert && databaseTlsKey) {
+				connectionOptions.cert = Buffer.from(databaseTlsCert, 'base64').toString('utf8')
+				connectionOptions.key = Buffer.from(databaseTlsKey, 'base64').toString('utf8')
+			}
 		}
-		if (databaseTlsCa) connectionOptions.ca = Buffer.from(databaseTlsCa, 'base64').toString('utf-8')
-		if (databaseTlsCert) connectionOptions.cert = Buffer.from(databaseTlsCert, 'base64').toString('utf-8')
-		if (databaseTlsKey) connectionOptions.key = Buffer.from(databaseTlsKey, 'base64').toString('utf-8')
 
 		mongoose.set('strictQuery', true) // 查询时忽略 schema 中没有定义的字段。
 		await mongoose.connect(databaseUri, connectionOptions)
 
-		// 在此处放置需要提前注册的 Model。
 		// 用户信息应当提前注册才能让其他表使用 Mongoose 的虚拟属性来关联用户信息数据。
 		mongoose.model(UserInfoSchema.collectionName, UserInfoSchema.schemaInstance)
 		// 用户 TOTP 认证集合需要提前注册，否则执行事务时会出错。
 		mongoose.model(UserTotpAuthenticatorSchema.collectionName, UserTotpAuthenticatorSchema.schemaInstance)
+		// 使用 secondaryPreferred 时，显式等待唯一索引建好再接收播放请求。
+		await mongoose.model(VideoWatchRecordSchema.collectionName, VideoWatchRecordSchema.schemaInstance).createIndexes()
 
 		console.info('MongoDB Cluster Connect successfully!\n')
 	} catch {
-		logging('ERROR', '创建数据库连接失败，请检查 MongoDB 地址、认证和 TLS 配置', undefined, undefined, { recordingLogs: false })
+		// 驱动异常可能包含连接凭据或重复键中的用户信息。
+		logging('ERROR', '连接 MongoDB 或初始化观看记录索引失败', undefined, undefined, { recordingLogs: false })
 		process.exit(1)
 	}
 }
@@ -140,7 +172,7 @@ export const connectMongoDBCluster = async (): Promise<void> => {
  * @param options 设置项
  * @returns 插入数据的状态和结果
  */
-export const insertData2MongoDB = async <T, P = DbPoolOptionsMarkerType>(data: T, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>): Promise< DbPoolResultsType<T & { _id: string }> > => {
+export const insertData2MongoDB = async <T, P = DbPoolOptionsMarkerType>(data: T, schema: Schema<T>, collectionName: string, options?: RetryableDbPoolOptions<T, P>): Promise< DbPoolResultsType<T & { _id: string }> > => {
 	try {
 		// 检查是否存在事务 session，如果存在，则设置 readPreference 为'primary'
 		if (options?.session) {
@@ -154,16 +186,22 @@ export const insertData2MongoDB = async <T, P = DbPoolOptionsMarkerType>(data: T
 		} else {
 			mongoModel = mongoose.model<T>(collectionName, schema)
 		}
-		mongoModel.createIndexes()
+		void mongoModel.createIndexes().catch(error => {
+			logging('ERROR', '创建数据库索引失败：', error, undefined, { recordingLogs: false })
+		})
 		const model = new mongoModel(data)
 		try {
-			const result = await model.save(options) as unknown as T & { _id: string }
+			// 兼容旧共通接口的字符串 _id 声明；实际返回 Mongoose 文档，需单独迁移接口类型。
+			// eslint-disable-next-line no-restricted-syntax
+			const result = await model.save(getMongoDBQueryOptions(options)) as unknown as T & { _id: string }
 			return { success: true, message: '数据插入成功', result: [result] }
 		} catch (error) {
+			if (options?.preserveError) { throw error }
 			logging('ERROR', '数据插入失败：', error, undefined, { recordingLogs: false })
 			throw { success: false, message: '数据插入失败', error }
 		}
 	} catch (error) {
+		if (options?.preserveError) { throw error }
 		logging('ERROR', 'insertData2MongoDB 发生错误', error, undefined, { recordingLogs: false })
 		throw { success: false, message: '数据插入失败，insertData2MongoDB 中发生错误：', error }
 	}
@@ -175,8 +213,8 @@ export const insertData2MongoDB = async <T, P = DbPoolOptionsMarkerType>(data: T
  * @param insertData - 要插入的数据
  * @param schema - MongoDB Schema 对象
  * @param collectionName - 数据即将插入的 MongoDB 集合的名字（输入单数名词会自动创建该名词的复数形式的集合名）
- * @param options - 设置项（注意：设置项将会传递给 mongoose 的 updateMany 函数，并且无法设置 upsert 无效，该参数将永远为 true）
- * @returns
+ * @param options 传给 updateOne 的数据库选项，upsert 固定为 true
+ * @returns 仅在 MongoDB 确认新插入一条记录时返回 success 为 true
  */
 export const insertIfNotExist = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, insertData: T, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>): Promise<UpdateResultType> => {
 	try {
@@ -197,10 +235,12 @@ export const insertIfNotExist = async <T, P = DbPoolOptionsMarkerType>(where: Qu
 			const acknowledged = insertIfNotExistResult.acknowledged
 			const matchedCount = insertIfNotExistResult.matchedCount
 			const modifiedCount = insertIfNotExistResult.modifiedCount
-			if (acknowledged && matchedCount === 1 && modifiedCount === 1) {
+			if (acknowledged && insertIfNotExistResult.upsertedCount === 1) {
 				return { success: true, message: '记录不存在则插入 - 数据插入成功', result: { acknowledged, matchedCount, modifiedCount } }
+			} else if (acknowledged && matchedCount === 1) {
+				return { success: false, message: '记录已存在', result: { acknowledged, matchedCount, modifiedCount } }
 			} else {
-				const warningMessage = '记录不存在则插入 - 尝试插入数据，但未匹配到数据，可能是因为数据已存在'
+				const warningMessage = '记录不存在则插入 - 数据库未确认插入记录'
 				logging('WARN', warningMessage, undefined, { where, insertData }, { recordingLogs: false })
 				return { success: false, message: warningMessage, result: { acknowledged, matchedCount, modifiedCount } }
 			}
@@ -268,7 +308,7 @@ type Pagination = {
 	/** 一页显示多少条 */
 	pageSize: number;
 }
-export const selectDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, select: SelectType<T>, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>, sort?: OrderByType<T>, pagination?: Pagination): Promise< DbPoolResultsType<T> > => {
+export const selectDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, select: SelectType<T>, schema: Schema<T>, collectionName: string, options?: RetryableDbPoolOptions<T, P>, sort?: OrderByType<T>, pagination?: Pagination): Promise< DbPoolResultsType<T> > => {
 	try {
 		// 检查是否存在事务 session，如果存在，则设置 readPreference 为'primary'
 		if (options?.session) {
@@ -299,16 +339,18 @@ export const selectDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(wher
 		try {
 			let result
 			if (options && 'populate' in options && options.populate) {
-				result = (await mongoModel.find(where, select, options).populate({ path: options.populate, strictPopulate: false }).sort(sort).skip(skip).limit(pageSize)).map(results => results.toObject({ virtuals: true }) as T)
+				result = (await mongoModel.find(where, select, getMongoDBQueryOptions(options)).populate({ path: options.populate, strictPopulate: false }).sort(sort).skip(skip).limit(pageSize)).map(results => results.toObject({ virtuals: true }) as T)
 			} else {
-				result = (await mongoModel.find(where, select, options).sort(sort).skip(skip).limit(pageSize)).map(results => results.toObject() as T)
+				result = (await mongoModel.find(where, select, getMongoDBQueryOptions(options)).sort(sort).skip(skip).limit(pageSize)).map(results => results.toObject() as T)
 			}
 			return { success: true, message: '数据查询成功', result }
 		} catch (error) {
+			if (options?.preserveError) { throw error }
 			logging('ERROR', '数据查询失败：', error, undefined, { recordingLogs: false })
 			throw { success: false, message: '数据查询失败', error }
 		}
 	} catch (error) {
+		if (options?.preserveError) { throw error }
 		logging('ERROR', 'selectDataFromMongoDB 发生错误', error, undefined, { recordingLogs: false })
 		throw { success: false, message: '数据查询失败，selectDataFromMongoDB 中发生错误：', error }
 	}
@@ -353,7 +395,7 @@ export const selectDataByAggregateFromMongoDB = async <T>(schema: Schema<T>, col
  * @param options 设置项
  * @returns 更新数据的结果
  */
-export const updateData4MongoDB = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, update: UpdateType<T>, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>): Promise<UpdateResultType> => {
+export const updateData4MongoDB = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, update: UpdateType<T>, schema: Schema<T>, collectionName: string, options?: RetryableDbPoolOptions<T, P>): Promise<UpdateResultType> => {
 	try {
 		// 检查是否存在事务 session，如果存在，则设置 readPreference 为'primary'
 		if (options?.session) {
@@ -368,7 +410,7 @@ export const updateData4MongoDB = async <T, P = DbPoolOptionsMarkerType>(where: 
 			mongoModel = mongoose.model<T>(collectionName, schema)
 		}
 		try {
-			const updateResult = await mongoModel.updateMany(where, { $set: update }, options)
+			const updateResult = await mongoModel.updateMany(where, { $set: update }, getMongoDBQueryOptions(options))
 			const acknowledged = updateResult.acknowledged
 			const matchedCount = updateResult.matchedCount
 			const modifiedCount = updateResult.modifiedCount
@@ -384,10 +426,12 @@ export const updateData4MongoDB = async <T, P = DbPoolOptionsMarkerType>(where: 
 				return { success: false, message: '尝试更新数据，但更新失败，可能是未匹配到数据', result: { acknowledged, matchedCount, modifiedCount } }
 			}
 		} catch (error) {
+			if (options?.preserveError) { throw error }
 			logging('ERROR', '数据更新失败：', error, { where, update }, { recordingLogs: false })
 			throw { success: false, message: '数据更新失败', error }
 		}
 	} catch (error) {
+		if (options?.preserveError) { throw error }
 		logging('ERROR', '数据更新失败，未知错误', error, undefined, { recordingLogs: false })
 		throw { success: false, message: '数据更新失败，updateData4MongoDB 中发生错误：', error }
 	}
@@ -403,7 +447,7 @@ export const updateData4MongoDB = async <T, P = DbPoolOptionsMarkerType>(where: 
  * @param upsert 如果没有找到，是否创建（默认会创建）
  * @returns 更新后的数据
  */
-export const findOneAndUpdateData4MongoDB = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, update: UpdateType<T>, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>, upsert: boolean = true): Promise< DbPoolResultType<T> > => {
+export const findOneAndUpdateData4MongoDB = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, update: UpdateType<T>, schema: Schema<T>, collectionName: string, options?: RetryableDbPoolOptions<T, P>, upsert: boolean = true): Promise< DbPoolResultType<T> > => {
 	try {
 		// 检查是否存在事务 session，如果存在，则设置 readPreference 为'primary'
 		if (options?.session) {
@@ -418,7 +462,7 @@ export const findOneAndUpdateData4MongoDB = async <T, P = DbPoolOptionsMarkerTyp
 			mongoModel = mongoose.model<T>(collectionName, schema)
 		}
 		try {
-			const updateResult = (await mongoModel.findOneAndUpdate(where, { $set: update }, { new: true, upsert, ...options }))?.toObject() as T
+			const updateResult = (await mongoModel.findOneAndUpdate(where, { $set: update }, { new: true, upsert, ...getMongoDBQueryOptions(options) }))?.toObject() as T
 
 			if (updateResult) {
 				return { success: true, message: '数据更新成功', result: updateResult }
@@ -427,12 +471,47 @@ export const findOneAndUpdateData4MongoDB = async <T, P = DbPoolOptionsMarkerTyp
 				return { success: false, message: '数据更新失败，没有找到返回结果' }
 			}
 		} catch (error) {
+			if (options?.preserveError) { throw error }
 			logging('ERROR', '数据更新失败：', error, { where, update }, { recordingLogs: false })
 			throw { success: false, message: '数据更新失败', error }
 		}
 	} catch (error) {
+		if (options?.preserveError) { throw error }
 		logging('ERROR', '数据更新失败，未知错误', error, undefined, { recordingLogs: false })
 		throw { success: false, message: '数据更新失败，findOneAndUpdateData4MongoDB 中发生错误：', error }
+	}
+}
+
+/**
+ * 使用更新操作符或更新管线原子更新一条现有记录，并返回更新后的数据。
+ * 与普通更新函数不同，这里不会再包装 $set，也不会在未匹配时插入记录。
+ * 事务调用应指定 preserveError，以便驱动识别原始错误并重试。
+ */
+export const findOneAndUpdateWithOperators4MongoDB = async <T, P = DbPoolOptionsMarkerType>(where: FilterQuery<T>, update: UpdateQuery<T> | UpdateWithAggregationPipeline, schema: Schema<T>, collectionName: string, options?: RetryableDbPoolOptions<T, P>): Promise<DbPoolResultType<T>> => {
+	try {
+		const mongoModel: Model<T> = mongoose.models[collectionName] ?? mongoose.model<T>(collectionName, schema)
+		const updated = await mongoModel.findOneAndUpdate(where, update, {
+			...getMongoDBQueryOptions(options), new: true, upsert: false,
+		})
+		if (!updated) { return { success: false, message: '未匹配到可更新的记录' } }
+		return { success: true, message: '数据原子更新成功', result: updated.toObject() as T }
+	} catch (error) {
+		if (options?.preserveError) { throw error }
+		logging('ERROR', '原子更新数据失败', error, undefined, { recordingLogs: false })
+		throw { success: false, message: '数据原子更新失败', error }
+	}
+}
+
+/** 统计符合条件的文档数；支持与其他读写操作使用同一个事务。 */
+export const countDataFromMongoDB = async <T, P = DbPoolOptionsMarkerType>(where: FilterQuery<T>, schema: Schema<T>, collectionName: string, options?: RetryableDbPoolOptions<T, P>): Promise<DbPoolResultType<number>> => {
+	try {
+		const mongoModel: Model<T> = mongoose.models[collectionName] ?? mongoose.model<T>(collectionName, schema)
+		const count = await mongoModel.countDocuments(where, getMongoDBQueryOptions(options))
+		return { success: true, message: '数据计数成功', result: count }
+	} catch (error) {
+		if (options?.preserveError) { throw error }
+		logging('ERROR', '统计数据失败', error, undefined, { recordingLogs: false })
+		throw { success: false, message: '数据计数失败', error }
 	}
 }
 
@@ -477,7 +556,7 @@ export const getNextSequenceValuePool = async (sequenceId: string, sequenceDefau
 					{ new: true, ...options },
 				)
 			}
-			if (sequenceDocument.sequenceValue !== undefined && !sequenceDocument.sequenceValue !== null) {
+			if (sequenceDocument.sequenceValue !== undefined) {
 				return { success: true, message: '自增 ID 查询成功', result: sequenceDocument.sequenceValue as number }
 			} else {
 				logging('ERROR', '自增 ID 查询结果为空：', undefined, undefined, { recordingLogs: false })
@@ -545,10 +624,10 @@ export const findOneAndPlusByMongodbId = async <T extends Record<string, unknown
  */
 export const isQueryResultsEmpty = (result: DbPoolResultsType<unknown>): boolean => {
 	try {
-		return !result || !result.success || !result.result || !Array.isArray(result.result) || result.result.length < 0;
+		return !result || !result.success || !result.result || !Array.isArray(result.result) || result.result.length < 0
 	} catch (error) {
-		logging('ERROR', '检查查询结果是否为空数组时发生错误', error, {  }, );
-		return true;
+		logging('ERROR', '检查查询结果是否为空数组时发生错误', error, { })
+		return true
 	}
 }
 
@@ -560,9 +639,9 @@ export const isQueryResultsEmpty = (result: DbPoolResultsType<unknown>): boolean
  */
 export const isQueryResultEmpty = (result: DbPoolResultType<unknown>): boolean => {
 	try {
-		return !result || !result.success || !result.result || !(typeof result.result === 'object') || Object.keys(result.result).length === 0;
+		return !result || !result.success || !result.result || !(typeof result.result === 'object') || Object.keys(result.result).length === 0
 	} catch (error) {
-		logging('ERROR', '检查查询结果是否为空对象时发生错误', error, {  }, );
-		return true;
+		logging('ERROR', '检查查询结果是否为空对象时发生错误', error, { })
+		return true
 	}
 }

@@ -86,18 +86,18 @@ MONGODB_TLS_KEY_BASE64="<完整未加密客户端私钥 PEM 文本的 Base64>"
 
 独立用户名密码变量现在使用原始值。如果旧部署曾手工对这些变量进行 URI 百分号编码，迁移时恢复为原始用户名密码；写在完整 URI 内的凭据仍需编码。
 
-无需新增 `MONGODB_TLS_ENABLED`：在 URI 中使用驱动原生的 `tls=true` 或 `tls=false`。
+## 启动检查
 
-以下配置会明确报错：
+以下配置会导致启动失败。
 
-- 缺少 `MONGODB_URI`。
-- URI 中包含 `tlsCAFile`、`tlsCertificateKeyFile`、`tlsCertificateKeyFilePassword` 或 `tlsCRLFile`，包括大小写或百分号编码的写法。
+- 缺少 `MONGODB_URI`，或 URI 路径中没有数据库名称。
+- URI 中包含证书或私钥文件路径、证书内容或私钥口令。参数名忽略大小写，并按 URL 规则解码。
 - 未显式设置 `tls=false` 或 `ssl=false`，且客户端证书与私钥只提供其中一个。
 
 URI 格式、TLS 参数和认证机制由 MongoDB 驱动校验；解码后的 PEM 内容由 TLS 实现处理。
 
-原实现会在 SRV 缺少 CA 时自动跳过证书校验；新实现取消此行为。使用有效公有证书的连接继续使用系统信任库。旧自签 TLS 部署需提供 CA；内网无 TLS 使用 `tls=false`。不会自动降级到明文连接。
+启用 TLS 后，驱动校验服务端证书和主机名。使用受信任的公有证书时无需额外配置 CA。私有 CA 使用 `MONGODB_TLS_CA_BASE64`。内网关闭 TLS 时在 URI 中设置 `tls=false`。
 
-连接配置直接位于 `src/dbPool/DbClusterPool.ts` 的 `connectMongoDBCluster` 中。连接失败时记录配置问题或通用连接失败信息，不记录原始 URI、密码、证书或驱动错误对象。
+连接成功后，`connectMongoDBCluster` 会等待观看记录的唯一索引创建完成。升级前检查数据库账号的建索引权限，以及历史记录中 `UUID`、`videoId`、`watchDate` 组合是否重复。连接或索引初始化失败时进程以状态码 1 退出，日志不输出连接串、证书和原始驱动异常。
 
 参考：[MongoDB URI](https://www.mongodb.com/docs/manual/reference/connection-string-formats/)、[Node.js TLS 配置](https://www.mongodb.com/docs/drivers/node/current/security/tls/)、[Kubernetes SRV 记录](https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/#srv-records)。

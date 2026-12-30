@@ -3,7 +3,7 @@ import { Schema } from 'mongoose'
 /**
  * 视频播放记录数据（用于统计播放量，一人一天看一个视频不管看多少次都只加一次播放量）
  */
-export class VideoWatchRecordSchemaFactory {
+class VideoWatchRecordSchemaFactory {
 	/** MongoDB Schema */
 	schema = {
 		/** 用户的 UUID - 非空 */
@@ -12,7 +12,9 @@ export class VideoWatchRecordSchemaFactory {
 		uid: { type: Number, required: true, index: true },
 		/** 视频 ID (KVID) - 非空 */
 		videoId: { type: Number, required: true, index: true },
-		/** 观看日期 - 非空 */
+		/** 服务器本地观看日期（YYYY-MM-DD）- 非空 */
+		watchDate: { type: String, required: true },
+		/** 观看时间（毫秒时间戳）- 非空 */
 		watchDateTime: { type: Number, required: true, index: true },
 		/** 系统专用字段-创建时间 - 非空 */
 		createDateTime: { type: Number, required: true },
