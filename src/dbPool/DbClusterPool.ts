@@ -7,6 +7,7 @@ import { UserTotpAuthenticatorSchema } from './schema/UserSchema.js'
 import { RemovedVideoSchema, VideoSchema } from './schema/VideoSchema.js'
 import { VideoVoteSchema } from './schema/VideoVoteSchema.js'
 import { RemovedVideoCommentSchema, VideoCommentSchema, VideoCommentVoteSchema } from './schema/VideoCommentSchema.js'
+import { VideoWatchRecordSchema } from './schema/VideoWatchRecordSchema.js'
 import { logging } from '../service/loggingService.js'
 
 /**
@@ -18,77 +19,102 @@ export type DbPoolOptions =
 	| { session?: never; readPreference?: ReadPreferenceMode }
 
 /**
- * 连接 MongoDB 复制集，这个方法应当在系统初始化时调用
+ * 连接 MongoDB，并在接收请求前完成所需的索引初始化。
+ * @returns 连接及索引初始化完成后结束，失败时以状态码 1 退出。
  */
 export const connectMongoDBCluster = async (): Promise<void> => {
 	try {
-		const databaseProtocol = process.env.MONGODB_PROTOCOL
-		const databaseHost = process.env.MONGODB_CLUSTER_HOST
-		const databaseTlsCa = process.env.MONGODB_TLS_CA_BASE64 ? Buffer.from(process.env.MONGODB_TLS_CA_BASE64, 'base64').toString('utf-8') : ''
-		const databaseTlsCert = process.env.MONGODB_TLS_CERT_BASE64 ? Buffer.from(process.env.MONGODB_TLS_CERT_BASE64, 'base64').toString('utf-8') : ''
-		const databaseTlsKey = process.env.MONGODB_TLS_KEY_BASE64 ? Buffer.from(process.env.MONGODB_TLS_KEY_BASE64, 'base64').toString('utf-8') : ''
-		const databaseName = process.env.MONGODB_NAME
+		const databaseUri = process.env.MONGODB_URI?.trim()
 		const databaseUsername = process.env.MONGODB_USERNAME
 		const databasePassword = process.env.MONGODB_PASSWORD
-
-		if (!databaseHost) {
-			logging('ERROR', '创建数据库连接失败， databaseHost 为空', undefined, undefined, { recordingLogs: false })
-			process.exit()
-		}
-		if (!databaseName) {
-			logging('ERROR', '创建数据库连接失败， databaseName 为空', undefined, undefined, { recordingLogs: false })
-			process.exit()
-		}
-		if (!databaseUsername) {
-			logging('ERROR', '创建数据库连接失败， databaseUsername 为空', undefined, undefined, { recordingLogs: false })
-			process.exit()
-		}
-		if (!databasePassword) {
-			logging('ERROR', '创建数据库连接失败， databasePassword 为空', undefined, undefined, { recordingLogs: false })
-			process.exit()
+		if (!databaseUri) {
+			logging('ERROR', '创建数据库连接失败，MONGODB_URI 为空', undefined, undefined, { recordingLogs: false })
+			process.exit(1)
 		}
 
-		const protocol = databaseProtocol === 'mongodb+srv' ? 'mongodb+srv' : 'mongodb'
-		const mongoURL = `${protocol}://${databaseUsername}:${databasePassword}@${databaseHost}/${databaseName}?authSource=admin`
+		// 保留必填库名检查，防止驱动回退到默认的 test 库并在其中创建索引。
+		const databasePath = databaseUri.match(/^mongodb(?:\+srv)?:\/\/[^/?#]+\/([^/?#]+)(?:\?|$)/)?.[1]
+		const databaseName = decodeURIComponent(databasePath ?? '').trim()
+		if (!databaseName || databaseName === '.' || databaseName === '..') {
+			logging('ERROR', '创建数据库连接失败，MONGODB_URI 必须包含数据库名称', undefined, undefined, { recordingLogs: false })
+			process.exit(1)
+		}
 
+		// 驱动不区分参数名的大小写，参数值保持原样。
+		const query = databaseUri.includes('?') ? databaseUri.slice(databaseUri.indexOf('?') + 1) : ''
+		const uriParameters = new Map<string, string>()
+		for (const [name, value] of new URLSearchParams(query)) {
+			uriParameters.set(name.toLowerCase(), value)
+		}
+
+		// 证书只接受环境变量中的 Base64 文本，禁止通过 URI 传入文件路径或证书内容。
+		const certificateParameters = [
+			'tlscafile', 'tlscertificatekeyfile', 'tlscertificatekeyfilepassword', 'tlscrlfile',
+			'ca', 'cert', 'key', 'pfx', 'passphrase', 'crl', 'securecontext',
+		]
+		if (certificateParameters.some(name => uriParameters.has(name))) {
+			logging('ERROR', '创建数据库连接失败，MongoDB 证书和私钥仅支持 Base64 环境变量', undefined, undefined, { recordingLogs: false })
+			process.exit(1)
+		}
+
+		// TLS 由 URI 控制。启用后始终校验服务端证书和主机名。
 		const connectionOptions: mongoose.ConnectOptions = {
-			readPreference: ReadPreferenceMode.secondaryPreferred, // 普通读取默认优先使用副本节点。
 			tlsAllowInvalidCertificates: false,
+			tlsAllowInvalidHostnames: false,
+		}
+		// 保留原有的读偏好，URI 显式指定时交给驱动处理。
+		if (!uriParameters.has('readpreference')) {
+			connectionOptions.readPreference = ReadPreferenceMode.secondaryPreferred
 		}
 
-		if (databaseTlsCa && databaseTlsCert && databaseTlsKey) {
-			connectionOptions.tls = true
-			connectionOptions.ca = databaseTlsCa
-			connectionOptions.cert = databaseTlsCert
-			connectionOptions.key = databaseTlsKey
+		// 独立凭据整组覆盖 URI 凭据，直接传递原始值，避免密码中的特殊字符被当作 URL 分隔符。
+		if (databaseUsername !== undefined || databasePassword !== undefined) {
+			connectionOptions.auth = { username: databaseUsername, password: databasePassword }
 		}
 
-		try {
-			mongoose.set('strictQuery', true) // 设为 true 的话，如果在查询时传入了 schema 定义的字段以外的字段，则会忽略这些字段
-			await mongoose.connect(mongoURL, connectionOptions)
+		// 显式关闭 TLS 时忽略证书。私有 CA 可单独提供，双向认证需同时提供客户端证书和私钥。
+		const tlsDisabled = uriParameters.get('tls') === 'false' || uriParameters.get('ssl') === 'false'
+		if (!tlsDisabled) {
+			const databaseTlsCa = process.env.MONGODB_TLS_CA_BASE64
+			const databaseTlsCert = process.env.MONGODB_TLS_CERT_BASE64
+			const databaseTlsKey = process.env.MONGODB_TLS_KEY_BASE64
+			if (Boolean(databaseTlsCert) !== Boolean(databaseTlsKey)) {
+				logging('ERROR', '创建数据库连接失败，MONGODB_TLS_CERT_BASE64 和 MONGODB_TLS_KEY_BASE64 必须同时提供', undefined, undefined, { recordingLogs: false })
+				process.exit(1)
+			}
 
-			// 在此处放置需要提前注册的 Model
-			// 用户 TOTP 认证集合需要提前注册，否则执行事务时会出错。
-			mongoose.model(UserTotpAuthenticatorSchema.collectionName, UserTotpAuthenticatorSchema.schemaInstance)
-			// 默认优先读副本，Mongoose 会跳过自动建索引。接收赞踩请求前要显式建好每人每条目标的唯一索引。
-			await mongoose.model(VideoCommentVoteSchema.collectionName, VideoCommentVoteSchema.schemaInstance).createIndexes()
-			await mongoose.model(VideoVoteSchema.collectionName, VideoVoteSchema.schemaInstance).createIndexes()
-			// 删除事务同时写原表和归档表，预先建好两边的索引，避免首次归档遇到建索引的写冲突。
-			await mongoose.model(VideoCommentSchema.collectionName, VideoCommentSchema.schemaInstance).createIndexes()
-			await mongoose.model(RemovedVideoCommentSchema.collectionName, RemovedVideoCommentSchema.schemaInstance).createIndexes()
-			await mongoose.model(VideoSchema.collectionName, VideoSchema.schemaInstance).createIndexes()
-			await mongoose.model(RemovedVideoSchema.collectionName, RemovedVideoSchema.schemaInstance).createIndexes()
-			// 提前建好收藏夹的唯一索引，避免首次创建收藏夹的事务与建索引同时创建集合。
-			await mongoose.model(FavoritesSchema.collectionName, FavoritesSchema.schemaInstance).createIndexes()
-
-			console.info('MongoDB Cluster Connect successfully!\n')
-		} catch (error) {
-			logging('ERROR', '创建数据库连接失败：', error, undefined, { recordingLogs: false })
-			process.exit()
+			if (databaseTlsCa) {
+				connectionOptions.ca = Buffer.from(databaseTlsCa, 'base64').toString('utf8')
+			}
+			if (databaseTlsCert && databaseTlsKey) {
+				connectionOptions.cert = Buffer.from(databaseTlsCert, 'base64').toString('utf8')
+				connectionOptions.key = Buffer.from(databaseTlsKey, 'base64').toString('utf8')
+			}
 		}
-	} catch (error) {
-		logging('ERROR', '创建数据库连接失败：connectMongoDBCluster 意外终止：', error, undefined, { recordingLogs: false })
-		process.exit()
+
+		mongoose.set('strictQuery', true) // 查询时忽略 schema 中没有定义的字段。
+		await mongoose.connect(databaseUri, connectionOptions)
+
+		// 用户 TOTP 认证集合需要提前注册，否则执行事务时会出错。
+		mongoose.model(UserTotpAuthenticatorSchema.collectionName, UserTotpAuthenticatorSchema.schemaInstance)
+		// 使用 secondaryPreferred 时，显式等待唯一索引建好再接收播放请求。
+		await mongoose.model(VideoWatchRecordSchema.collectionName, VideoWatchRecordSchema.schemaInstance).createIndexes()
+		// 默认优先读副本，Mongoose 会跳过自动建索引。接收赞踩请求前要显式建好每人每条目标的唯一索引。
+		await mongoose.model(VideoCommentVoteSchema.collectionName, VideoCommentVoteSchema.schemaInstance).createIndexes()
+		await mongoose.model(VideoVoteSchema.collectionName, VideoVoteSchema.schemaInstance).createIndexes()
+		// 删除事务同时写原表和归档表，预先建好两边的索引，避免首次归档遇到建索引的写冲突。
+		await mongoose.model(VideoCommentSchema.collectionName, VideoCommentSchema.schemaInstance).createIndexes()
+		await mongoose.model(RemovedVideoCommentSchema.collectionName, RemovedVideoCommentSchema.schemaInstance).createIndexes()
+		await mongoose.model(VideoSchema.collectionName, VideoSchema.schemaInstance).createIndexes()
+		await mongoose.model(RemovedVideoSchema.collectionName, RemovedVideoSchema.schemaInstance).createIndexes()
+		// 提前建好收藏夹的唯一索引，避免首次创建收藏夹的事务与建索引同时创建集合。
+		await mongoose.model(FavoritesSchema.collectionName, FavoritesSchema.schemaInstance).createIndexes()
+
+		console.info('MongoDB Cluster Connect successfully!\n')
+	} catch {
+		// 驱动异常可能包含连接凭据或重复键中的用户信息。
+		logging('ERROR', '连接 MongoDB 或初始化索引失败', undefined, undefined, { recordingLogs: false })
+		process.exit(1)
 	}
 }
 
