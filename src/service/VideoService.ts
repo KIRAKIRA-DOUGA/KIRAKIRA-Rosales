@@ -7,7 +7,7 @@ import { generateSecureRandomString } from '../common/RandomTool.js'
 import { isPositiveSafeInteger } from '../common/ValidTool.js'
 import { CreateOrUpdateBrowsingHistoryRequestDto } from '../controller/BrowsingHistoryControllerDto.js'
 import { ApprovePendingReviewVideoRequestDto, ApprovePendingReviewVideoResponseDto, CheckVideoBlockedByKvidResponseDto, CheckVideoExistRequestDto, CheckVideoExistResponseDto, DeleteVideoRequestDto, DeleteVideoResponseDto, GetVideoByKvidRequestDto, GetVideoByKvidResponseDto, GetVideoByUidRequestDto, GetVideoByUidResponseDto, GetVideoCoverUploadSignedUrlResponseDto, GetVideoFileTusEndpointRequestDto, PendingReviewVideoResponseDto, SearchVideoByKeywordRequestDto, SearchVideoByKeywordResponseDto, SearchVideoByVideoTagIdRequestDto, SearchVideoByVideoTagIdResponseDto, ThumbVideoResponseDto, UploadVideoRequestDto, UploadVideoResponseDto, VideoPartDto } from '../controller/VideoControllerDto.js'
-import { countDataFromMongoDB, deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB, insertIfNotExist } from '../dbPool/DbClusterPool.js'
+import { countDataFromMongoDB, deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { QueryType, SelectType, UpdateType } from '../dbPool/DbClusterPoolTypes.js'
 import { VideoTagSchema } from '../dbPool/schema/VideoTagSchema.js'
 import { RemovedVideoSchema, VideoSchema } from '../dbPool/schema/VideoSchema.js'
@@ -508,7 +508,7 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 					return { success: false, message: '视频页 - 保存浏览历史失败，请稍后重试', isBlocked: false, isBlockedByOther, isHidden }
 				}
 
-				// 9. 用唯一索引按用户、视频和日期去重，首次插入观看记录时才增加播放量。
+				// 9. 同一用户每天首次打开这个视频时，播放量才加一。
 				try {
 					const watchTime = new Date()
 					const uid = await getUserUid(selectorUuid)
@@ -523,18 +523,24 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 					const watchDate = `${year}-${month}-${day}`
 					const { collectionName, schemaInstance } = VideoWatchRecordSchema
 					type VideoWatchRecord = InferSchemaType<typeof schemaInstance>
-					const watchWhere = { UUID: selectorUuid, videoId, watchDate } satisfies QueryType<VideoWatchRecord>
-					const watchRecord: VideoWatchRecord = {
-						...watchWhere,
+					const watchWhere: QueryType<VideoWatchRecord> = { UUID: selectorUuid, videoId }
+					// 同一天刷新保留首次观看时间，跨午夜才到达的旧请求也不能把日期改回昨天。
+					const firstWatchTime = { $cond: [{ $lt: ['$watchDate', watchDate] }, watchDateTime, '$watchDateTime'] }
+					const watchUpdate = [{ $set: {
 						uid,
-						watchDateTime,
-						createDateTime: watchDateTime,
-						createBy: selectorUuid,
-						editDateTime: watchDateTime,
-						editBy: selectorUuid,
-					}
-					const watchRecordInsertResult = await insertIfNotExist(watchWhere, watchRecord, schemaInstance, collectionName)
-					if (watchRecordInsertResult.success) {
+						watchDate: { $max: ['$watchDate', watchDate] },
+						watchDateTime: firstWatchTime,
+						createDateTime: { $ifNull: ['$createDateTime', watchDateTime] },
+						createBy: '$UUID',
+						editDateTime: firstWatchTime,
+						editBy: '$UUID',
+					} }]
+					// 原子更新并返回旧日期，并发请求中只有首次插入或推进日期的那一次会增加播放量。
+					const previousWatch = await findOneAndUpdateData4MongoDB<VideoWatchRecord>(
+						watchWhere, watchUpdate, schemaInstance, collectionName,
+						{ upsert: true, returnDocument: 'before', projection: { _id: 0, watchDate: 1 } },
+					)
+					if (previousWatch.success && (!previousWatch.result || previousWatch.result.watchDate < watchDate)) {
 						const updated = await findOneAndUpdateData4MongoDB(
 							{ videoId, pendingReview: false }, { $inc: { watchedCount: 1 } }, videoSchemaInstance, videoCollectionName,
 						)

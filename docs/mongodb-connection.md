@@ -98,6 +98,8 @@ URI 格式、TLS 参数和认证机制由 MongoDB 驱动校验；解码后的 PE
 
 启用 TLS 后，驱动校验服务端证书和主机名。使用受信任的公有证书时无需额外配置 CA。私有 CA 使用 `MONGODB_TLS_CA_BASE64`。内网关闭 TLS 时在 URI 中设置 `tls=false`。
 
-连接成功后，`connectMongoDBCluster` 会等待观看记录的唯一索引创建完成。升级前检查数据库账号的建索引权限，以及历史记录中 `UUID`、`videoId`、`watchDate` 组合是否重复。连接或索引初始化失败时进程以状态码 1 退出，日志不输出连接串、证书和原始驱动异常。
+连接成功后，`connectMongoDBCluster` 会等待观看记录的 `(UUID, videoId)` 唯一索引创建完成。每个用户对每个视频只保留一条记录，按服务器本地日期更新。集群各实例应使用相同的时区。
+
+升级前检查数据库账号的建索引权限。首次部署 #119 到 `develop` 时，按[部署脚本](../migrations/pr-119.mjs)的说明停写、备份并清理旧集合，再启动新版后端。生产环境执行普通迁移命令，无需清空集合。连接或索引初始化失败时进程以状态码 1 退出，日志不输出连接串、证书和原始驱动异常。
 
 参考：[MongoDB URI](https://www.mongodb.com/docs/manual/reference/connection-string-formats/)、[Node.js TLS 配置](https://www.mongodb.com/docs/drivers/node/current/security/tls/)、[Kubernetes SRV 记录](https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/#srv-records)。

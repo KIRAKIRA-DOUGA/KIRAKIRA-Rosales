@@ -1,5 +1,5 @@
 /**
- * PR #119　动态分组账号与封面、赞踩、旧用户名、邮箱验证码和视频标签数据迁移
+ * PR #119　动态分组账号与封面、评论赞踩、旧用户名、邮箱验证码、视频标签及开发环境视频数据重建
  *
  * develop 和 production 分别执行一次。
  * 1. 准备本版本的镜像。从源码运行时，在项目根目录依次执行 npm ci 和 npm run build。
@@ -13,7 +13,10 @@
  *    外链、自定义域名或来源不明的封面需要人工核对。通过官方渠道重传并把图片 ID 填回该记录的 customCover，
  *    或由管理员确认清除封面后置为空字符串。脚本不会下载外链或清除原图。
  *    存在非空封面时，设置本环境的 CF_IMAGES_ENDPOINT_URL 和可读取图片详情的 CF_IMAGES_TOKEN。
- *    再次运行清单命令可检查图片是否就绪。然后运行 node migrations/pr-119.mjs。
+ *    再次运行清单命令可检查图片是否就绪。核对连接指向的环境后执行对应的命令。
+ *    develop 先确认已备份以下三个旧集合，迁移账号有列出集合、查看索引和删除这些集合的权限。
+ *    develop（SERVER_ENV 为 dev 或 stg）：node migrations/pr-119.mjs --reset-dev-video-data
+ *    production：node migrations/pr-119.mjs
  *    使用同一环境的 ELASTICSEARCH_CLUSTER_HOST、
  *    ELASTICSEARCH_ADMIN_USERNAME 和 ELASTICSEARCH_ADMIN_PASSWORD 运行 node migrations/pr-119.mjs --search。
  *    集群使用私有 CA 时，通过 NODE_EXTRA_CA_CERTS 提供 CA 证书路径。
@@ -21,8 +24,13 @@
  *    归档表的索引。若唯一索引报告重复键，先核对重复记录。前后端均已就绪后恢复写入。
  *    四个评论赞踩接口都接收 { videoId, commentRoute }，例如 { videoId: 13, commentRoute: '13.2' }。
  *
- * 各项分别记录完成状态。中断时保持暂停，重跑同一条命令即可继续。视频仍按最后一次有效操作
- * 合并到 video-votes，保留旧集合。已迁移的视频明细只移除多余的 uid 字段。
+ * 各项分别记录完成状态。中断时保持暂停，重跑同一条命令即可继续。
+ * 仅 develop 首次执行 --reset-dev-video-data 时删除 video-upvotes、video-downvotes 和旧版 video-watch-records。
+ * 已有 (UUID, videoId) 唯一索引的观看记录及已有的 video-votes 均保留。
+ * 新版启动时建立 video-votes 和 video-watch-records 及各自的唯一索引，不导入旧视频赞踩或观看记录。
+ * 保留 videos.watchedCount 和浏览历史。重建当天，重建前已观看的用户再次打开同一视频可能多计一次。
+ * 核对观看记录的 (UUID, videoId) 唯一索引后再恢复访问。回退时停写，从备份恢复上述三个旧集合及索引，
+ * 并移除 schema-migrations 中的 reset-dev-video-collections-pr119 完成标记，以便再次升级。生产环境无需清空集合。
  * 首次迁移评论时，从旧点赞表和点踩表取每人最后一条有效记录，时间相同取较大的原记录 ID。
  * 已完成旧版评论单表迁移时，只读 video-comment-votes 的当前状态，避免重新导入已经取消的赞踩。
  * 用原评论的 _id 找到 commentRoute，跳过已删除的评论和旧双表中视频错配的记录。新版使用
@@ -66,7 +74,6 @@ import { pathToFileURL } from 'node:url'
 import { Client } from '@elastic/elasticsearch'
 import mongoose from 'mongoose'
 import { VideoCommentVoteSchema } from '../dist/dbPool/schema/VideoCommentSchema.js'
-import { VideoVoteSchema } from '../dist/dbPool/schema/VideoVoteSchema.js'
 import { VideoDocument } from '../dist/elasticsearchPool/template/VideoDocument.js'
 
 function legacyCommentVotes(direction) {
@@ -202,40 +209,28 @@ async function removeCommentVoteRecountFields(db) {
 	return changed
 }
 
-function legacyVideoVotes(direction, timeField) {
-	return [
-		{ $match: { invalidFlag: false } },
-		{ $project: { videoId: 1, UUID: 1, direction: { $literal: direction }, editDateTime: { $ifNull: ['$editDateTime', timeField] } } },
-	]
-}
-
 /**
- * 暂停视频赞踩写入后合并旧记录，同一用户只保留最后一次有效选择。
- * @param db 目标业务数据库
- * @returns 本次是否执行了迁移
+ * 一次性删除仅在 develop 使用的三个旧集合，新版启动时会创建视频赞踩和观看记录集合。
+ * @param db 已暂停读写的开发环境业务库
+ * @returns 本次是否执行了清理
  */
-export async function migrateVideoVotes(db) {
+async function resetDevVideoCollections(db) {
 	const migrations = db.collection('schema-migrations')
-	const migrationId = 'video-vote-uuid-v2'
+	const migrationId = 'reset-dev-video-collections-pr119'
 	if (await migrations.findOne({ _id: migrationId })) {
 		return false
 	}
-	const { collectionName, schemaInstance } = VideoVoteSchema
-	for (const [keys, options] of schemaInstance.indexes()) {
-		await db.collection(collectionName).createIndex(keys, options)
-	}
-	if (await migrations.findOne({ _id: 'single-video-vote-v1' })) {
-		await db.collection(collectionName).updateMany({ uid: { $exists: true } }, { $unset: { uid: '' } })
-	} else {
-		await db.collection('video-upvotes').aggregate([
-			...legacyVideoVotes('upvote', '$upvoteTime'),
-			{ $unionWith: { coll: 'video-downvotes', pipeline: legacyVideoVotes('downvote', '$downvoteTime') } },
-			{ $sort: { editDateTime: -1, _id: -1, direction: 1 } },
-			{ $group: { _id: { videoId: '$videoId', UUID: '$UUID' }, vote: { $first: '$$ROOT' } } },
-			{ $replaceWith: '$vote' },
-			{ $unset: '_id' },
-			{ $merge: { into: collectionName, on: ['videoId', 'UUID'], whenMatched: 'replace', whenNotMatched: 'insert' } },
-		], { allowDiskUse: true }).toArray()
+	const oldCollections = ['video-upvotes', 'video-downvotes', 'video-watch-records']
+	const existing = await db.listCollections({ name: { $in: oldCollections } }, { nameOnly: true }).toArray()
+	for (const { name } of existing) {
+		// 如果新版已先启动，保留它写入的观看记录。
+		if (name === 'video-watch-records') {
+			const indexes = await db.collection(name).indexes()
+			if (indexes.some(index => index.unique && isDeepStrictEqual(index.key, { UUID: 1, videoId: 1 }))) {
+				continue
+			}
+		}
+		await db.dropCollection(name)
 	}
 	await migrations.insertOne({ _id: migrationId, completedAt: new Date() })
 	return true
@@ -609,7 +604,14 @@ async function removeIndexedVideoTagsAndCategory() {
 	}
 }
 
-async function migrateMongoDB(listFeedGroupCovers = false) {
+/**
+ * 根据部署命令核对封面或执行本次 MongoDB 迁移。
+ * @param mode 可选的封面清单或开发环境重建参数
+ */
+async function migrateMongoDB(mode) {
+	if (mode === '--reset-dev-video-data' && !['dev', 'stg'].includes(process.env.SERVER_ENV)) {
+		throw new Error('仅 SERVER_ENV 为 dev 或 stg 时允许重建开发环境的视频数据')
+	}
 	const uri = process.env.COMMENT_VOTE_MIGRATION_URI
 	const database = process.env.MONGODB_NAME
 	if (!uri || !database || ['admin', 'local', 'config'].includes(database)) {
@@ -619,7 +621,7 @@ async function migrateMongoDB(listFeedGroupCovers = false) {
 	try {
 		await client.connect()
 		const db = client.db(database)
-		if (listFeedGroupCovers) {
+		if (mode === '--list-feed-group-covers') {
 			console.info(database, '待迁移的动态分组封面引用数', await migrateFeedGroupCovers(db, true))
 			return
 		}
@@ -631,11 +633,13 @@ async function migrateMongoDB(listFeedGroupCovers = false) {
 		const commentsChanged = await migrateCommentVotes(db)
 		console.info(database, commentsChanged ? '评论赞踩记录迁移完成' : '评论赞踩记录已迁移')
 		console.info(database, '本次移除旧计数字段的评论及已删除评论数', await removeCommentVoteRecountFields(db))
-		const videosChanged = await migrateVideoVotes(db)
-		console.info(database, videosChanged ? '视频赞踩记录迁移完成' : '视频赞踩记录已迁移')
 		console.info(database, '本次替换旧用户名数量', await migratePrivateUsernames(db))
 		console.info(database, '本次补齐校验计数日期的邮箱验证码记录数', await migrateEmailVerifierAttemptDates(db))
 		console.info(database, '本次改为仅保存标签 ID 的视频及归档视频数', await migrateVideoTags(db))
+		if (mode === '--reset-dev-video-data') {
+			const reset = await resetDevVideoCollections(db)
+			console.info(database, reset ? '开发环境旧视频赞踩和观看记录清理完成' : '已清理过，保留新版视频赞踩和观看记录')
+		}
 	} finally {
 		await client.close()
 	}
@@ -644,11 +648,11 @@ async function migrateMongoDB(listFeedGroupCovers = false) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
 	if (process.argv.length === 2) {
 		await migrateMongoDB()
-	} else if (process.argv.length === 3 && process.argv[2] === '--list-feed-group-covers') {
-		await migrateMongoDB(true)
+	} else if (process.argv.length === 3 && ['--list-feed-group-covers', '--reset-dev-video-data'].includes(process.argv[2])) {
+		await migrateMongoDB(process.argv[2])
 	} else if (process.argv.length === 3 && process.argv[2] === '--search') {
 		await removeIndexedVideoTagsAndCategory()
 	} else {
-		throw new Error('用法：node migrations/pr-119.mjs [--list-feed-group-covers | --search]')
+		throw new Error('用法：node migrations/pr-119.mjs [--list-feed-group-covers | --reset-dev-video-data | --search]')
 	}
 }
