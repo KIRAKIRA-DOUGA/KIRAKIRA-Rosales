@@ -30,7 +30,7 @@ function loadPool(mongoose, env = {}, logging = () => {}) {
 			VideoWatchRecordSchema: { collectionName: 'video-watch-record', schemaInstance: {} },
 		},
 		'../service/loggingService.js': { logging },
-	}, { process: { env, exit(code) { throw new Error(`Unexpected exit: ${code}`); } } });
+	}, { URLSearchParams, process: { env, exit(code) { throw new Error(`Unexpected exit: ${code}`); } } });
 }
 
 test('failed log persistence is handled without retrying or terminating the process', async () => {
@@ -123,9 +123,7 @@ async function captureMongoConnection(extraEnv = {}, createWatchIndexes = async 
 		},
 		async connect(uri, options) { connection = { uri, options }; },
 	}, {
-		MONGODB_PROTOCOL: 'mongodb+srv',
-		MONGODB_CLUSTER_HOST: 'db.example.invalid',
-		MONGODB_NAME: 'audit',
+		MONGODB_URI: 'mongodb+srv://db.example.invalid/audit?authSource=admin',
 		MONGODB_USERNAME: 'audit',
 		MONGODB_PASSWORD: 'placeholder',
 		...extraEnv,
@@ -168,15 +166,16 @@ test('MongoDB custom CA and client certificate configuration is preserved', asyn
 		MONGODB_TLS_CERT_BASE64: encode('client certificate'),
 		MONGODB_TLS_KEY_BASE64: encode('client key'),
 	});
-	assert.equal(options.tls, true);
+	const client = new MongoClient(uri, options);
+	assert.equal(client.options.tls, true);
 	assert.equal(options.ca, 'custom CA');
 	assert.equal(options.cert, 'client certificate');
 	assert.equal(options.key, 'client key');
-	assert.equal(new MongoClient(uri, options).options.rejectUnauthorized, true);
+	assert.equal(client.options.rejectUnauthorized, true);
 });
 
 test('the existing non-SRV transport configuration is preserved', async () => {
-	const { uri, options } = await captureMongoConnection({ MONGODB_PROTOCOL: 'mongodb' });
+	const { uri, options } = await captureMongoConnection({ MONGODB_URI: 'mongodb://db.example.invalid/audit?authSource=admin' });
 	const client = new MongoClient(uri, options);
 	assert.equal(client.options.tls, undefined);
 	assert.equal(client.options.rejectUnauthorized, true);
