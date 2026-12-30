@@ -88,19 +88,19 @@ export const connectMongoDBCluster = async (): Promise<void> => {
 
 		if (!databaseHost) {
 			logging('ERROR', '创建数据库连接失败， databaseHost 为空', undefined, undefined, { recordingLogs: false })
-			process.exit()
+			process.exit(1)
 		}
 		if (!databaseName) {
 			logging('ERROR', '创建数据库连接失败， databaseName 为空', undefined, undefined, { recordingLogs: false })
-			process.exit()
+			process.exit(1)
 		}
 		if (!databaseUsername) {
 			logging('ERROR', '创建数据库连接失败， databaseUsername 为空', undefined, undefined, { recordingLogs: false })
-			process.exit()
+			process.exit(1)
 		}
 		if (!databasePassword) {
 			logging('ERROR', '创建数据库连接失败， databasePassword 为空', undefined, undefined, { recordingLogs: false })
-			process.exit()
+			process.exit(1)
 		}
 
 		const protocol = databaseProtocol === 'mongodb+srv' ? 'mongodb+srv' : 'mongodb'
@@ -132,12 +132,12 @@ export const connectMongoDBCluster = async (): Promise<void> => {
 
 			console.info('MongoDB Cluster Connect successfully!\n')
 		} catch (error) {
-			logging('ERROR', '创建数据库连接失败：', error, undefined, { recordingLogs: false })
-			process.exit()
+			logging('ERROR', '连接 MongoDB 或初始化索引失败：', error, undefined, { recordingLogs: false })
+			process.exit(1)
 		}
 	} catch (error) {
 		logging('ERROR', '创建数据库连接失败：connectMongoDBCluster 意外终止：', error, undefined, { recordingLogs: false })
-		process.exit()
+		process.exit(1)
 	}
 }
 
