@@ -520,8 +520,8 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 						editDateTime: watchDateTime,
 						editBy: selectorUuid,
 					}
-					const inserted = await insertIfNotExist(watchWhere, watchRecord, schemaInstance, collectionName)
-					if (inserted.success) {
+					const watchRecordInsertResult = await insertIfNotExist(watchWhere, watchRecord, schemaInstance, collectionName)
+					if (watchRecordInsertResult.success) {
 						const updated = await findOneAndUpdateWithOperators4MongoDB(
 							{ videoId, pendingReview: false }, { $inc: { watchedCount: 1 } }, videoSchemaInstance, videoCollectionName,
 						)
