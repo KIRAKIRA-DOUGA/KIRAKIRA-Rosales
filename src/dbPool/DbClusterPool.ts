@@ -9,7 +9,10 @@ import { VideoVoteSchema } from './schema/VideoVoteSchema.js'
 import { RemovedVideoCommentSchema, VideoCommentSchema, VideoCommentVoteSchema } from './schema/VideoCommentSchema.js'
 import { logging } from '../service/loggingService.js'
 
-/** 共通 CRUD 可指定会话或本次操作的读偏好。两者都省略时沿用连接设置。 */
+/**
+ * 共通 CRUD 可指定会话或本次操作的读偏好。两者都省略时沿用连接设置。
+ * 传入会话时直接抛出原始异常，保留驱动错误标签，由调用方决定事务如何处理。
+ */
 export type DbPoolOptions =
 	| { session: ClientSession; readPreference?: never }
 	| { session?: never; readPreference?: ReadPreferenceMode }
@@ -110,15 +113,14 @@ export const insertData2MongoDB = async <T>(data: T, schema: Schema<T>, collecti
 			logging('ERROR', '创建数据库索引失败：', error, undefined, { recordingLogs: false })
 		})
 		const model = new mongoModel(data)
-		try {
-			const saved = await model.save(options)
-			const result = { ...saved.toObject<T>(), _id: String(saved._id) }
-			return { success: true, message: '数据插入成功', result: [result] }
-		} catch (error) {
-			logging('ERROR', '数据插入失败：', error, undefined, { recordingLogs: false })
-			throw { success: false, message: '数据插入失败', error }
-		}
+
+		const saved = await model.save(options)
+		const result = { ...saved.toObject<T>(), _id: String(saved._id) }
+		return { success: true, message: '数据插入成功', result: [result] }
 	} catch (error) {
+		if (options?.session) {
+			throw error
+		}
 		logging('ERROR', 'insertData2MongoDB 发生错误', error, undefined, { recordingLogs: false })
 		throw { success: false, message: '数据插入失败，insertData2MongoDB 中发生错误：', error }
 	}
@@ -148,25 +150,25 @@ export const insertIfNotExist = async <T, TSchema extends Schema = Schema<T>>(
 		} else {
 			mongoModel = mongoose.model<T>(collectionName, schema)
 		}
-		try {
-			const { acknowledged, matchedCount, modifiedCount, upsertedCount } = await mongoModel.updateOne(where, { $setOnInsert: insertData }, { ...options, upsert: true })
-			const result = { acknowledged, matchedCount, modifiedCount }
-			if (acknowledged && upsertedCount === 1) {
-				return { success: true, message: '记录不存在则插入 - 数据插入成功', result }
-			}
-			if (acknowledged && matchedCount === 1) {
-				return { success: false, message: '记录已存在', result }
-			}
-			const warningMessage = '记录不存在则插入 - 数据库未确认插入记录'
-			logging('WARN', warningMessage, undefined, undefined, { recordingLogs: false })
-			return { success: false, message: warningMessage, result }
-		} catch (error) {
-			const errorMessage = '记录不存在则插入 - 数据插入失败'
-			logging('ERROR', errorMessage, error, { where, insertData }, { recordingLogs: false })
-			throw { success: false, message: errorMessage, error }
+
+		const { acknowledged, matchedCount, modifiedCount, upsertedCount } = await mongoModel.updateOne(
+			where, { $setOnInsert: insertData }, { ...options, upsert: true },
+		)
+		const result = { acknowledged, matchedCount, modifiedCount }
+		if (acknowledged && upsertedCount === 1) {
+			return { success: true, message: '记录不存在则插入 - 数据插入成功', result }
 		}
+		if (acknowledged && matchedCount === 1) {
+			return { success: false, message: '记录已存在', result }
+		}
+		const warningMessage = '记录不存在则插入 - 数据库未确认插入记录'
+		logging('WARN', warningMessage, undefined, undefined, { recordingLogs: false })
+		return { success: false, message: warningMessage, result }
 	} catch (error) {
-		const errorMessage = '记录不存在则插入 - 数据插入失败，未知错误'
+		if (options?.session) {
+			throw error
+		}
+		const errorMessage = '记录不存在则插入 - 数据插入失败'
 		logging('ERROR', errorMessage, error, undefined, { recordingLogs: false })
 		throw { success: false, message: errorMessage, error }
 	}
@@ -195,16 +197,14 @@ export const deleteOneDataFromMongoDB = async <T, TSchema extends Schema = Schem
 			mongoModel = mongoose.model<T>(collectionName, schema)
 		}
 
-		try {
-			const result = await mongoModel.deleteOne(where, options)
-			return { success: true, message: '数据查询成功', result }
-		} catch (error) {
-			logging('ERROR', '数据查询失败：', error, undefined, { recordingLogs: false })
-			throw { success: false, message: '数据查询失败', error }
-		}
+		const result = await mongoModel.deleteOne(where, options)
+		return { success: true, message: '数据查询成功', result }
 	} catch (error) {
-		logging('ERROR', 'selectDataFromMongoDB 发生错误', error, undefined, { recordingLogs: false })
-		throw { success: false, message: '数据查询失败，selectDataFromMongoDB 中发生错误：', error }
+		if (options?.session) {
+			throw error
+		}
+		logging('ERROR', 'deleteOneDataFromMongoDB 发生错误', error, undefined, { recordingLogs: false })
+		throw { success: false, message: '数据删除失败，deleteOneDataFromMongoDB 中发生错误：', error }
 	}
 }
 
@@ -251,15 +251,13 @@ export const selectDataFromMongoDB = async <T, TSchema extends Schema = Schema<T
 			pageSize = pagination.pageSize
 		}
 
-		try {
-			const documents = await mongoModel.find(where, select, options).sort(sort).skip(skip).limit(pageSize)
-			const result = documents.map(document => document.toObject() as T)
-			return { success: true, message: '数据查询成功', result }
-		} catch (error) {
-			logging('ERROR', '数据查询失败：', error, undefined, { recordingLogs: false })
-			throw { success: false, message: '数据查询失败', error }
-		}
+		const documents = await mongoModel.find(where, select, options).sort(sort).skip(skip).limit(pageSize)
+		const result = documents.map(document => document.toObject() as T)
+		return { success: true, message: '数据查询成功', result }
 	} catch (error) {
+		if (options?.session) {
+			throw error
+		}
 		logging('ERROR', 'selectDataFromMongoDB 发生错误', error, undefined, { recordingLogs: false })
 		throw { success: false, message: '数据查询失败，selectDataFromMongoDB 中发生错误：', error }
 	}
@@ -283,14 +281,12 @@ export const selectDataByAggregateFromMongoDB = async <T>(schema: Schema<T>, col
 			mongoModel = mongoose.model<T>(collectionName, schema)
 		}
 
-		try {
-			const result = await mongoModel.aggregate<T>(props, options)
-			return { success: true, message: '数据聚合查询成功', result }
-		} catch (error) {
-			logging('ERROR', '数据聚合查询失败：', error, undefined, { recordingLogs: false })
-			throw { success: false, message: '数据聚合查询失败', error }
-		}
+		const result = await mongoModel.aggregate<T>(props, options)
+		return { success: true, message: '数据聚合查询成功', result }
 	} catch (error) {
+		if (options?.session) {
+			throw error
+		}
 		logging('ERROR', 'selectDataByAggregateFromMongoDB 发生错误', error, undefined, { recordingLogs: false })
 		throw { success: false, message: '数据聚合查询失败，selectDataByAggregateFromMongoDB 中发生错误：', error }
 	}
@@ -320,28 +316,27 @@ export const updateManyData4MongoDB = async <T, TSchema extends Schema = Schema<
 		} else {
 			mongoModel = mongoose.model<T>(collectionName, schema)
 		}
-		try {
-			const updateResult = await mongoModel.updateMany(where, { $set: update }, options)
-			const acknowledged = updateResult.acknowledged
-			const matchedCount = updateResult.matchedCount
-			const modifiedCount = updateResult.modifiedCount
-			if (acknowledged && matchedCount > 0) {
-				if (modifiedCount > 0) {
-					return { success: true, message: '数据更新成功', result: { acknowledged, matchedCount, modifiedCount } }
-				} else {
-					logging('WARN', '已匹配到数据并尝试更新数据，但数据未（无需）更新，可能是因为数据更新前后的值相同', undefined, { where, update }, { recordingLogs: false })
-					return { success: true, message: '尝试更新数据，但数据无需更新', result: { acknowledged, matchedCount, modifiedCount } }
-				}
+
+		const updateResult = await mongoModel.updateMany(where, { $set: update }, options)
+		const acknowledged = updateResult.acknowledged
+		const matchedCount = updateResult.matchedCount
+		const modifiedCount = updateResult.modifiedCount
+		if (acknowledged && matchedCount > 0) {
+			if (modifiedCount > 0) {
+				return { success: true, message: '数据更新成功', result: { acknowledged, matchedCount, modifiedCount } }
 			} else {
-				logging('WARN', '尝试更新数据，但更新失败，因为未匹配到到数据', undefined, { where, update }, { recordingLogs: false })
-				return { success: false, message: '尝试更新数据，但更新失败，可能是未匹配到数据', result: { acknowledged, matchedCount, modifiedCount } }
+				logging('WARN', '已匹配到数据并尝试更新数据，但数据未（无需）更新，可能是因为数据更新前后的值相同', undefined, { where, update }, { recordingLogs: false })
+				return { success: true, message: '尝试更新数据，但数据无需更新', result: { acknowledged, matchedCount, modifiedCount } }
 			}
-		} catch (error) {
-			logging('ERROR', '数据更新失败：', error, { where, update }, { recordingLogs: false })
-			throw { success: false, message: '数据更新失败', error }
+		} else {
+			logging('WARN', '尝试更新数据，但更新失败，因为未匹配到到数据', undefined, { where, update }, { recordingLogs: false })
+			return { success: false, message: '尝试更新数据，但更新失败，可能是未匹配到数据', result: { acknowledged, matchedCount, modifiedCount } }
 		}
 	} catch (error) {
-		logging('ERROR', '数据更新失败，未知错误', error, undefined, { recordingLogs: false })
+		if (options?.session) {
+			throw error
+		}
+		logging('ERROR', 'updateManyData4MongoDB 发生错误', error, undefined, { recordingLogs: false })
 		throw { success: false, message: '数据更新失败，updateManyData4MongoDB 中发生错误：', error }
 	}
 }
@@ -374,31 +369,30 @@ export const findOneAndUpdateData4MongoDB = async <T, TSchema extends Schema = S
 		} else {
 			mongoModel = mongoose.model<T>(collectionName, schema)
 		}
-		try {
-			// 单独用 select 设置返回字段，避免 Mongoose 重复合并投影时丢掉 _id: 0。
-			const { projection, upsert = false, returnDocument = 'after', ...queryOptions } = options ?? {}
-			const updateResult = (await mongoModel.findOneAndUpdate(where, update, {
-				...queryOptions,
-				upsert,
-				returnDocument,
-			}).select(projection))?.toObject() as T
 
-			if (updateResult) {
-				return { success: true, message: '数据更新成功', result: updateResult }
-			} else if (!upsert) {
-				return { success: false, message: '未匹配到可更新的记录' }
-			} else if (returnDocument === 'before') {
-				return { success: true, message: '数据已插入，没有更新前的记录' }
-			} else {
-				logging('ERROR', '数据更新失败，没有找到返回结果', undefined, { where, update }, { recordingLogs: false })
-				return { success: false, message: '数据更新失败，没有找到返回结果' }
-			}
-		} catch (error) {
-			logging('ERROR', '数据更新失败：', error, { where, update }, { recordingLogs: false })
-			throw { success: false, message: '数据更新失败', error }
+		// 单独用 select 设置返回字段，避免 Mongoose 重复合并投影时丢掉 _id: 0。
+		const { projection, upsert = false, returnDocument = 'after', ...queryOptions } = options ?? {}
+		const updateResult = (await mongoModel.findOneAndUpdate(where, update, {
+			...queryOptions,
+			upsert,
+			returnDocument,
+		}).select(projection))?.toObject() as T
+
+		if (updateResult) {
+			return { success: true, message: '数据更新成功', result: updateResult }
+		} else if (!upsert) {
+			return { success: false, message: '未匹配到可更新的记录' }
+		} else if (returnDocument === 'before') {
+			return { success: true, message: '数据已插入，没有更新前的记录' }
+		} else {
+			logging('ERROR', '数据更新失败，没有找到返回结果', undefined, { where, update }, { recordingLogs: false })
+			return { success: false, message: '数据更新失败，没有找到返回结果' }
 		}
 	} catch (error) {
-		logging('ERROR', '数据更新失败，未知错误', error, undefined, { recordingLogs: false })
+		if (options?.session) {
+			throw error
+		}
+		logging('ERROR', 'findOneAndUpdateData4MongoDB 发生错误', error, undefined, { recordingLogs: false })
 		throw { success: false, message: '数据更新失败，findOneAndUpdateData4MongoDB 中发生错误：', error }
 	}
 }
@@ -422,6 +416,9 @@ export const countDataFromMongoDB = async <T, TSchema extends Schema = Schema<T>
 		const count = await mongoModel.countDocuments(where, options)
 		return { success: true, message: '数据计数成功', result: count }
 	} catch (error) {
+		if (options?.session) {
+			throw error
+		}
 		logging('ERROR', '统计数据失败', error, undefined, { recordingLogs: false })
 		throw { success: false, message: '数据计数失败', error }
 	}
@@ -448,32 +445,31 @@ export const getNextSequenceValuePool = async (sequenceId: string, sequenceDefau
 		} else {
 			mongoModel = mongoose.model(collectionName, schemaInstance)
 		}
-		try {
-			let sequenceDocument = await mongoModel.findOne({ _id: sequenceId }, null, options)
-			if (!sequenceDocument) {
-				sequenceDocument = await mongoModel.findOneAndUpdate(
-					{ _id: sequenceId },
-					{ $inc: { sequenceValue: sequenceDefaultNumber } }, // 当文档首次创建时，通过设置步长的方式设置初始值
-					{ upsert: true, new: true, ...options },
-				)
-			} else {
-				sequenceDocument = await mongoModel.findOneAndUpdate(
-					{ _id: sequenceId },
-					{ $inc: { sequenceValue: sequenceStep } }, // 当文档已存在时，只增加一倍步长
-					{ new: true, ...options },
-				)
-			}
-			if (sequenceDocument.sequenceValue !== undefined) {
-				return { success: true, message: '自增 ID 查询成功', result: sequenceDocument.sequenceValue as number }
-			} else {
-				logging('ERROR', '自增 ID 查询结果为空：', undefined, undefined, { recordingLogs: false })
-				throw { success: false, message: '自增 ID 查询结果为空' }
-			}
-		} catch (error) {
-			logging('ERROR', '自增 ID 查询失败：', error, undefined, { recordingLogs: false })
-			throw { success: false, message: '自增 ID 查询失败', error }
+
+		let sequenceDocument = await mongoModel.findOne({ _id: sequenceId }, null, options)
+		if (!sequenceDocument) {
+			sequenceDocument = await mongoModel.findOneAndUpdate(
+				{ _id: sequenceId },
+				{ $inc: { sequenceValue: sequenceDefaultNumber } }, // 当文档首次创建时，通过设置步长的方式设置初始值
+				{ upsert: true, new: true, ...options },
+			)
+		} else {
+			sequenceDocument = await mongoModel.findOneAndUpdate(
+				{ _id: sequenceId },
+				{ $inc: { sequenceValue: sequenceStep } }, // 当文档已存在时，只增加一倍步长
+				{ new: true, ...options },
+			)
+		}
+		if (sequenceDocument.sequenceValue !== undefined) {
+			return { success: true, message: '自增 ID 查询成功', result: sequenceDocument.sequenceValue as number }
+		} else {
+			logging('ERROR', '自增 ID 查询结果为空：', undefined, undefined, { recordingLogs: false })
+			throw { success: false, message: '自增 ID 查询结果为空' }
 		}
 	} catch (error) {
+		if (options?.session) {
+			throw error
+		}
 		logging('ERROR', 'getNextSequenceValuePool 发生错误', error, undefined, { recordingLogs: false })
 		throw { success: false, message: '自增 ID 查询时发生错误', error }
 	}
