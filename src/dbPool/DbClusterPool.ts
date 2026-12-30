@@ -3,6 +3,7 @@ import mongoose, { AnyKeys, ClientSession, FilterQuery, InferSchemaType, Model, 
 import { DbPoolResultsType, DbPoolResultType, OrderByType, QueryType, SelectType, UpdateResultType, UpdateType } from './DbClusterPoolTypes.js'
 import { SequenceValueSchema } from './schema/SequenceSchema.js'
 import { UserInfoSchema, UserTotpAuthenticatorSchema } from './schema/UserSchema.js'
+import { VideoWatchRecordSchema } from './schema/VideoWatchRecordSchema.js'
 import { logging } from '../service/loggingService.js'
 
 /**
@@ -87,19 +88,19 @@ export const connectMongoDBCluster = async (): Promise<void> => {
 
 		if (!databaseHost) {
 			logging('ERROR', '创建数据库连接失败， databaseHost 为空', undefined, undefined, { recordingLogs: false })
-			process.exit()
+			process.exit(1)
 		}
 		if (!databaseName) {
 			logging('ERROR', '创建数据库连接失败， databaseName 为空', undefined, undefined, { recordingLogs: false })
-			process.exit()
+			process.exit(1)
 		}
 		if (!databaseUsername) {
 			logging('ERROR', '创建数据库连接失败， databaseUsername 为空', undefined, undefined, { recordingLogs: false })
-			process.exit()
+			process.exit(1)
 		}
 		if (!databasePassword) {
 			logging('ERROR', '创建数据库连接失败， databasePassword 为空', undefined, undefined, { recordingLogs: false })
-			process.exit()
+			process.exit(1)
 		}
 
 		const protocol = databaseProtocol === 'mongodb+srv' ? 'mongodb+srv' : 'mongodb'
@@ -126,15 +127,17 @@ export const connectMongoDBCluster = async (): Promise<void> => {
 			mongoose.model(UserInfoSchema.collectionName, UserInfoSchema.schemaInstance)
 			// 用户 TOTP 认证集合需要提前注册，否则执行事务时会出错。
 			mongoose.model(UserTotpAuthenticatorSchema.collectionName, UserTotpAuthenticatorSchema.schemaInstance)
+			// secondaryPreferred 会禁用 Mongoose 的自动索引，启动时显式创建并等待唯一索引。
+			await mongoose.model(VideoWatchRecordSchema.collectionName, VideoWatchRecordSchema.schemaInstance).createIndexes()
 
 			console.info('MongoDB Cluster Connect successfully!\n')
 		} catch (error) {
-			logging('ERROR', '创建数据库连接失败：', error, undefined, { recordingLogs: false })
-			process.exit()
+			logging('ERROR', '连接 MongoDB 或初始化索引失败：', error, undefined, { recordingLogs: false })
+			process.exit(1)
 		}
 	} catch (error) {
 		logging('ERROR', '创建数据库连接失败：connectMongoDBCluster 意外终止：', error, undefined, { recordingLogs: false })
-		process.exit()
+		process.exit(1)
 	}
 }
 

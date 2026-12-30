@@ -1,9 +1,9 @@
-import { model, Schema } from 'mongoose'
+import { Schema } from 'mongoose'
 
 /**
  * 视频播放记录数据（用于统计播放量，一人一天看一个视频不管看多少次都只加一次播放量）
  */
-export class VideoWatchRecordSchemaFactory {
+class VideoWatchRecordSchemaFactory {
 	/** MongoDB Schema */
 	schema = {
 		/** 用户的 UUID - 非空 */
@@ -37,5 +37,4 @@ export class VideoWatchRecordSchemaFactory {
 	}
 }
 export const VideoWatchRecordSchema = new VideoWatchRecordSchemaFactory()
-export const VideoWatchRecordModel = model(VideoWatchRecordSchema.collectionName, VideoWatchRecordSchema.schemaInstance)
 

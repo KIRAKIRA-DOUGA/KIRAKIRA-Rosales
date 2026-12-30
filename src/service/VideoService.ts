@@ -17,7 +17,7 @@ import { checkUserTokenByUuidService, checkUserTokenService, getUserUid, getUser
 import { FollowingSchema } from '../dbPool/schema/FeedSchema.js'
 import { buildBlockListMongooseFilter, checkBlockUserService, checkIsBlockedByOtherUserService } from './BlockService.js'
 import { logging } from './loggingService.js'
-import { VideoWatchRecordModel } from '../dbPool/schema/VideoWatchRecordSchema.js'
+import { VideoWatchRecordSchema } from '../dbPool/schema/VideoWatchRecordSchema.js'
 import { checkUserHasDownvoted, checkUserHasUpvoted, getVideoDownvoteCount, getVideoUpvoteCount } from './VideoVoteService.js'
 
 /**
@@ -515,7 +515,8 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 						editDateTime: watchDateTime,
 						editBy: selectorUuid,
 					}
-					const inserted = await VideoWatchRecordModel.updateOne(watchWhere, { $setOnInsert: watchRecord }, { upsert: true })
+					const watchRecordModel = mongoose.model(VideoWatchRecordSchema.collectionName, VideoWatchRecordSchema.schemaInstance)
+					const inserted = await watchRecordModel.updateOne(watchWhere, { $setOnInsert: watchRecord }, { upsert: true })
 					if (inserted.acknowledged && inserted.upsertedCount === 1) {
 						const updated = await findOneAndUpdateWithOperators4MongoDB(
 							{ videoId, pendingReview: false }, { $inc: { watchedCount: 1 } }, videoSchemaInstance, videoCollectionName,
