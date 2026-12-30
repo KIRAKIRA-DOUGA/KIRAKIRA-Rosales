@@ -61,6 +61,11 @@ export const emitVideoCommentUpvoteController = async (ctx: koaCtx, next: koaNex
 	const data = (ctx.request.body ?? {}) as Partial<EmitVideoCommentUpvoteRequestDto>
 	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
+
+	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path, denyBlocked: true }, ctx)) {
+		return
+	}
+
 	const emitVideoCommentUpvoteRequest: EmitVideoCommentUpvoteRequestDto = {
 		/** KVID 视频 ID */
 		videoId: data.videoId,
@@ -81,6 +86,11 @@ export const emitVideoCommentDownvoteController = async (ctx: koaCtx, next: koaN
 	const data = (ctx.request.body ?? {}) as Partial<EmitVideoCommentDownvoteRequestDto>
 	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
+
+	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path, denyBlocked: true }, ctx)) {
+		return
+	}
+
 	const emitVideoCommentDownvoteRequest: EmitVideoCommentDownvoteRequestDto = {
 		/** KVID 视频 ID */
 		videoId: data.videoId,
@@ -101,6 +111,11 @@ export const cancelVideoCommentUpvoteController = async (ctx: koaCtx, next: koaN
 	const data = (ctx.request.body ?? {}) as Partial<CancelVideoCommentUpvoteRequestDto>
 	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
+
+	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path, denyBlocked: true }, ctx)) {
+		return
+	}
+
 	const cancelVideoCommentUpvoteRequest: CancelVideoCommentUpvoteRequestDto = {
 		/** KVID 视频 ID */
 		videoId: data.videoId,
@@ -121,6 +136,11 @@ export const cancelVideoCommentDownvoteController = async (ctx: koaCtx, next: ko
 	const data = (ctx.request.body ?? {}) as Partial<CancelVideoCommentDownvoteRequestDto>
 	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
+
+	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path, denyBlocked: true }, ctx)) {
+		return
+	}
+
 	const cancelVideoCommentDownvoteRequest: CancelVideoCommentDownvoteRequestDto = {
 		/** KVID 视频 ID */
 		videoId: data.videoId,

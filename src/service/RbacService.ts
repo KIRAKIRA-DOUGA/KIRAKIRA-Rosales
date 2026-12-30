@@ -11,13 +11,18 @@ import { koaCtx } from '../type/koaTypes.js'
 import { clearUndefinedItemInObject, isEmptyObject } from '../common/ObjectTool.js'
 import { logging } from './loggingService.js'
 
+type RbacAccessCheck = CheckUserRbacParams & {
+	/** 是否拒绝已封禁账号，即使该账号还保留其他角色的权限？ */
+	denyBlocked?: boolean
+}
+
 /**
  * 通过 RBAC 检查发起人是否有权访问当前接口
  * @param params 通过 RBAC 检查用户的权限的参数
  * @param token 检查发起人时必须提供的登录凭据
  * @returns 通过 RBAC 检查用户的权限的结果
  */
-export const checkUserByRbac = async (params: CheckUserRbacParams, token: string | undefined): Promise<CheckUserRbacResult> => {
+export const checkUserByRbac = async (params: RbacAccessCheck, token: string | undefined): Promise<CheckUserRbacResult> => {
 	try {
 		const { uuid, apiPath } = params
 		if (!uuid || !token) {
@@ -25,7 +30,7 @@ export const checkUserByRbac = async (params: CheckUserRbacParams, token: string
 		}
 
 		const checkUserRbacPipeline: PipelineStage[] = [
-			{ $match: { UUID: uuid, token } },
+			{ $match: { UUID: uuid, token, ...(params.denyBlocked ? { roles: { $ne: 'blocked' } } : {}) } },
 			{
 				$lookup: {
 					from: 'rbac-roles',
@@ -61,7 +66,7 @@ export const checkUserByRbac = async (params: CheckUserRbacParams, token: string
  * @param ctx koa context
  * @returns boolean 类型的权限检查结果，通过返回 true，不通过返回 false
  */
-export const isPassRbacCheck = async (params: CheckUserRbacParams, ctx: koaCtx): Promise<boolean> => {
+export const isPassRbacCheck = async (params: RbacAccessCheck, ctx: koaCtx): Promise<boolean> => {
 	try {
 		const token = ctx.cookies.get('token')
 		const rbacCheckResult = await checkUserByRbac(params, token)

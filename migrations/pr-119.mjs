@@ -23,6 +23,10 @@
  * 4. 核对输出的数据库名及各项迁移的完成状态。新版后端启动时会建立赞踩表、评论和视频原表及
  *    归档表的索引。若唯一索引报告重复键，先核对重复记录。前后端均已就绪后恢复写入。
  *    四个评论赞踩接口都接收 { videoId, commentRoute }，例如 { videoId: 13, commentRoute: '13.2' }。
+ *    检查 /video/comment/upvote、/video/comment/downvote 及各自的 /cancel 授权。首次执行时，
+ *    未配置的评论接口继承对应视频接口的授权，跳过 blocked 角色。已配置的授权保留，重跑不恢复已撤销的权限。
+ *    空库初始化时需在控制台登记并授权这些路径。回退时从备份恢复对应的接口及角色，移除
+ *    schema-migrations 中的 comment-vote-permissions-pr119 标记。
  *
  * 各项分别记录完成状态。中断时保持暂停，重跑同一条命令即可继续。
  * 仅 develop 首次执行 --reset-dev-video-data 时删除 video-upvotes、video-downvotes 和旧版 video-watch-records。
@@ -398,6 +402,52 @@ async function migrateFeedGroupCovers(db, listOnly = false) {
 	return pending
 }
 
+/** 按点赞、点踩和各自的取消操作分别继承视频权限，保留管理员已配置的评论权限。 */
+async function migrateCommentVotePermissions(db) {
+	const migrations = db.collection('schema-migrations')
+	const marker = 'comment-vote-permissions-pr119'
+	const progress = await migrations.findOne({ _id: marker })
+	if (progress?.completedAt) return 0
+
+	const apiPaths = db.collection('rbac-api-lists')
+	const roles = db.collection('rbac-roles')
+	// 迁移中断后，不能把只写入部分角色的权限误判为管理员原有的授权。
+	const configuredPaths = progress?.configuredPaths ?? (await roles.distinct('apiPathPermissions'))
+		.filter(path => typeof path === 'string' && path.startsWith('/video/comment/'))
+	if (!progress) await migrations.insertOne({ _id: marker, configuredPaths })
+
+	let added = 0
+	for (const [action, description] of [
+		['upvote', '点赞'], ['downvote', '点踩'], ['upvote/cancel', '取消点赞'], ['downvote/cancel', '取消点踩'],
+	]) {
+		const videoPath = `/video/${action}`
+		const apiPath = `/video/comment/${action}`
+		const registered = await apiPaths.findOne({ apiPath }, { projection: { _id: 1 } })
+		if (!registered) {
+			const source = await apiPaths.findOne({ apiPath: videoPath }, {
+				projection: { _id: 0, apiPathType: 1, apiPathColor: 1, creatorUuid: 1, lastEditorUuid: 1 },
+			})
+			if (!source) {
+				if (await roles.findOne({ apiPathPermissions: { $in: [videoPath, apiPath] } })) {
+					throw new Error(`角色已有赞踩权限，请先补登记 ${videoPath} 或 ${apiPath} 后重跑`)
+				}
+				continue
+			}
+			if (!source.creatorUuid || !source.lastEditorUuid) throw new Error(`请先核对 ${videoPath} 的 RBAC 管理者后重跑`)
+			const now = Date.now()
+			await apiPaths.updateOne({ apiPath }, { $setOnInsert: {
+				...source, apiPathUuid: randomUUID(), apiPathDescription: `视频评论${description}`,
+				createDateTime: now, editDateTime: now,
+			} }, { upsert: true })
+		}
+		if (configuredPaths.includes(apiPath)) continue
+		const result = await roles.updateMany({ roleName: { $ne: 'blocked' }, apiPathPermissions: videoPath }, { $addToSet: { apiPathPermissions: apiPath } })
+		added += result.modifiedCount
+	}
+	await migrations.updateOne({ _id: marker }, { $set: { completedAt: new Date() } })
+	return added
+}
+
 /** 把编辑分组已有的封面权限迁到独立路径。迁移结束后，管理员可以单独撤销这项权限。 */
 async function migrateFeedGroupCoverPermissions(db) {
 	const migrations = db.collection('schema-migrations')
@@ -630,6 +680,7 @@ async function migrateMongoDB(mode) {
 		console.info(database, '本次回填创建者和成员 UID 的动态分组数', await migrateFeedGroupUids(db))
 		console.info(database, '本次追加动态分组封面权限的角色数', await migrateFeedGroupCoverPermissions(db))
 		console.info(database, '本次清理的动态分组审核数据', await removeFeedGroupReview(db))
+		console.info(database, '本次追加的评论赞踩授权数', await migrateCommentVotePermissions(db))
 		const commentsChanged = await migrateCommentVotes(db)
 		console.info(database, commentsChanged ? '评论赞踩记录迁移完成' : '评论赞踩记录已迁移')
 		console.info(database, '本次移除旧计数字段的评论及已删除评论数', await removeCommentVoteRecountFields(db))

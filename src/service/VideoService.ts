@@ -423,7 +423,8 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 			video.uploaderInfo.isFollowing = false // 默认没有关注上传者
 			video.uploaderInfo.isSelf = false // 默认上传者不是自己
 
-			if ((await checkUserTokenByUuidService(selectorUuid, selectorToken)).success) { // 如果用户已登录
+			const isLoggedIn = selectorUuid && selectorToken && (await checkUserTokenByUuidService(selectorUuid, selectorToken)).success
+			if (isLoggedIn) {
 				const checkBlockUserResult = await checkBlockUserService({ uid: video.uploaderInfo.uid }, selectorUuid, selectorToken)
 				const checkIsBlockedByOtherUserResult = await checkIsBlockedByOtherUserService({ targetUid: video.uploaderInfo.uid }, selectorUuid, selectorToken)
 
@@ -470,35 +471,7 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 					video.uploaderInfo.isSelf = true
 				}
 
-				// 7. 查询视频点赞/点踩信息
-				try {
-					const votes = VideoVoteSchema
-					type Totals = { upvotes: number; downvotes: number }
-					type VideoVote = InferSchemaType<typeof votes.schemaInstance>
-					const personalVoteWhere: QueryType<VideoVote> = { videoId, UUID: selectorUuid }
-					const voteDirectionSelect: SelectType<VideoVote> = { direction: 1 }
-					const [totals, personal] = await Promise.all([
-						selectDataByAggregateFromMongoDB<Totals>(votes.schemaInstance, votes.collectionName, [
-							{ $match: { videoId } },
-							{ $group: {
-								_id: null,
-								upvotes: { $sum: { $cond: [{ $eq: ['$direction', 'upvote'] }, 1, 0] } },
-								downvotes: { $sum: { $cond: [{ $eq: ['$direction', 'downvote'] }, 1, 0] } },
-							} },
-						]),
-						selectDataFromMongoDB<VideoVote>(personalVoteWhere, voteDirectionSelect, votes.schemaInstance, votes.collectionName),
-					])
-					const direction = personal.result?.[0]?.direction
-					video.userHasUpvoted = direction === 'upvote'
-					video.userHasDownvoted = direction === 'downvote'
-					video.videoUpvoteCount = totals.result?.[0]?.upvotes ?? 0
-					video.videoDownvoteCount = totals.result?.[0]?.downvotes ?? 0
-				} catch (error) {
-					// 赞踩是详情中的可选信息，查询失败时仍返回已查到的视频。
-					logging('ERROR', '获取视频赞踩信息失败', error, { videoId })
-				}
-
-				// 8. 每次打开都要先保存浏览历史，失败时不返回视频，也不占用当天的观看次数。
+				// 7. 每次打开都要先保存浏览历史，失败时不返回视频，也不占用当天的观看次数。
 				const createOrUpdateBrowsingHistoryRequest: CreateOrUpdateBrowsingHistoryRequestDto = {
 					category: 'video',
 					id: String(video.videoId),
@@ -508,7 +481,7 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 					return { success: false, message: '视频页 - 保存浏览历史失败，请稍后重试', isBlocked: false, isBlockedByOther, isHidden }
 				}
 
-				// 9. 同一用户每天首次打开这个视频时，播放量才加一。
+				// 8. 同一用户每天首次打开这个视频时，播放量才加一。
 				try {
 					const watchTime = new Date()
 					const uid = await getUserUid(selectorUuid)
@@ -553,6 +526,38 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 					// 计数结果不确定时不重试，避免重复累加。计数失败不影响返回视频详情。
 					logging('ERROR', '记录视频播放失败', error, { videoId })
 				}
+			}
+
+			// 9. 游客也能看到视频赞踩总数，只有登录成功后才查询本人的选中状态。
+			video.videoUpvoteCount = 0
+			video.videoDownvoteCount = 0
+			video.userHasUpvoted = false
+			video.userHasDownvoted = false
+			try {
+				const votes = VideoVoteSchema
+				type Totals = { upvotes: number; downvotes: number }
+				type VideoVote = InferSchemaType<typeof votes.schemaInstance>
+				const personalVoteWhere: QueryType<VideoVote> = { videoId, UUID: selectorUuid }
+				const voteDirectionSelect: SelectType<VideoVote> = { direction: 1 }
+				const [totals, personal] = await Promise.all([
+					selectDataByAggregateFromMongoDB<Totals>(votes.schemaInstance, votes.collectionName, [
+						{ $match: { videoId } },
+						{ $group: {
+							_id: null,
+							upvotes: { $sum: { $cond: [{ $eq: ['$direction', 'upvote'] }, 1, 0] } },
+							downvotes: { $sum: { $cond: [{ $eq: ['$direction', 'downvote'] }, 1, 0] } },
+						} },
+					]),
+					isLoggedIn ? selectDataFromMongoDB<VideoVote>(personalVoteWhere, voteDirectionSelect, votes.schemaInstance, votes.collectionName, { readPreference: 'primary' }) : undefined,
+				])
+				const direction = personal?.result?.[0]?.direction
+				video.userHasUpvoted = direction === 'upvote'
+				video.userHasDownvoted = direction === 'downvote'
+				video.videoUpvoteCount = totals.result?.[0]?.upvotes ?? 0
+				video.videoDownvoteCount = totals.result?.[0]?.downvotes ?? 0
+			} catch (error) {
+				// 赞踩是详情中的可选信息，查询失败时仍返回已查到的视频。
+				logging('ERROR', '获取视频赞踩信息失败', error, { videoId })
 			}
 
 			video.watchedCount = Math.max(0, video.watchedCount ?? 0)
