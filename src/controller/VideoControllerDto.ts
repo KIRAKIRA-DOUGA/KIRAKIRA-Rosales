@@ -88,6 +88,8 @@ export type ThumbVideoResponseDto = {
 		uploaderNickname?: string;
 		/** 创作者 UID */
 		uploaderId?: number;
+		/** 创作者头像链接 */
+		avatar?: string;
 		/** 视频时长，单位 ms */
 		duration?: number;
 		/** 视频描述 */
