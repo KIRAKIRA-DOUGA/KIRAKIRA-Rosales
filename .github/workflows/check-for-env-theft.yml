@@ -1,4 +1,5 @@
 name: Check for env theft
+run-name: 'Check environment access for PR #${{ github.event.pull_request.number }}'
 
 on:
   pull_request:
@@ -6,7 +7,7 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
+  pull-requests: read
 
 jobs:
   check-process-env:
@@ -15,18 +16,12 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
-      CAN_COMMENT: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
     steps:
-    # 只读取差异，不检出或执行 PR 代码。外部贡献者的只读令牌无法发表评论。
-    - name: Check environment access and notify the PR
+    - name: Check environment access
       shell: bash
       run: |
         gh pr diff "$PR_NUMBER" --color never > "$RUNNER_TEMP/pr.diff"
         if grep -qE '^\+.*process\.env' "$RUNNER_TEMP/pr.diff"; then
           echo '::error::New environment variable access detected. Review the added lines for potential secret exposure.'
-          if [[ "$CAN_COMMENT" != "true" ]]; then
-            exit 1
-          fi
-          gh pr comment "$PR_NUMBER" --body 'Potential environment variable theft detected: this PR adds references to `process.env`. Please review whether these changes could expose secrets. This is a heuristic warning, not proof of theft.'
           exit 1
         fi

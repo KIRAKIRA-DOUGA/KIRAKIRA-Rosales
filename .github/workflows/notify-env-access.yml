@@ -1,0 +1,53 @@
+name: Notify PR of environment access
+
+on:
+  workflow_run:
+    workflows: ['Check for env theft']
+    types: [completed]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  notify-once:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.path == '.github/workflows/check-for-env-theft.yml' &&
+      github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    # 同一 PR 的提醒串行执行，避免两次推送同时查不到旧评论。
+    concurrency: env-warning-${{ github.event.workflow_run.display_title }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_TITLE: ${{ github.event.workflow_run.display_title }}
+      HEAD_REPO_ID: ${{ github.event.workflow_run.head_repository.id }}
+      HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+    - name: Verify the PR and post its first warning
+      shell: bash
+      run: |
+        # Fork 的运行记录可能没有关联的 PR。只从标题取编号，再向 GitHub 核对来源和提交。
+        if [[ ! "$RUN_TITLE" =~ ^"Check environment access for PR #"([1-9][0-9]*)$ ]]; then
+          exit 0
+        fi
+        pr=${BASH_REMATCH[1]}
+        current=$(gh api "repos/$GH_REPO/pulls/$pr" --jq '"\(.state) \(.head.repo.id) \(.head.ref) \(.head.sha)"')
+        if [[ "$current" != "open $HEAD_REPO_ID $HEAD_BRANCH $HEAD_SHA" ]]; then
+          exit 0
+        fi
+
+        # 只读 GitHub 提供的差异，避免其他检查错误触发提醒，也不执行 Fork 的代码。
+        gh pr diff "$pr" --color never > "$RUNNER_TEMP/pr.diff"
+        if ! grep -qE '^\+.*process\.env' "$RUNNER_TEMP/pr.diff"; then
+          exit 0
+        fi
+
+        previous=$(gh api --paginate "repos/$GH_REPO/issues/$pr/comments?per_page=100" --jq '
+          .[] | select(.user.login == "github-actions[bot]")
+              | select(.body | startswith("Potential environment variable theft detected:"))
+              | .id')
+        if [[ -z "$previous" ]]; then
+          gh pr comment "$pr" --body 'Potential environment variable theft detected: this PR adds references to `process.env`. Please review whether these changes could expose secrets. This is a heuristic warning, not proof of theft.'
+        fi
