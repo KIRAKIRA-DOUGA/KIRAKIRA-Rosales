@@ -23,6 +23,12 @@ Correctness is a prerequisite. When writing new code, modifying existing code, o
 - Documentation examples are illustrative and may contain outdated names, formatting, or incomplete snippets. Verify them against current code. Follow the explicit rules in this file for formatting, helper reuse, and push approval; do not reproduce an example's mistakes or execute deployment/push commands merely because they appear in the documentation.
 - Include the relevant documentation and any discrepancies in the implementation plan when they affect the approach. If an authorized change makes documented behavior or setup inaccurate, update the affected documentation with the change.
 
+## Frontend DTO synchronization
+
+- Whenever a Rosales PR merges into `develop` or `production`, use the merged commit's `src/controller/*ControllerDto.ts` files and referenced types as the source of truth. Check both KIRAKIRA-Cerasus (`composables/api/`) and KIRAKIRA-Lycoris (`src/api/`) against the same target branch. Check each production release even if the changes were already synchronized on `develop`.
+- Prepare matching frontend changes alongside the backend PR. After the merge, reconcile the final request and response types with each affected frontend, including added, renamed or removed fields, types, optionality and nested structures. Update callers and verify the affected flows. Preserve frontend-specific imports and file conventions.
+- Record the matching frontend PRs or commits and any remaining differences. If neither frontend needs changes, say so in the verification summary.
+
 ## Commit Messages
 
 - Write AI repository guidelines in English. Write code comments and Git commit messages in Chinese, following the repository's existing style; see this section and Comments and Documentation below for specific requirements.
