@@ -3,6 +3,7 @@ import mongoose, { AnyKeys, ClientSession, FilterQuery, InferSchemaType, Model, 
 import { DbPoolResultsType, DbPoolResultType, OrderByType, QueryType, SelectType, UpdateResultType, UpdateType } from './DbClusterPoolTypes.js'
 import { SequenceValueSchema } from './schema/SequenceSchema.js'
 import { UserInfoSchema, UserTotpAuthenticatorSchema } from './schema/UserSchema.js'
+import { VideoWatchRecordSchema } from './schema/VideoWatchRecordSchema.js'
 import { logging } from '../service/loggingService.js'
 
 /**
@@ -87,19 +88,19 @@ export const connectMongoDBCluster = async (): Promise<void> => {
 
 		if (!databaseHost) {
 			logging('ERROR', '创建数据库连接失败， databaseHost 为空', undefined, undefined, { recordingLogs: false })
-			process.exit()
+			process.exit(1)
 		}
 		if (!databaseName) {
 			logging('ERROR', '创建数据库连接失败， databaseName 为空', undefined, undefined, { recordingLogs: false })
-			process.exit()
+			process.exit(1)
 		}
 		if (!databaseUsername) {
 			logging('ERROR', '创建数据库连接失败， databaseUsername 为空', undefined, undefined, { recordingLogs: false })
-			process.exit()
+			process.exit(1)
 		}
 		if (!databasePassword) {
 			logging('ERROR', '创建数据库连接失败， databasePassword 为空', undefined, undefined, { recordingLogs: false })
-			process.exit()
+			process.exit(1)
 		}
 
 		const protocol = databaseProtocol === 'mongodb+srv' ? 'mongodb+srv' : 'mongodb'
@@ -126,15 +127,17 @@ export const connectMongoDBCluster = async (): Promise<void> => {
 			mongoose.model(UserInfoSchema.collectionName, UserInfoSchema.schemaInstance)
 			// 用户 TOTP 认证集合需要提前注册，否则执行事务时会出错。
 			mongoose.model(UserTotpAuthenticatorSchema.collectionName, UserTotpAuthenticatorSchema.schemaInstance)
+			// secondaryPreferred 会禁用 Mongoose 的自动索引，启动时显式创建并等待唯一索引。
+			await mongoose.model(VideoWatchRecordSchema.collectionName, VideoWatchRecordSchema.schemaInstance).createIndexes()
 
 			console.info('MongoDB Cluster Connect successfully!\n')
 		} catch (error) {
-			logging('ERROR', '创建数据库连接失败：', error, undefined, { recordingLogs: false })
-			process.exit()
+			logging('ERROR', '连接 MongoDB 或初始化索引失败：', error, undefined, { recordingLogs: false })
+			process.exit(1)
 		}
 	} catch (error) {
 		logging('ERROR', '创建数据库连接失败：connectMongoDBCluster 意外终止：', error, undefined, { recordingLogs: false })
-		process.exit()
+		process.exit(1)
 	}
 }
 
@@ -187,8 +190,8 @@ export const insertData2MongoDB = async <T, P = DbPoolOptionsMarkerType>(data: T
  * @param insertData - 要插入的数据
  * @param schema - MongoDB Schema 对象
  * @param collectionName - 数据即将插入的 MongoDB 集合的名字（输入单数名词会自动创建该名词的复数形式的集合名）
- * @param options - 设置项（注意：设置项将会传递给 mongoose 的 updateMany 函数，并且无法设置 upsert 无效，该参数将永远为 true）
- * @returns
+ * @param options 传给 updateOne 的数据库选项，upsert 固定为 true
+ * @returns 仅在 MongoDB 确认新插入一条记录时返回 success 为 true
  */
 export const insertIfNotExist = async <T, P = DbPoolOptionsMarkerType>(where: QueryType<T>, insertData: T, schema: Schema<T>, collectionName: string, options?: DbPoolOptions<T, P>): Promise<UpdateResultType> => {
 	try {
@@ -209,10 +212,12 @@ export const insertIfNotExist = async <T, P = DbPoolOptionsMarkerType>(where: Qu
 			const acknowledged = insertIfNotExistResult.acknowledged
 			const matchedCount = insertIfNotExistResult.matchedCount
 			const modifiedCount = insertIfNotExistResult.modifiedCount
-			if (acknowledged && matchedCount === 1 && modifiedCount === 1) {
+			if (acknowledged && insertIfNotExistResult.upsertedCount === 1) {
 				return { success: true, message: '记录不存在则插入 - 数据插入成功', result: { acknowledged, matchedCount, modifiedCount } }
+			} else if (acknowledged && matchedCount === 1) {
+				return { success: false, message: '记录已存在', result: { acknowledged, matchedCount, modifiedCount } }
 			} else {
-				const warningMessage = '记录不存在则插入 - 尝试插入数据，但未匹配到数据，可能是因为数据已存在'
+				const warningMessage = '记录不存在则插入 - 数据库未确认插入记录'
 				logging('WARN', warningMessage, undefined, { where, insertData }, { recordingLogs: false })
 				return { success: false, message: warningMessage, result: { acknowledged, matchedCount, modifiedCount } }
 			}

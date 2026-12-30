@@ -54,6 +54,7 @@ function fixture({ failure, updated = { owner: 'user-1', count: 2 }, count = 0 }
 		mongoose: { models: { [collection]: Model } },
 		'./schema/SequenceSchema.js': { SequenceValueSchema: {} },
 		'./schema/UserSchema.js': { UserInfoSchema: {}, UserTotpAuthenticatorSchema: {} },
+		'./schema/VideoWatchRecordSchema.js': {},
 		'../service/loggingService.js': { logging() {} },
 	});
 	return { pool, calls };

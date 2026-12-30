@@ -5,7 +5,7 @@ import { isEmptyObject } from '../common/ObjectTool.js'
 import { generateSecureRandomString } from '../common/RandomTool.js'
 import { CreateOrUpdateBrowsingHistoryRequestDto } from '../controller/BrowsingHistoryControllerDto.js'
 import { ApprovePendingReviewVideoRequestDto, ApprovePendingReviewVideoResponseDto, CheckVideoBlockedByKvidResponseDto, CheckVideoExistRequestDto, CheckVideoExistResponseDto, DeleteVideoRequestDto, DeleteVideoResponseDto, GetVideoByKvidRequestDto, GetVideoByKvidResponseDto, GetVideoByUidRequestDto, GetVideoByUidResponseDto, GetVideoCoverUploadSignedUrlResponseDto, GetVideoFileTusEndpointRequestDto, PendingReviewVideoResponseDto, SearchVideoByKeywordRequestDto, SearchVideoByKeywordResponseDto, SearchVideoByVideoTagIdRequestDto, SearchVideoByVideoTagIdResponseDto, ThumbVideoResponseDto, UploadVideoRequestDto, UploadVideoResponseDto, VideoPartDto } from '../controller/VideoControllerDto.js'
-import { DbPoolOptions, deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB, findOneAndPlusByMongodbId, insertIfNotExist, isQueryResultsEmpty } from '../dbPool/DbClusterPool.js'
+import { DbPoolOptions, deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, findOneAndUpdateWithOperators4MongoDB, insertData2MongoDB, insertIfNotExist, selectDataByAggregateFromMongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { OrderByType, QueryType, SelectType, UpdateType } from '../dbPool/DbClusterPoolTypes.js'
 import { UserInfoSchema } from '../dbPool/schema/UserSchema.js'
 import { RemovedVideoSchema, VideoSchema } from '../dbPool/schema/VideoSchema.js'
@@ -19,7 +19,6 @@ import { buildBlockListMongooseFilter, checkBlockUserService, checkIsBlockedByOt
 import { logging } from './loggingService.js'
 import { VideoWatchRecordSchema } from '../dbPool/schema/VideoWatchRecordSchema.js'
 import { checkUserHasDownvoted, checkUserHasUpvoted, getVideoDownvoteCount, getVideoUpvoteCount } from './VideoVoteService.js'
-import { getTodayBeginTimestampAndEndTimestamp } from '../common/DateTool.js'
 
 /**
  * 上传视频
@@ -342,8 +341,10 @@ export const checkVideoBlockedByKvidService = async (videoId: number, selectorUu
 
 /**
  * 根据 kvid 获取视频详细信息（用户打开某个视频页面）
- * @param uploadVideoRequest 根据 kvid 获取视频的请求携带的请求载荷
- * @returns 视频数据
+ * @param getVideoByKvidRequest 包含视频 KVID 的查询参数
+ * @param selectorUuid 当前观看者的 UUID，游客可省略
+ * @param selectorToken 当前观看者的登录凭据
+ * @returns 视频详情，已登录用户的浏览历史保存失败时不返回视频
  */
 export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvidRequestDto, selectorUuid?: string, selectorToken?: string): Promise<GetVideoByKvidResponseDto> => {
 	try {
@@ -447,22 +448,7 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 					return { success: true, message: '视频页 - 未获取到视频，你已屏蔽该用户', isBlockedByOther, isBlocked: true, isHidden }
 				}
 
-				// 5. 记录视频播放量（一人一天看一个视频不管看多少次都只加一次播放量）
-				const watchCountIncremented = await recordVideoWatchAndIncrementCount(videoId, selectorUuid)
-				if (watchCountIncremented) {
-					// 如果成功增加播放量，更新返回的视频信息中的播放量
-					video.watchedCount = (video.watchedCount || 0) + 1
-				}
-
-				// 6. 存储浏览历史记录
-				const createOrUpdateBrowsingHistoryRequest: CreateOrUpdateBrowsingHistoryRequestDto = {
-					uuid: selectorUuid,
-					category: 'video',
-					id: String(video.videoId),
-				}
-				await createOrUpdateBrowsingHistoryService(createOrUpdateBrowsingHistoryRequest, selectorUuid, selectorToken)
-
-				// 7. 查询上传者是否被当前登录用户关注
+				// 5. 查询上传者是否被当前登录用户关注
 				const { collectionName: followingSchemaCollectionName, schemaInstance: followingSchemaInstance } = FollowingSchema
 				type Following = InferSchemaType<typeof followingSchemaInstance>
 				const followingWhere: QueryType<Following> = {
@@ -480,12 +466,12 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 					video.uploaderInfo.isFollowing = true
 				}
 
-				// 8. 如果上传者 uuid 和当前登录用户 uuid 相同，则是自己查看自己的视频
+				// 6. 如果上传者 uuid 和当前登录用户 uuid 相同，则是自己查看自己的视频
 				if (video.uploaderUUID === selectorUuid) {
 					video.uploaderInfo.isSelf = true
 				}
 
-				// 9. 查询视频点赞/点踩信息
+				// 7. 查询视频点赞/点踩信息
 				const videoUpvoteCountPromise = getVideoUpvoteCount(videoId)
 				const videoDownvoteCountPromise = getVideoDownvoteCount(videoId)
 				const userHasUpvotedPromise = checkUserHasUpvoted(videoId, selectorUuid)
@@ -497,8 +483,60 @@ export const getVideoByKvidService = async (getVideoByKvidRequest: GetVideoByKvi
 				video.videoDownvoteCount = videoDownvoteCount
 				video.userHasUpvoted = userHasUpvoted
 				video.userHasDownvoted = userHasDownvoted
+
+				// 8. 每次打开都要先保存浏览历史，失败时不返回视频，也不占用当天的观看次数。
+				const createOrUpdateBrowsingHistoryRequest: CreateOrUpdateBrowsingHistoryRequestDto = {
+					uuid: selectorUuid,
+					category: 'video',
+					id: String(video.videoId),
+				}
+				const historyResult = await createOrUpdateBrowsingHistoryService(createOrUpdateBrowsingHistoryRequest, selectorUuid, selectorToken)
+				if (!historyResult?.success) {
+					return { success: false, message: '视频页 - 保存浏览历史失败，请稍后重试', isBlocked: false, isBlockedByOther, isHidden }
+				}
+
+				// 9. 用唯一索引按用户、视频和日期去重，首次插入观看记录时才增加播放量。
+				try {
+					const watchTime = new Date()
+					const uid = await getUserUid(selectorUuid)
+					if (!uid || uid < 1) {
+						throw new Error('获取观看用户 UID 失败')
+					}
+
+					const watchDateTime = watchTime.getTime()
+					const year = watchTime.getFullYear()
+					const month = String(watchTime.getMonth() + 1).padStart(2, '0')
+					const day = String(watchTime.getDate()).padStart(2, '0')
+					const watchDate = `${year}-${month}-${day}`
+					const { collectionName, schemaInstance } = VideoWatchRecordSchema
+					type VideoWatchRecord = InferSchemaType<typeof schemaInstance>
+					const watchWhere = { UUID: selectorUuid, videoId, watchDate } satisfies QueryType<VideoWatchRecord>
+					const watchRecord: VideoWatchRecord = {
+						...watchWhere,
+						uid,
+						watchDateTime,
+						createDateTime: watchDateTime,
+						createBy: selectorUuid,
+						editDateTime: watchDateTime,
+						editBy: selectorUuid,
+					}
+					const watchRecordInsertResult = await insertIfNotExist(watchWhere, watchRecord, schemaInstance, collectionName)
+					if (watchRecordInsertResult.success) {
+						const updated = await findOneAndUpdateWithOperators4MongoDB(
+							{ videoId, pendingReview: false }, { $inc: { watchedCount: 1 } }, videoSchemaInstance, videoCollectionName,
+						)
+						if (!updated.success || typeof updated.result?.watchedCount !== 'number') {
+							throw new Error('未能增加已发布视频的播放量')
+						}
+						video.watchedCount = updated.result.watchedCount
+					}
+				} catch (error) {
+					// 计数结果不确定时不重试，避免重复累加。计数失败不影响返回视频详情。
+					logging('ERROR', '记录视频播放失败', error, { videoId })
+				}
 			}
 
+			video.watchedCount = Math.max(0, video.watchedCount ?? 0)
 			return {
 				success: true,
 				message: '视频页 - 获取视频成功',
@@ -1115,99 +1153,6 @@ export const approvePendingReviewVideoService = async (approvePendingReviewVideo
 	} catch (error) {
 		logging('ERROR', '通过一个待审核视频时出错，未知错误：', error)
 		return { success: false, message: '通过一个待审核视频时出错，未知错误' }
-	}
-}
-
-/**
- * 记录用户今天观看该视频，并增加视频播放量
- * @param videoId 视频 ID
- * @param uuid 用户 UUID
- * @returns 返回是否成功增加播放量（如果今天已经观看过，返回 false，表示没有增加播放量）
- */
-const recordVideoWatchAndIncrementCount = async (videoId: number, uuid: string): Promise<boolean> => {
-	try {
-		if (!videoId || !uuid) {
-			logging('ERROR', '记录视频播放失败：参数异常', undefined, { videoId, uuid })
-			return false
-		}
-
-		const uid = await getUserUid(uuid)
-		if (uid === undefined || uid === null || uid < 1) {
-			logging('ERROR', '记录视频播放失败：获取用户 UID 失败', undefined, { uuid })
-			return false
-		}
-
-		// 获取今天的开始和结束时间戳
-		const { todayBeginTimestamp, todayEndTimestamp } = getTodayBeginTimestampAndEndTimestamp()
-		const now = new Date().getTime()
-
-		try {
-			// 1. 记录观看记录（幂等），仅在首次观看时插入
-			const { collectionName: watchRecordCollectionName, schemaInstance: watchRecordSchemaInstance } = VideoWatchRecordSchema
-			type VideoWatchRecord = InferSchemaType<typeof watchRecordSchemaInstance>
-			const watchRecordWhere: QueryType<VideoWatchRecord> = {
-				UUID: uuid,
-				uid,
-				videoId,
-				watchDateTime: {
-					$gte: todayBeginTimestamp,
-					$lte: todayEndTimestamp,
-				},
-			}
-			const watchRecordData: VideoWatchRecord = {
-				UUID: uuid,
-				uid,
-				videoId,
-				watchDateTime: now,
-				editDateTime: now,
-				editBy: uuid,
-				createDateTime: now,
-				createBy: uuid,
-			}
-
-			const upsertWatchRecordResult = await insertIfNotExist<VideoWatchRecord>(watchRecordWhere, watchRecordData, watchRecordSchemaInstance, watchRecordCollectionName)
-
-			// 若已存在当日观看记录，不再递增播放量
-			if (!upsertWatchRecordResult.success) {
-				logging('ERROR', '记录视频播放失败：本日已经存在记录，或插入观看记录失败', undefined, { videoId, uuid, now, todayBeginTimestamp, todayEndTimestamp })
-				return false
-			}
-
-			// 2. 增加视频播放量
-			const { collectionName: videoCollectionName, schemaInstance: videoSchemaInstance } = VideoSchema
-			type Video = InferSchemaType<typeof videoSchemaInstance>
-
-			const selectVideoMongoDBObjectIdWhere: QueryType<Video> = { videoId }
-			const selectVideoMongoDBObjectIdSelect: SelectType<Video> = { videoId: 1, _id: 0 }
-
-			const videoMongoDBObjectIdResult = await selectDataFromMongoDB< Video, SelectType<Video> >(
-				selectVideoMongoDBObjectIdWhere,
-				selectVideoMongoDBObjectIdSelect,
-				videoSchemaInstance,
-				videoCollectionName,
-			)
-
-			if (isQueryResultsEmpty(videoMongoDBObjectIdResult) || !('_id' in videoMongoDBObjectIdResult.result[0]) || !videoMongoDBObjectIdResult.result[0]._id || typeof videoMongoDBObjectIdResult.result[0]._id !== 'string') {
-				logging('ERROR', '记录视频播放失败：未找到对应视频', undefined, { videoId, uuid })
-				return false
-			}
-
-			// 使用找到的 _id 来增加播放量
-			const updateVideoResult = await findOneAndPlusByMongodbId<Video, 'watchedCount'>(videoMongoDBObjectIdResult.result[0]._id, 'watchedCount', videoSchemaInstance, videoCollectionName, 1)
-
-			if (!updateVideoResult.success || updateVideoResult.result === undefined) {
-				logging('ERROR', '记录视频播放失败：增加播放量失败', undefined, { videoId, uuid })
-				return false
-			}
-
-			return true
-		} catch (error) {
-			logging('ERROR', '记录视频播放失败：执行失败', error, { videoId, uuid })
-			return false
-		}
-	} catch (error) {
-		logging('ERROR', '记录视频播放失败：未知错误', error, { videoId, uuid })
-		return false
 	}
 }
 
