@@ -25,6 +25,7 @@ Correctness is a prerequisite. When writing new code, modifying existing code, o
 
 ## Frontend DTO synchronization
 
+- Keep each controller DTO file self-contained. Never import or re-export another DTO file, including through type-only imports or inline `import()` types. Frontend directory layouts differ. Declare the fields each file needs locally and verify that it type-checks on its own.
 - Whenever a Rosales PR merges into `develop` or `production`, use the merged commit's `src/controller/*ControllerDto.ts` files and referenced types as the source of truth. Check both KIRAKIRA-Cerasus (`composables/api/`) and KIRAKIRA-Lycoris (`src/api/`) against the same target branch. Check each production release even if the changes were already synchronized on `develop`.
 - Prepare matching frontend changes alongside the backend PR. After the merge, reconcile the final request and response types with each affected frontend, including added, renamed or removed fields, types, optionality and nested structures. Update callers and verify the affected flows. Preserve frontend-specific imports and file conventions.
 - Record the matching frontend PRs or commits and any remaining differences. If neither frontend needs changes, say so in the verification summary.

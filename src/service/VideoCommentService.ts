@@ -2,8 +2,7 @@ import { InferSchemaType, PipelineStage } from 'mongoose'
 import { createAndStartSession } from '../common/MongoDBSessionTool.js'
 import { isPositiveSafeInteger } from '../common/ValidTool.js'
 import { GetUserInfoByUidRequestDto } from '../controller/UserControllerDto.js'
-import type { VoteDirection, VoteResponseDto } from '../controller/VideoVoteControllerDto.js'
-import { AdminDeleteVideoCommentRequestDto, AdminDeleteVideoCommentResponseDto, CancelVideoCommentDownvoteRequestDto, CancelVideoCommentDownvoteResponseDto, CancelVideoCommentUpvoteRequestDto, CancelVideoCommentUpvoteResponseDto, DeleteSelfVideoCommentRequestDto, DeleteSelfVideoCommentResponseDto, EmitVideoCommentDownvoteRequestDto, EmitVideoCommentDownvoteResponseDto, EmitVideoCommentRequestDto, EmitVideoCommentResponseDto, EmitVideoCommentUpvoteRequestDto, EmitVideoCommentUpvoteResponseDto, GetVideoCommentByKvidRequestDto, GetVideoCommentByKvidResponseDto, VideoCommentResult } from '../controller/VideoCommentControllerDto.js'
+import { AdminDeleteVideoCommentRequestDto, AdminDeleteVideoCommentResponseDto, CancelVideoCommentDownvoteRequestDto, CancelVideoCommentDownvoteResponseDto, CancelVideoCommentUpvoteRequestDto, CancelVideoCommentUpvoteResponseDto, CommentVoteDirection, CommentVoteResponseDto, DeleteSelfVideoCommentRequestDto, DeleteSelfVideoCommentResponseDto, EmitVideoCommentDownvoteRequestDto, EmitVideoCommentDownvoteResponseDto, EmitVideoCommentRequestDto, EmitVideoCommentResponseDto, EmitVideoCommentUpvoteRequestDto, EmitVideoCommentUpvoteResponseDto, GetVideoCommentByKvidRequestDto, GetVideoCommentByKvidResponseDto, VideoCommentResult } from '../controller/VideoCommentControllerDto.js'
 import { insertData2MongoDB, selectDataFromMongoDB, deleteOneDataFromMongoDB, selectDataByAggregateFromMongoDB, findOneAndUpdateData4MongoDB } from '../dbPool/DbClusterPool.js'
 import { QueryType, SelectType } from '../dbPool/DbClusterPoolTypes.js'
 import { RemovedVideoCommentSchema, VideoCommentSchema, VideoCommentVoteSchema } from '../dbPool/schema/VideoCommentSchema.js'
@@ -351,7 +350,7 @@ type CommentVoteRequest = EmitVideoCommentUpvoteRequestDto
  * @param active 是否设置该状态，取消只移除指定方向
  * @returns 操作后的方向和重复选择标记。取消未匹配时返回主库中保留的方向
  */
-const mutateCommentVote = async (videoId: number, commentRoute: string, uuid: string, direction: VoteDirection, active: boolean): Promise<VoteResponseDto> => {
+const mutateCommentVote = async (videoId: number, commentRoute: string, uuid: string, direction: CommentVoteDirection, active: boolean): Promise<CommentVoteResponseDto> => {
 	if (active) {
 		const video = await checkVideoExistByKvidService({ videoId })
 		if (!video.success || !video.exist) {
@@ -433,8 +432,8 @@ const changeCommentVoteService = async (
 	request: CommentVoteRequest,
 	uuid: string,
 	token: string,
-	vote: { direction: VoteDirection; active: boolean },
-): Promise<VoteResponseDto> => {
+	vote: { direction: CommentVoteDirection; active: boolean },
+): Promise<CommentVoteResponseDto> => {
 	try {
 		if (!checkChangeCommentVoteRequest(request)) {
 			return { success: false, message: '评论点赞或点踩失败，参数异常' }
