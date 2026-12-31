@@ -223,7 +223,7 @@ export const getThumbVideoService = async (uuid?: string, token?: string, userDa
 }
 
 /**
- * 根据视频 ID (KVID) 检查视频是否存在
+ * 从主库检查视频是否已发布，避免赞踩前读到过期的发布状态
  * @param checkVideoExistRequestDto 根据视频 ID (KVID) 检查视频是否存在的请求载荷
  * @returns 视频是否存在
  */
@@ -240,7 +240,7 @@ export const checkVideoExistByKvidService = async (checkVideoExistRequestDto: Ch
 				videoId: 1,
 			}
 			try {
-				const result = await selectDataFromMongoDB<Video>(where, select, schemaInstance, collectionName)
+				const result = await selectDataFromMongoDB<Video>(where, select, schemaInstance, collectionName, { readPreference: 'primary' })
 				const videoResult = result.result
 				if (result.success && videoResult) {
 					const videosCount = videoResult?.length

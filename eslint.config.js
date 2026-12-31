@@ -2,6 +2,11 @@ import js from '@eslint/js'
 import tseslint from '@typescript-eslint/eslint-plugin'
 import tsparser from '@typescript-eslint/parser'
 
+const noDoubleAssertion = {
+	selector: 'TSAsExpression > TSAsExpression.expression',
+	message: '不要使用双重类型断言掩盖类型问题；请校验输入或收窄类型。',
+}
+
 export default [
 	// 基础推荐配置
 	{ ...js.configs.recommended, files: ['src/**/*.ts'] },
@@ -158,9 +163,17 @@ export default [
 			'@typescript-eslint/no-duplicate-enum-values': 'error',
 			'@typescript-eslint/no-empty-interface': 'error',
 			'@typescript-eslint/no-explicit-any': 'error',
-			'no-restricted-syntax': ['error', {
-				selector: 'TSAsExpression > TSAsExpression.expression',
-				message: '不要使用双重类型断言掩盖类型问题；请校验输入或收窄类型。',
+			'no-restricted-syntax': ['error', noDoubleAssertion],
+		},
+	},
+
+	// 前后端目录结构不同，DTO 需要能独立复制。检查导入、转导出和内联类型引用。
+	{
+		files: ['src/controller/**/*Dto{,.d}.ts'],
+		rules: {
+			'no-restricted-syntax': ['error', noDoubleAssertion, {
+				selector: ':matches(Literal.source, TSImportType > TSLiteralType > Literal, TSExternalModuleReference > Literal, CallExpression[callee.name=require] > Literal)[value=/Dto(\\.[a-z.]+)?$/i]',
+				message: '请在当前 DTO 文件内声明所需类型，禁止引用其他 DTO 文件。',
 			}],
 		},
 	},
