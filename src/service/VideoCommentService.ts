@@ -2,6 +2,7 @@ import { InferSchemaType, PipelineStage } from 'mongoose'
 import { createAndStartSession } from '../common/MongoDBSessionTool.js'
 import { isPositiveSafeInteger } from '../common/ValidTool.js'
 import { GetUserInfoByUidRequestDto } from '../controller/UserControllerDto.js'
+import type { VoteDirection, VoteResponseDto } from '../controller/VideoVoteControllerDto.js'
 import { AdminDeleteVideoCommentRequestDto, AdminDeleteVideoCommentResponseDto, CancelVideoCommentDownvoteRequestDto, CancelVideoCommentDownvoteResponseDto, CancelVideoCommentUpvoteRequestDto, CancelVideoCommentUpvoteResponseDto, DeleteSelfVideoCommentRequestDto, DeleteSelfVideoCommentResponseDto, EmitVideoCommentDownvoteRequestDto, EmitVideoCommentDownvoteResponseDto, EmitVideoCommentRequestDto, EmitVideoCommentResponseDto, EmitVideoCommentUpvoteRequestDto, EmitVideoCommentUpvoteResponseDto, GetVideoCommentByKvidRequestDto, GetVideoCommentByKvidResponseDto, VideoCommentResult } from '../controller/VideoCommentControllerDto.js'
 import { insertData2MongoDB, selectDataFromMongoDB, deleteOneDataFromMongoDB, selectDataByAggregateFromMongoDB, findOneAndUpdateData4MongoDB } from '../dbPool/DbClusterPool.js'
 import { QueryType, SelectType } from '../dbPool/DbClusterPoolTypes.js'
@@ -9,7 +10,7 @@ import { RemovedVideoCommentSchema, VideoCommentSchema, VideoCommentVoteSchema }
 import { getNextSequenceValueService } from './SequenceValueService.js'
 import { checkUserTokenByUuidService, getUserInfoByUidService, getUserUid } from './UserService.js'
 import { buildBlockListMongooseFilter } from './BlockService.js'
-import { checkVideoBlockedByKvidService } from './VideoService.js'
+import { checkVideoBlockedByKvidService, checkVideoExistByKvidService } from './VideoService.js'
 import { logging } from './loggingService.js'
 
 /**
@@ -339,8 +340,7 @@ export const getVideoCommentListByKvidService = async (getVideoCommentByKvidRequ
 }
 
 
-type CommentVoteDirection = 'upvote' | 'downvote'
-type CommentVoteRequest = { videoId: number; commentRoute: string }
+type CommentVoteRequest = EmitVideoCommentUpvoteRequestDto
 
 /**
  * 设置用户对评论的赞踩状态，再按实际变化增减评论上的数量。
@@ -349,9 +349,16 @@ type CommentVoteRequest = { videoId: number; commentRoute: string }
  * @param uuid 当前用户的 UUID
  * @param direction 点赞或点踩
  * @param active 是否设置该状态，取消只移除指定方向
- * @returns 用户的状态是否发生了变化
+ * @returns 操作后的方向和重复选择标记。取消未匹配时返回主库中保留的方向
  */
-const mutateCommentVote = async (videoId: number, commentRoute: string, uuid: string, direction: CommentVoteDirection, active: boolean): Promise<boolean> => {
+const mutateCommentVote = async (videoId: number, commentRoute: string, uuid: string, direction: VoteDirection, active: boolean): Promise<VoteResponseDto> => {
+	if (active) {
+		const video = await checkVideoExistByKvidService({ videoId })
+		if (!video.success || !video.exist) {
+			return { success: false, message: '评论赞踩失败，未找到已发布的视频' }
+		}
+	}
+
 	const comments = VideoCommentSchema
 	type VideoComment = InferSchemaType<typeof comments.schemaInstance>
 	const commentWhere: QueryType<VideoComment> = { commentRoute, videoId }
@@ -364,22 +371,35 @@ const mutateCommentVote = async (videoId: number, commentRoute: string, uuid: st
 	}
 
 	const votes = VideoCommentVoteSchema
+	const where = { commentRoute, UUID: uuid }
 	let before: string | undefined
 	if (active) {
 		// 用唯一键定位记录，同时取得修改前的方向。并发切换时，每次只计算自己实际造成的变化。
 		const previous = await findOneAndUpdateData4MongoDB(
-			{ commentRoute, UUID: uuid }, { direction }, votes.schemaInstance, votes.collectionName, { upsert: true, returnDocument: 'before' },
+			where, { direction }, votes.schemaInstance, votes.collectionName, { upsert: true, returnDocument: 'before' },
 		)
+		if (!previous.success) {
+			throw new Error(previous.message)
+		}
 		before = previous.result?.direction
+		if (before === direction) {
+			const label = direction === 'upvote' ? '点赞' : '点踩'
+			return { success: true, currentDirection: direction, alreadySelected: true, message: `你已经对该评论${label}` }
+		}
 	} else {
-		const deleted = await deleteOneDataFromMongoDB({ commentRoute, UUID: uuid, direction }, votes.schemaInstance, votes.collectionName)
-		before = deleted.result?.deletedCount ? direction : undefined
-	}
-	const after = active ? direction : undefined
-	if (before === after) {
-		return false
+		const deleted = await deleteOneDataFromMongoDB({ ...where, direction }, votes.schemaInstance, votes.collectionName)
+		if (!deleted.success || !deleted.result?.acknowledged) {
+			throw new Error('未能确认取消评论赞踩的结果')
+		}
+		if (deleted.result.deletedCount === 0) {
+			// 其他页面已取消或改选时，保留已有记录和计数，只同步当前方向。
+			const current = await selectDataFromMongoDB(where, { direction: 1 }, votes.schemaInstance, votes.collectionName, { readPreference: 'primary' })
+			return { success: true, currentDirection: current.result?.[0]?.direction ?? null, message: '评论赞踩状态已同步' }
+		}
+		before = direction
 	}
 
+	const after = active ? direction : null
 	const countDelta = {
 		upvoteCount: Number(after === 'upvote') - Number(before === 'upvote'),
 		downvoteCount: Number(after === 'downvote') - Number(before === 'downvote'),
@@ -396,7 +416,7 @@ const mutateCommentVote = async (videoId: number, commentRoute: string, uuid: st
 		// 赞踩明细已保存。计数写入结果不确定时，重试可能会重复加减。
 		logging('ERROR', '更新评论赞踩计数失败', error, { commentRoute })
 	}
-	return true
+	return { success: true, currentDirection: after, message: '评论点赞或点踩状态已更新' }
 }
 
 /**
@@ -407,14 +427,14 @@ const mutateCommentVote = async (videoId: number, commentRoute: string, uuid: st
  * @param vote 本次赞踩操作
  * @param vote.direction 要操作的方向，upvote 表示点赞，downvote 表示点踩
  * @param vote.active true 表示设置该方向，false 表示取消该方向
- * @returns 操作结果和提示信息。用户的赞踩状态已符合请求时也返回成功
+ * @returns 操作后的方向、重复选择标记和提示信息
  */
 const changeCommentVoteService = async (
 	request: CommentVoteRequest,
 	uuid: string,
 	token: string,
-	vote: { direction: CommentVoteDirection; active: boolean },
-) => {
+	vote: { direction: VoteDirection; active: boolean },
+): Promise<VoteResponseDto> => {
 	try {
 		if (!checkChangeCommentVoteRequest(request)) {
 			return { success: false, message: '评论点赞或点踩失败，参数异常' }
@@ -422,8 +442,7 @@ const changeCommentVoteService = async (
 		if (!(await checkUserTokenByUuidService(uuid, token)).success) {
 			return { success: false, message: '用户校验未通过' }
 		}
-		const changed = await mutateCommentVote(request.videoId, request.commentRoute, uuid, vote.direction, vote.active)
-		return { success: true, message: changed ? '评论点赞或点踩状态已更新' : '评论点赞或点踩已是所选状态' }
+		return await mutateCommentVote(request.videoId, request.commentRoute, uuid, vote.direction, vote.active)
 	} catch (error) {
 		logging('ERROR', '更新评论点赞或点踩状态失败', error, { videoId: request?.videoId, commentRoute: request?.commentRoute })
 		return { success: false, message: '更新评论点赞或点踩状态失败，请重试' }

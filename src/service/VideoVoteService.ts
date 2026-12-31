@@ -1,22 +1,21 @@
 import { isPositiveSafeInteger } from '../common/ValidTool.js'
-import type { VideoVoteRequestDto, VideoUpvoteResponseDto, VideoDownvoteResponseDto } from '../controller/VideoVoteControllerDto.js'
-import { countDataFromMongoDB, deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB } from '../dbPool/DbClusterPool.js'
+import type { VideoVoteRequestDto, VideoUpvoteResponseDto, VideoDownvoteResponseDto, VoteDirection } from '../controller/VideoVoteControllerDto.js'
+import { countDataFromMongoDB, deleteOneDataFromMongoDB, findOneAndUpdateData4MongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { VideoVoteSchema } from '../dbPool/schema/VideoVoteSchema.js'
 import { logging } from './loggingService.js'
 import { checkUserTokenByUuidService } from './UserService.js'
-
-type Direction = 'upvote' | 'downvote'
+import { checkVideoExistByKvidService } from './VideoService.js'
 
 /**
- * 按请求设置或取消用户对视频的赞踩，并返回该方向的最新数量。
+ * 对已发布的视频设置赞踩，或按原方向取消赞踩。重复选择时返回成功并标记已选中。
  * @param request 包含视频 ID 的赞踩请求
  * @param uuid 当前用户的 UUID
  * @param token 登录凭据
  * @param direction 要操作的方向，upvote 为赞，downvote 为踩
  * @param active 为 true 时设置该方向，为 false 时取消该方向
- * @returns 操作结果，读取数量成功时包含对应的赞数或踩数
+ * @returns 操作后的方向、重复选择标记和读取成功时的赞数或踩数
  */
-async function setVideoVote(request: VideoVoteRequestDto, uuid: string, token: string, direction: Direction, active: boolean): Promise<VideoUpvoteResponseDto & VideoDownvoteResponseDto> {
+async function setVideoVote(request: VideoVoteRequestDto, uuid: string, token: string, direction: VoteDirection, active: boolean): Promise<VideoUpvoteResponseDto & VideoDownvoteResponseDto> {
 	const label = direction === 'upvote' ? '点赞' : '点踩'
 	const action = active ? label : `取消${label}`
 	try {
@@ -30,23 +29,39 @@ async function setVideoVote(request: VideoVoteRequestDto, uuid: string, token: s
 		const { videoId } = request
 		const { schemaInstance, collectionName } = VideoVoteSchema
 		const where = { videoId, UUID: uuid }
+		const result: VideoUpvoteResponseDto & VideoDownvoteResponseDto = {
+			success: true,
+			currentDirection: active ? direction : null,
+			message: `视频${action}成功`,
+		}
 		if (active) {
+			const video = await checkVideoExistByKvidService(request)
+			if (!video.success || !video.exist) {
+				return { success: false, message: `视频${action}失败，未找到已发布的视频` }
+			}
+
 			const saved = await findOneAndUpdateData4MongoDB(where, { direction, editDateTime: Date.now() }, schemaInstance, collectionName, { upsert: true, returnDocument: 'before' })
 			if (!saved.success) {
 				return { success: false, message: `视频${action}失败` }
 			}
 			if (saved.result?.direction === direction) {
-				return { success: false, message: `用户已${label}` }
+				result.alreadySelected = true
+				result.message = `你已经对该视频${label}`
 			}
 		} else {
 			// 旧的取消请求只能清除指定方向，不能删掉后来切换的状态。
 			const deleted = await deleteOneDataFromMongoDB({ ...where, direction }, schemaInstance, collectionName)
-			if (!deleted.success || !deleted.result?.deletedCount) {
-				return { success: false, message: `用户未${label}` }
+			if (!deleted.success || !deleted.result?.acknowledged) {
+				return { success: false, message: `视频${action}失败` }
+			}
+			if (deleted.result.deletedCount === 0) {
+				// 另一页面可能已取消或改选。只读取当前状态，不补发取消。
+				const current = await selectDataFromMongoDB(where, { direction: 1 }, schemaInstance, collectionName, { readPreference: 'primary' })
+				result.currentDirection = current.result?.[0]?.direction ?? null
+				result.message = '视频赞踩状态已同步'
 			}
 		}
 
-		const result: VideoUpvoteResponseDto & VideoDownvoteResponseDto = { success: true, message: `视频${action}成功` }
 		try {
 			const count = await countDataFromMongoDB({ videoId, direction }, schemaInstance, collectionName, { readPreference: 'primary' })
 			if (count.success) {
