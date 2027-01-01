@@ -60,7 +60,7 @@ export async function getStgEnvBackEndSecretService(uuid: string, token: string)
 		}
 
 		if (!AWS_SECRET_NAME) {
-			logging('ERROR', '获取预生产环境后端环境变量机密失败，环境变量中未提供机密名，请设置 AWS_SECRET_REGION 环境变量。')
+			logging('ERROR', '获取预生产环境后端环境变量机密失败，环境变量中未提供机密名，请设置 AWS_SECRET_NAME 环境变量。')
 			return { success: false, message: '获取预生产环境后端环境变量机密失败，环境变量中未提供机密名', result: {} }
 		}
 

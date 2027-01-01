@@ -1,6 +1,6 @@
 import bcrypt from 'bcrypt'
 
-const HASH_ROUND = 8 // Bcrypt Hash 轮次，数值越大越慢，越安全。 // WARN 千万不要改！否则所有用户都无法登录
+const HASH_ROUND = 8 // Bcrypt Hash 轮次，数值越大越慢，越安全。 // WARN 千万不要改！
 /**
  * 使用 Bcrypt Hash 一个字符串
  * @param originString 待计算哈希值的原字符串
