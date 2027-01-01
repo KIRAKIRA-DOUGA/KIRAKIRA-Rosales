@@ -66,7 +66,9 @@ Correctness is a prerequisite. When writing new code, modifying existing code, o
 - Keep imports at the top of the file and retain `.js` extensions in relative TypeScript module imports. Do not reorder unrelated imports or introduce path aliases just for a small change.
 - Use descriptive camelCase variable/function names and PascalCase type names. Preserve established suffixes such as `Controller`, `Service`, `RequestDto`, `ResponseDto`, and `Schema`. Avoid cryptic abbreviations and generic names when a business-specific name is clearer.
 - Follow the existing `export const nameService = async (...) => { ... }` pattern for service functions. Give exported service functions explicit parameter and return types; use existing DTOs and schema-derived types rather than duplicating shapes.
-- Separate logical steps with blank lines. Keep simple expressions compact, but split complex conditions and data structures into readable multiline blocks. Do not impose a new wrapping style on untouched code.
+- Separate logical steps with blank lines. Simple expressions can stay on one line. Do not compress code to minimize the line count.
+- Break complex types at logical boundaries, including nested generic arguments. When it helps readers compare the members of an intersection or union, put each member on its own line with a leading `&` or `|`.
+- Use line breaks to group related parameters in long parameter lists, clauses in boolean conditions, and fields and operators in database queries and updates. Use descriptive names and preserve the original types, operator precedence, and business logic.
 - Older files contain mixed formatting. Apply these rules to new code and necessary edits only; do not reformat whole files or copy accidental formatting inconsistencies.
 
 ## Comments and Documentation

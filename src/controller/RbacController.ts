@@ -1,4 +1,4 @@
-import { limitPageSize, parseInteger } from '../common/ValidTool.js'
+import { limitPageSize, parseInteger, parseUnsignedInteger } from '../common/ValidTool.js'
 import { isPassRbacCheck, createRbacApiPathService, createRbacRoleService, updateApiPathPermissionsForRoleService, getRbacApiPathService, deleteRbacApiPathService, deleteRbacRoleService, getRbacRoleService, adminGetUserRolesByUidService, adminUpdateUserRoleService } from '../service/RbacService.js'
 import { koaCtx, koaNext } from '../type/koaTypes.js'
 import { AdminGetUserRolesByUidRequestDto, AdminUpdateUserRoleRequestDto, CreateRbacApiPathRequestDto, CreateRbacRoleRequestDto, DeleteRbacApiPathRequestDto, DeleteRbacRoleRequestDto, GetRbacApiPathRequestDto, GetRbacRoleRequestDto, UpdateApiPathPermissionsForRoleRequestDto } from './RbacControllerDto.js'
@@ -244,7 +244,7 @@ export const adminGetUserRolesByUidController = async (ctx: koaCtx, next: koaNex
 
 	const rawUid = ctx.query.uid
 	const adminGetUserRolesByUidRequest: AdminGetUserRolesByUidRequestDto = {
-		uid: typeof rawUid === 'string' && /^\d+$/.test(rawUid) ? Number(rawUid) : NaN,
+		uid: parseUnsignedInteger(rawUid),
 	}
 	const adminGetUserRolesByUidResponse = await adminGetUserRolesByUidService(adminGetUserRolesByUidRequest, adminUuid, adminToken)
 	ctx.set('Cache-Control', 'private, no-store')
