@@ -32,7 +32,7 @@ export const updateVideoController = async (ctx: koaCtx, next: koaNext) => {
 		originalLink: data.originalLink,
 		pushToFeed: data.pushToFeed,
 		ensureOriginal: data.ensureOriginal,
-		videoTagList: data.videoTagList ?? [],
+		videoTagIds: data.videoTagIds,
 	}
 	const uploadVideoResponse = await updateVideoService(uploadVideoRequest, uuid, token)
 	ctx.body = uploadVideoResponse
