@@ -62,7 +62,7 @@ export const updateVideoService = async (uploadVideoRequest: UploadVideoRequestD
 		}
 
 		try {
-			const videoTagIds = uploadVideoRequest.videoTagList.map(tag => tag.tagId)
+			const { videoTagIds } = uploadVideoRequest
 			if (videoTagIds.length) {
 				const tags = await countDataFromMongoDB({ tagId: { $in: videoTagIds } }, VideoTagSchema.schemaInstance, VideoTagSchema.collectionName, { session })
 				if (!tags.success || tags.result !== new Set(videoTagIds).size) {
@@ -1100,7 +1100,7 @@ const checkUploadVideoRequest = (uploadVideoRequest: UploadVideoRequestDto) => {
 	const VIDEO_CATEGORY = ['anime', 'music', 'otomad', 'tech', 'design', 'game', 'misc']
 	return (
 		Array.isArray(uploadVideoRequest?.videoPart) && uploadVideoRequest.videoPart.length > 0 && uploadVideoRequest.videoPart.every(checkVideoPartData)
-		&& Array.isArray(uploadVideoRequest.videoTagList) && uploadVideoRequest.videoTagList.every(tag => Number.isSafeInteger(tag?.tagId))
+		&& Array.isArray(uploadVideoRequest.videoTagIds) && uploadVideoRequest.videoTagIds.every(Number.isSafeInteger)
 		&& uploadVideoRequest.title
 		&& uploadVideoRequest.image
 		&& uploadVideoRequest.duration

@@ -20,6 +20,14 @@ export const updateVideoController = async (ctx: koaCtx, next: koaNext) => {
 	}
 
 	const data = ctx.request.body as Partial<UploadVideoRequestDto>
+	// 新旧字段混传时也要拒绝投稿，避免忽略旧字段中的标签。
+	if (!data || Object.hasOwn(data, 'videoTagList')) {
+		ctx.status = 400
+		ctx.body = { success: false, message: '上传视频失败，请使用 videoTagIds 提交标签' }
+		await next()
+		return
+	}
+
 	const uploadVideoRequest: UploadVideoRequestDto = {
 		title: data.title || '',
 		videoPart: data.videoPart || [],
@@ -32,7 +40,7 @@ export const updateVideoController = async (ctx: koaCtx, next: koaNext) => {
 		originalLink: data.originalLink,
 		pushToFeed: data.pushToFeed,
 		ensureOriginal: data.ensureOriginal,
-		videoTagList: data.videoTagList ?? [],
+		videoTagIds: data.videoTagIds,
 	}
 	const uploadVideoResponse = await updateVideoService(uploadVideoRequest, uuid, token)
 	ctx.body = uploadVideoResponse

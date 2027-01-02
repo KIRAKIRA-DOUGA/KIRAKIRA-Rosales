@@ -422,7 +422,7 @@ router.post('/video/upload', updateVideoController) // 上传视频
 // 	"copyright": "original",
 // 	"pushToFeed": true,
 // 	"ensureOriginal": true,
-// 	"videoTagList": [],
+// 	"videoTagIds": [3, 1],
 // 	"description": "和群里的朋友一起熬夜从凌晨两点看到早上八点。不得不说今年的公民控是真的很精彩。"
 // }
 
