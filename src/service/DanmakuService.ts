@@ -1,11 +1,11 @@
 import { InferSchemaType, PipelineStage } from 'mongoose'
+import { isPositiveSafeInteger } from '../common/ValidTool.js'
 import { EmitDanmakuRequestDto, EmitDanmakuResponseDto, GetDanmakuByKvidDto, GetDanmakuByKvidRequestDto, GetDanmakuByKvidResponseDto } from '../controller/DanmakuControllerDto.js'
-import { insertData2MongoDB, selectDataByAggregateFromMongoDB, selectDataFromMongoDB } from '../dbPool/DbClusterPool.js'
-import { QueryType, SelectType } from '../dbPool/DbClusterPoolTypes.js'
+import { insertData2MongoDB, selectDataByAggregateFromMongoDB } from '../dbPool/DbClusterPool.js'
 import { DanmakuSchema } from '../dbPool/schema/DanmakuSchema.js'
-import { checkUserTokenByUuidService, checkUserTokenService, getUserUid, getUserUuid } from './UserService.js'
-import { buildBlockListMongooseFilter, checkIsBlockedByOtherUserService } from './BlockService.js'
-import { checkVideoBlockedByKvidService, getVideoByKvidService } from './VideoService.js'
+import { checkUserTokenByUuidService, getUserUid } from './UserService.js'
+import { buildBlockListMongooseFilter } from './BlockService.js'
+import { checkVideoBlockedByKvidService } from './VideoService.js'
 import { logging } from './loggingService.js'
 
 /**
@@ -18,19 +18,20 @@ import { logging } from './loggingService.js'
 export const emitDanmakuService = async (emitDanmakuRequest: EmitDanmakuRequestDto, uuid: string, token: string): Promise<EmitDanmakuResponseDto> => {
 	try {
 		if (!checkEmitDanmakuRequest(emitDanmakuRequest)) {
-			logging('ERROR', '弹幕发送失败，弹幕数据校验未通过：', undefined, { emitDanmakuRequest, uuid })
+			logging('ERROR', '弹幕发送失败，弹幕数据校验未通过：', undefined, { videoId: emitDanmakuRequest?.videoId })
 			return { success: false, message: '弹幕发送失败，弹幕数据错误' }
 		}
 
 		const { videoId } = emitDanmakuRequest
+		if (!(await checkUserTokenByUuidService(uuid, token)).success) {
+			logging('ERROR', '弹幕发送失败，用户校验未通过', undefined, { videoId: emitDanmakuRequest?.videoId })
+			return { success: false, message: '弹幕发送失败，用户校验未通过' }
+		}
+
 		const uid = await getUserUid(uuid)
 		if (!uid) {
-			logging('ERROR', '弹幕发送失败，用户ID不存在', undefined, { emitDanmakuRequest, uuid })
+			logging('ERROR', '弹幕发送失败，用户ID不存在', undefined, { videoId: emitDanmakuRequest?.videoId })
 			return { success: false, message: '弹幕发送失败，用户ID不存在' }
-		}
-		if (!(await checkUserTokenByUuidService(uuid, token)).success) {
-			logging('ERROR', '弹幕发送失败，用户校验未通过', undefined, { emitDanmakuRequest, uuid })
-			return { success: false, message: '弹幕发送失败，用户校验未通过' }
 		}
 
 		// 检查视频是否被屏蔽
@@ -55,9 +56,9 @@ export const emitDanmakuService = async (emitDanmakuRequest: EmitDanmakuRequestD
 		type Danmaku = InferSchemaType<typeof schemaInstance>
 		const nowDate = new Date().getTime()
 		const danmaku: Danmaku = {
+			...emitDanmakuRequest,
 			UUID: uuid,
 			uid,
-			...emitDanmakuRequest,
 			editDateTime: nowDate,
 		}
 		try {
@@ -66,12 +67,11 @@ export const emitDanmakuService = async (emitDanmakuRequest: EmitDanmakuRequestD
 				return { success: true, message: '弹幕发送成功！', danmaku: emitDanmakuRequest }
 			}
 		} catch (error) {
-			logging('ERROR', '弹幕发送失败，无法存储到 MongoDB', error, { emitDanmakuRequest, uuid })
+			logging('ERROR', '弹幕发送失败，无法存储到 MongoDB', error, { videoId: emitDanmakuRequest?.videoId })
 			return { success: false, message: '弹幕发送失败，存储弹幕数据失败' }
 		}
-
 	} catch (error) {
-		logging('ERROR', '弹幕发送失败，错误信息：', error, { emitDanmakuRequest, uuid })
+		logging('ERROR', '弹幕发送失败，错误信息：', error, { videoId: emitDanmakuRequest?.videoId })
 		return { success: false, message: '弹幕发送失败，未知原因' }
 	}
 }
@@ -79,9 +79,12 @@ export const emitDanmakuService = async (emitDanmakuRequest: EmitDanmakuRequestD
 /**
  * 根据 kvid 获取视频弹幕列表
  * @param getDanmakuByKvidRequest 请求弹幕列表的查询参数
+ * @param uuid 当前用户的 UUID，游客可省略
+ * @param token 登录凭据
+ * @param userDataBootstrapHint 服务端渲染时读取展示偏好的标识
  * @returns 视频的弹幕列表
  */
-export const getDanmakuListByKvidService = async (getDanmakuByKvidRequest: GetDanmakuByKvidRequestDto, uuid?: string, token?: string): Promise<GetDanmakuByKvidResponseDto> => {
+export const getDanmakuListByKvidService = async (getDanmakuByKvidRequest: GetDanmakuByKvidRequestDto, uuid?: string, token?: string, userDataBootstrapHint?: string): Promise<GetDanmakuByKvidResponseDto> => {
 	try {
 		if (!checkGetDanmakuByKvidRequest(getDanmakuByKvidRequest)) {
 			logging('ERROR', '获取弹幕列表失败，数据校验失败', undefined, getDanmakuByKvidRequest)
@@ -112,15 +115,14 @@ export const getDanmakuListByKvidService = async (getDanmakuByKvidRequest: GetDa
 						category: 'regex',
 					},
 				],
-				uuid,
-				token
+				uuid && token ? { uuid, token } : { userDataBootstrapHint },
 			)
 
 			const getDanmakuPipeline: PipelineStage[] = [
 				{
 					$match: {
 						videoId,
-					}
+					},
 				},
 				...blockListFilter.filter,
 				{
@@ -131,7 +133,6 @@ export const getDanmakuListByKvidService = async (getDanmakuByKvidRequest: GetDa
 				{
 					$project: {
 						videoId: 1,
-						UUID: 1,
 						uid: 1,
 						time: 1,
 						text: 1,
@@ -141,8 +142,8 @@ export const getDanmakuListByKvidService = async (getDanmakuByKvidRequest: GetDa
 						enableRainbow: 1,
 						editDateTime: 1,
 						...blockListFilter.additionalFields, // 黑名单过滤器的额外字段
-					}
-				}
+					},
+				},
 			]
 
 			const danmakuResult = await selectDataByAggregateFromMongoDB<Danmaku>(schemaInstance, collectionName, getDanmakuPipeline)
@@ -154,7 +155,7 @@ export const getDanmakuListByKvidService = async (getDanmakuByKvidRequest: GetDa
 
 			const danmakuList = danmakuResult.result?.map(danmaku => {
 				const fontSize = ['small', 'medium', 'large'].includes(danmaku.fontSize) ? danmaku.fontSize : 'medium'
-				return { ...danmaku, uuid: danmaku.UUID, fontSize } as GetDanmakuByKvidDto
+				return { ...danmaku, fontSize } as GetDanmakuByKvidDto
 			})
 
 			if (danmakuList && danmakuList.length > 0) {
@@ -195,7 +196,7 @@ const checkEmitDanmakuRequest = (emitDanmakuRequest: EmitDanmakuRequestDto): boo
 		logging('ERROR', '发送弹幕出错，弹幕数据非法：弹幕模式为空或格式错误', undefined, emitDanmakuRequest)
 		return false
 	}
-	if (!emitDanmakuRequest.text || emitDanmakuRequest.time === undefined || emitDanmakuRequest.time === null || !emitDanmakuRequest.videoId) {
+	if (!emitDanmakuRequest.text || emitDanmakuRequest.time === undefined || emitDanmakuRequest.time === null || !isPositiveSafeInteger(emitDanmakuRequest.videoId)) {
 		logging('ERROR', '发送弹幕出错，弹幕数据非法：必要的请求参数为空或格式错误', undefined, emitDanmakuRequest)
 		return false
 	}
@@ -210,5 +211,5 @@ const checkEmitDanmakuRequest = (emitDanmakuRequest: EmitDanmakuRequestDto): boo
  */
 const checkGetDanmakuByKvidRequest = (getDanmakuByKvidRequest: GetDanmakuByKvidRequestDto): boolean => {
 	// TODO 可能需要增加增加更多验证用来判断当前视频是否是一个已经存在的视频
-	return (getDanmakuByKvidRequest.videoId !== undefined && getDanmakuByKvidRequest.videoId !== null)
+	return isPositiveSafeInteger(getDanmakuByKvidRequest?.videoId)
 }

@@ -3,7 +3,7 @@
  * @param fieldValue 验证内容
  * @returns 是否符合规范，符合规范返回true，否则返回false
  */
-export const validateNameField = (fieldValue) => {
+export const validateNameField = fieldValue => {
 	const value = String(fieldValue ?? '')
 	const pattern = /^(?![\s-_])(?!.*[\s-_]{2})[a-zA-Z0-9-\uAC00-\uD7AF\u3040-\u30FF\u4E00-\u9FAF\u00C0-\u1EF9_\s]+(?<![\s-_])$/
 	const trimmedValue = value.trim()
@@ -20,12 +20,13 @@ export const validateNameField = (fieldValue) => {
 
 /**
  * 限制数量最大大小
- * @param size 数量大小
+ * @param field 待转换的数量字符串
+ * @param max 允许的最大数量
  * @returns 限制后的数量大小
  */
 export const limitSize = (field: string, max: number): number => {
 	const MAX_SIZE = max
-	const raw = field as any
+	const raw = field
 	let n = Number(raw)
 	if (!Number.isFinite(n) || Number.isNaN(n)) {
 		n = Number.parseInt(String(raw), 10)
@@ -47,7 +48,7 @@ export const limitPageSize = (pageSize: string): number => {
 	const MAX_PAGE_SIZE = 100
 	const MIN_PAGE_SIZE = 1
 
-	const raw = pageSize as any
+	const raw = pageSize
 	let n = Number(raw)
 	if (!Number.isFinite(n) || Number.isNaN(n)) {
 		n = Number.parseInt(String(raw), 10)
@@ -70,6 +71,7 @@ export const limitPageSize = (pageSize: string): number => {
  *
  * @param raw 任意输入
  * @param fallback 可选回退值
+ * @returns 解析得到的整数，解析失败时返回 fallback 或 NaN
  */
 export const parseInteger = (raw: unknown, fallback?: number): number => {
 	if (raw === null || raw === undefined) {
@@ -77,18 +79,44 @@ export const parseInteger = (raw: unknown, fallback?: number): number => {
 	}
 
 	if (typeof raw === 'number') {
-		if (!Number.isFinite(raw) || Number.isNaN(raw)) return fallback === undefined ? NaN : fallback
+		if (!Number.isFinite(raw) || Number.isNaN(raw)) { return fallback === undefined ? NaN : fallback }
 		return Math.trunc(raw)
 	}
 
 	const s = String(raw).trim()
-	if (s.length === 0) return fallback === undefined ? NaN : fallback
+	if (s.length === 0) { return fallback === undefined ? NaN : fallback }
 
 	// 匹配可能带符号的整数字串前缀（例如 "123abc" -> 123, "  -12 " -> -12）
 	const m = s.match(/^([+-]?\d+)/)
-	if (!m) return fallback === undefined ? NaN : fallback
+	if (!m) { return fallback === undefined ? NaN : fallback }
 
 	const n = Number(m[1])
-	if (!Number.isFinite(n) || Number.isNaN(n)) return fallback === undefined ? NaN : fallback
+	if (!Number.isFinite(n) || Number.isNaN(n)) { return fallback === undefined ? NaN : fallback }
 	return Math.trunc(n)
+}
+
+/**
+ * 将只含十进制数字的字符串解析为数值，允许前导零
+ * @param raw 待解析的原始参数
+ * @returns 转换后的数值，格式不符时返回 NaN
+ */
+export const parseUnsignedInteger = (raw: unknown): number => {
+	if (typeof raw !== 'string' || raw.length === 0) {
+		return NaN
+	}
+	for (const digit of raw) {
+		if (digit < '0' || digit > '9') {
+			return NaN
+		}
+	}
+	return Number(raw)
+}
+
+/**
+ * 检查数值是否为正安全整数
+ * @param value 待校验的值
+ * @returns 值为正安全整数时返回 true
+ */
+export const isPositiveSafeInteger = (value: unknown): boolean => {
+	return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 }

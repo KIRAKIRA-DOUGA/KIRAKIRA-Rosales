@@ -1,21 +1,21 @@
 import { isPassRbacCheck } from '../service/RbacService.js'
-import { approvePendingReviewVideoService, checkVideoExistByKvidService, deleteVideoByKvidService, getPendingReviewVideoService, getThumbVideoService, getVideoByKvidService, getVideoByUidRequestService, getVideoCoverUploadSignedUrlService, getVideoFileTusEndpointService, searchVideoByKeywordService, searchVideoByVideoTagIdService, updateVideoService } from '../service/VideoService.js'
-import { parseInteger } from '../common/ValidTool.js'
+import { adminDeleteVideoService, approvePendingReviewVideoService, checkVideoExistByKvidService, deleteSelfVideoService, getPendingReviewVideoService, getThumbVideoService, getVideoByKvidService, getVideoByUidRequestService, getVideoCoverUploadSignedUrlService, getVideoFileTusEndpointService, searchVideoByKeywordService, searchVideoByVideoTagIdService, updateVideoService } from '../service/VideoService.js'
+import { parseInteger, parseUnsignedInteger } from '../common/ValidTool.js'
 import { koaCtx, koaNext } from '../type/koaTypes.js'
 import { ApprovePendingReviewVideoRequestDto, CheckVideoExistRequestDto, DeleteVideoRequestDto, GetVideoByKvidRequestDto, GetVideoByUidRequestDto, GetVideoFileTusEndpointRequestDto, SearchVideoByKeywordRequestDto, SearchVideoByVideoTagIdRequestDto, UploadVideoRequestDto } from './VideoControllerDto.js'
 
 /**
  * 上传视频
- * @param ctx context
- * @param next context
- * @returns 上传视频的结果
+ * @param ctx 包含视频数据和登录凭据的请求上下文
+ * @param next 后续中间件
+ * @returns 完成权限检查并将上传结果写入响应
  */
 export const updateVideoController = async (ctx: koaCtx, next: koaNext) => {
-	const uid = parseInteger(ctx.cookies.get('uid'))
+	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
 
 	// RBAC 权限验证
-	if (!await isPassRbacCheck({ uid, apiPath: ctx.path }, ctx)) {
+	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path }, ctx)) {
 		return
 	}
 
@@ -24,7 +24,6 @@ export const updateVideoController = async (ctx: koaCtx, next: koaNext) => {
 		title: data.title || '',
 		videoPart: data.videoPart || [],
 		image: data.image || '',
-		uploaderId: data.uploaderId ?? -1,
 		duration: data.duration ?? -1,
 		description: data.description || '',
 		videoCategory: data.videoCategory || '',
@@ -33,10 +32,9 @@ export const updateVideoController = async (ctx: koaCtx, next: koaNext) => {
 		originalLink: data.originalLink,
 		pushToFeed: data.pushToFeed,
 		ensureOriginal: data.ensureOriginal,
-		videoTagList: data.videoTagList || [],
+		videoTagIds: data.videoTagIds,
 	}
-	const esClient = ctx.elasticsearchClient
-	const uploadVideoResponse = await updateVideoService(uploadVideoRequest, uid, token, esClient)
+	const uploadVideoResponse = await updateVideoService(uploadVideoRequest, uuid, token)
 	ctx.body = uploadVideoResponse
 	await next()
 }
@@ -49,9 +47,10 @@ export const updateVideoController = async (ctx: koaCtx, next: koaNext) => {
  * @returns 获取首页要显示的视频
  */
 export const getThumbVideoController = async (ctx: koaCtx, next: koaNext) => {
-	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
-	const getThumbVideoResponse = await getThumbVideoService(uuid, token)
+	const uuid = ctx.cookies.get('uuid')
+	const userDataBootstrapHint = ctx.cookies.get('user-data-bootstrap-hint')
+	const getThumbVideoResponse = await getThumbVideoService(uuid, token, userDataBootstrapHint)
 	ctx.body = getThumbVideoResponse
 	await next()
 }
@@ -63,12 +62,10 @@ export const getThumbVideoController = async (ctx: koaCtx, next: koaNext) => {
  * @returns 获取视频是否存在
  */
 export const checkVideoExistController = async (ctx: koaCtx, next: koaNext) => {
-	const videoId = ctx.query.videoId as string
-	const CheckVideoExistRequestDto: CheckVideoExistRequestDto = {
-		videoId: videoId ? parseInteger(videoId) : -1, // WARN -1 means you can't find any video
+	const checkVideoExistRequest: CheckVideoExistRequestDto = {
+		videoId: parseUnsignedInteger(ctx.query.videoId),
 	}
-	const getVideoByKvidResponse = await checkVideoExistByKvidService(CheckVideoExistRequestDto)
-	ctx.body = getVideoByKvidResponse
+	ctx.body = await checkVideoExistByKvidService(checkVideoExistRequest)
 	await next()
 }
 
@@ -81,12 +78,10 @@ export const checkVideoExistController = async (ctx: koaCtx, next: koaNext) => {
 export const getVideoByKvidController = async (ctx: koaCtx, next: koaNext) => {
 	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
-	const videoId = ctx.query.videoId as string
-	const uploadVideoRequest: GetVideoByKvidRequestDto = {
-		videoId: videoId ? parseInteger(videoId) : -1, // WARN -1 means you can't find any video
+	const getVideoByKvidRequest: GetVideoByKvidRequestDto = {
+		videoId: parseUnsignedInteger(ctx.query.videoId),
 	}
-	const getVideoByKvidResponse = await getVideoByKvidService(uploadVideoRequest, uuid, token)
-	ctx.body = getVideoByKvidResponse
+	ctx.body = await getVideoByKvidService(getVideoByKvidRequest, uuid, token)
 	await next()
 }
 
@@ -132,11 +127,11 @@ export const searchVideoByKeywordController = async (ctx: koaCtx, next: koaNext)
  * @returns 获取到的视频信息
  */
 export const getVideoFileTusEndpointController = async (ctx: koaCtx, next: koaNext) => {
-	const uid = parseInteger(ctx.cookies.get('uid'))
+	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
 
 	// RBAC 权限验证
-	if (!await isPassRbacCheck({ uid, apiPath: ctx.path }, ctx)) {
+	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path }, ctx)) {
 		return
 	}
 
@@ -145,7 +140,7 @@ export const getVideoFileTusEndpointController = async (ctx: koaCtx, next: koaNe
 		uploadMetadata: ctx.get('Upload-Metadata') || '',
 	}
 
-	const destination = await getVideoFileTusEndpointService(uid, token, getVideoFileTusEndpointRequest)
+	const destination = await getVideoFileTusEndpointService(uuid, token, getVideoFileTusEndpointRequest)
 	ctx.set({
 		'Access-Control-Expose-Headers': 'Location',
 		'Access-Control-Allow-Headers': '*',
@@ -164,9 +159,9 @@ export const getVideoFileTusEndpointController = async (ctx: koaCtx, next: koaNe
  * @returns 用于上传视频封面图的预签名 URL 请求响应
  */
 export const getVideoCoverUploadSignedUrlController = async (ctx: koaCtx, next: koaNext) => {
-	const uid = parseInteger(ctx.cookies.get('uid'))
+	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
-	ctx.body = await getVideoCoverUploadSignedUrlService(uid, token)
+	ctx.body = await getVideoCoverUploadSignedUrlService(uuid, token)
 	await next()
 }
 
@@ -188,27 +183,43 @@ export const searchVideoByVideoTagIdController = async (ctx: koaCtx, next: koaNe
 }
 
 /**
- * 根据视频 ID 删除视频
- * @param ctx context
- * @param next context
- * @returns 根据视频 ID 删除视频的请求响应
+ * 删除当前投稿者自己的视频或撤回待审核稿件
+ * @param ctx 包含视频 ID 和登录凭据的请求上下文
+ * @param next 后续中间件
+ * @returns 将删除结果写入响应
  */
-export const deleteVideoByKvidController = async (ctx: koaCtx, next: koaNext) => {
-	const uid = parseInteger(ctx.cookies.get('uid'))
+export const deleteSelfVideoController = async (ctx: koaCtx, next: koaNext) => {
+	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
+	const data = ctx.request.body as Partial<DeleteVideoRequestDto>
+	const request: DeleteVideoRequestDto = { videoId: data?.videoId ?? -1 }
+
+	ctx.body = await deleteSelfVideoService(request, uuid, token, ctx.elasticsearchClient)
+	await next()
+}
+
+/**
+ * 管理员根据视频 ID 删除已公开视频
+ * @param ctx 包含视频 ID 和管理员登录凭据的请求上下文
+ * @param next 后续中间件
+ * @returns 将删除结果写入响应
+ */
+export const adminDeleteVideoController = async (ctx: koaCtx, next: koaNext) => {
+	const adminUuid = ctx.cookies.get('uuid')
+	const adminToken = ctx.cookies.get('token')
 
 	// RBAC 权限验证
-	if (!await isPassRbacCheck({ uid, apiPath: ctx.path }, ctx)) {
+	if (!await isPassRbacCheck({ uuid: adminUuid, apiPath: ctx.path }, ctx)) {
 		return
 	}
 
 	const data = ctx.request.body as Partial<DeleteVideoRequestDto>
 	const deleteVideoRequest: DeleteVideoRequestDto = {
-		videoId: data.videoId ?? -1,
+		videoId: data?.videoId ?? -1,
 	}
 
 	const esClient = ctx.elasticsearchClient
-	ctx.body = await deleteVideoByKvidService(deleteVideoRequest, uid, token, esClient)
+	ctx.body = await adminDeleteVideoService(deleteVideoRequest, adminUuid, adminToken, esClient)
 	await next()
 }
 
@@ -219,15 +230,15 @@ export const deleteVideoByKvidController = async (ctx: koaCtx, next: koaNext) =>
  * @returns 获取待审核视频列表的请求响应
  */
 export const getPendingReviewVideoController = async (ctx: koaCtx, next: koaNext) => {
-	const uid = parseInteger(ctx.cookies.get('uid'))
+	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
 
 	// RBAC 权限验证
-	if (!await isPassRbacCheck({ uid, apiPath: ctx.path }, ctx)) {
+	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path }, ctx)) {
 		return
 	}
 
-	ctx.body = await getPendingReviewVideoService(uid, token)
+	ctx.body = await getPendingReviewVideoService(uuid, token)
 	await next()
 }
 
@@ -238,11 +249,11 @@ export const getPendingReviewVideoController = async (ctx: koaCtx, next: koaNext
  * @returns 通过一个待审核视频的请求响应
  */
 export const approvePendingReviewVideoController = async (ctx: koaCtx, next: koaNext) => {
-	const uid = parseInteger(ctx.cookies.get('uid'))
+	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
 
 	// RBAC 权限验证
-	if (!await isPassRbacCheck({ uid, apiPath: ctx.path }, ctx)) {
+	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path }, ctx)) {
 		return
 	}
 
@@ -251,7 +262,7 @@ export const approvePendingReviewVideoController = async (ctx: koaCtx, next: koa
 		videoId: data.videoId ?? -1,
 	}
 
-	ctx.body = await approvePendingReviewVideoService(approvePendingReviewVideoRequest, uid, token)
+	ctx.body = await approvePendingReviewVideoService(approvePendingReviewVideoRequest, uuid, token, ctx.elasticsearchClient)
 	await next()
 }
 

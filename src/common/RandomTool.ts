@@ -45,8 +45,7 @@ export const generateRandomString = (length: number): string => {
 			let text = ''
 			const possible = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'
 
-			for (let i = 0; i < length; i++)
-				text += possible.charAt(Math.floor(Math.random() * possible.length))
+			for (let i = 0; i < length; i++) { text += possible.charAt(Math.floor(Math.random() * possible.length)) }
 
 			return text
 		} else {
@@ -60,7 +59,7 @@ export const generateRandomString = (length: number): string => {
 }
 
 /**
- * 返回一个区间中的随机整数（包括区间两端的数）
+ * 返回一个闭区间（包括区间两端）中的随机整数
  * @param num1 第一个数
  * @param num2 第二个数
  * @returns 两个数区间的一个随机整数
@@ -75,7 +74,7 @@ export const getRandomNumberInRange = (num1: number, num2: number): number => {
 
 /**
  * 生成不可预测的数字验证码
- * @param 验证码的位数
+ * @param length 验证码的位数
  * @returns 不可预测的数字验证码
  */
 export const generateSecureVerificationNumberCode = (length: number): string => {

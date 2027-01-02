@@ -2,7 +2,7 @@ import { isPassRbacCheck } from '../service/RbacService.js'
 import { adminDeleteVideoCommentService, cancelVideoCommentDownvoteService, cancelVideoCommentUpvoteService, deleteSelfVideoCommentService, emitVideoCommentDownvoteService, emitVideoCommentService, emitVideoCommentUpvoteService, getVideoCommentListByKvidService } from '../service/VideoCommentService.js'
 import { koaCtx, koaNext } from '../type/koaTypes.js'
 import { AdminDeleteVideoCommentRequestDto, CancelVideoCommentDownvoteRequestDto, CancelVideoCommentUpvoteRequestDto, DeleteSelfVideoCommentRequestDto, EmitVideoCommentDownvoteRequestDto, EmitVideoCommentRequestDto, EmitVideoCommentUpvoteRequestDto, GetVideoCommentByKvidRequestDto } from './VideoCommentControllerDto.js'
-import { parseInteger } from '../common/ValidTool.js'
+import { parseInteger, parseUnsignedInteger } from '../common/ValidTool.js'
 
 /**
  * 用户发送视频评论
@@ -36,19 +36,18 @@ export const emitVideoCommentController = async (ctx: koaCtx, next: koaNext) => 
  * @param next context
  */
 export const getVideoCommentListByKvidController = async (ctx: koaCtx, next: koaNext) => {
-	const videoId = ctx.query.videoId as string
 	const page = ctx.query.page as string
 	const pageSize = ctx.query.pageSize as string
 	const getVideoCommentByKvidRequest: GetVideoCommentByKvidRequestDto = {
-		videoId: videoId ? parseInteger(videoId) : -1, // WARN -1 means you can't find any video
+		videoId: parseUnsignedInteger(ctx.query.videoId),
 		pagination: {
 			page: parseInteger(page || '1') ?? 1,
 			pageSize: parseInteger(pageSize) ?? Number.MAX_SAFE_INTEGER,
 		},
 	}
-	const UUID = ctx.cookies.get('uuid')
+	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
-	const videoCommentListResponse = await getVideoCommentListByKvidService(getVideoCommentByKvidRequest, UUID, token)
+	const videoCommentListResponse = await getVideoCommentListByKvidService(getVideoCommentByKvidRequest, uuid, token)
 	ctx.body = videoCommentListResponse
 	await next()
 }
@@ -59,16 +58,21 @@ export const getVideoCommentListByKvidController = async (ctx: koaCtx, next: koa
  * @param next context
  */
 export const emitVideoCommentUpvoteController = async (ctx: koaCtx, next: koaNext) => {
-	const data = ctx.request.body as Partial<EmitVideoCommentUpvoteRequestDto>
-	const uid = parseInteger(ctx.cookies.get('uid'))
+	const data = (ctx.request.body ?? {}) as Partial<EmitVideoCommentUpvoteRequestDto>
+	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
+
+	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path }, ctx)) {
+		return
+	}
+
 	const emitVideoCommentUpvoteRequest: EmitVideoCommentUpvoteRequestDto = {
 		/** KVID 视频 ID */
 		videoId: data.videoId,
-		/** 评论 ID */
-		id: data.id,
+		/** 评论的业务唯一标识 */
+		commentRoute: data.commentRoute,
 	}
-	const emitVideoCommentUpvoteResponse = await emitVideoCommentUpvoteService(emitVideoCommentUpvoteRequest, uid, token)
+	const emitVideoCommentUpvoteResponse = await emitVideoCommentUpvoteService(emitVideoCommentUpvoteRequest, uuid, token)
 	ctx.body = emitVideoCommentUpvoteResponse
 	await next()
 }
@@ -79,16 +83,21 @@ export const emitVideoCommentUpvoteController = async (ctx: koaCtx, next: koaNex
  * @param next context
  */
 export const emitVideoCommentDownvoteController = async (ctx: koaCtx, next: koaNext) => {
-	const data = ctx.request.body as Partial<EmitVideoCommentDownvoteRequestDto>
-	const uid = parseInteger(ctx.cookies.get('uid'))
+	const data = (ctx.request.body ?? {}) as Partial<EmitVideoCommentDownvoteRequestDto>
+	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
-	const emitVideoCommentUpvoteRequest: EmitVideoCommentDownvoteRequestDto = {
+
+	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path }, ctx)) {
+		return
+	}
+
+	const emitVideoCommentDownvoteRequest: EmitVideoCommentDownvoteRequestDto = {
 		/** KVID 视频 ID */
 		videoId: data.videoId,
-		/** 评论 ID */
-		id: data.id,
+		/** 评论的业务唯一标识 */
+		commentRoute: data.commentRoute,
 	}
-	const emitVideoCommentDownvoteResponse = await emitVideoCommentDownvoteService(emitVideoCommentUpvoteRequest, uid, token)
+	const emitVideoCommentDownvoteResponse = await emitVideoCommentDownvoteService(emitVideoCommentDownvoteRequest, uuid, token)
 	ctx.body = emitVideoCommentDownvoteResponse
 	await next()
 }
@@ -99,16 +108,21 @@ export const emitVideoCommentDownvoteController = async (ctx: koaCtx, next: koaN
  * @param next context
  */
 export const cancelVideoCommentUpvoteController = async (ctx: koaCtx, next: koaNext) => {
-	const data = ctx.request.body as Partial<CancelVideoCommentUpvoteRequestDto>
-	const uid = parseInteger(ctx.cookies.get('uid'))
+	const data = (ctx.request.body ?? {}) as Partial<CancelVideoCommentUpvoteRequestDto>
+	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
+
+	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path }, ctx)) {
+		return
+	}
+
 	const cancelVideoCommentUpvoteRequest: CancelVideoCommentUpvoteRequestDto = {
 		/** KVID 视频 ID */
 		videoId: data.videoId,
-		/** 评论 ID */
-		id: data.id,
+		/** 评论的业务唯一标识 */
+		commentRoute: data.commentRoute,
 	}
-	const emitVideoCommentResponse = await cancelVideoCommentUpvoteService(cancelVideoCommentUpvoteRequest, uid, token)
+	const emitVideoCommentResponse = await cancelVideoCommentUpvoteService(cancelVideoCommentUpvoteRequest, uuid, token)
 	ctx.body = emitVideoCommentResponse
 	await next()
 }
@@ -119,16 +133,21 @@ export const cancelVideoCommentUpvoteController = async (ctx: koaCtx, next: koaN
  * @param next context
  */
 export const cancelVideoCommentDownvoteController = async (ctx: koaCtx, next: koaNext) => {
-	const data = ctx.request.body as Partial<CancelVideoCommentDownvoteRequestDto>
-	const uid = parseInteger(ctx.cookies.get('uid'))
+	const data = (ctx.request.body ?? {}) as Partial<CancelVideoCommentDownvoteRequestDto>
+	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
+
+	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path }, ctx)) {
+		return
+	}
+
 	const cancelVideoCommentDownvoteRequest: CancelVideoCommentDownvoteRequestDto = {
 		/** KVID 视频 ID */
 		videoId: data.videoId,
-		/** 评论 ID */
-		id: data.id,
+		/** 评论的业务唯一标识 */
+		commentRoute: data.commentRoute,
 	}
-	const emitVideoCommentResponse = await cancelVideoCommentDownvoteService(cancelVideoCommentDownvoteRequest, uid, token)
+	const emitVideoCommentResponse = await cancelVideoCommentDownvoteService(cancelVideoCommentDownvoteRequest, uuid, token)
 	ctx.body = emitVideoCommentResponse
 	await next()
 }
@@ -140,7 +159,7 @@ export const cancelVideoCommentDownvoteController = async (ctx: koaCtx, next: ko
  */
 export const deleteSelfVideoCommentController = async (ctx: koaCtx, next: koaNext) => {
 	const data = ctx.request.body as Partial<DeleteSelfVideoCommentRequestDto>
-	const uid = parseInteger(ctx.cookies.get('uid'))
+	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
 	const deleteSelfVideoCommentRequest: DeleteSelfVideoCommentRequestDto = {
 		/** KVID 视频 ID */
@@ -148,7 +167,7 @@ export const deleteSelfVideoCommentController = async (ctx: koaCtx, next: koaNex
 		/** 评论的路由 */
 		commentRoute: data.commentRoute,
 	}
-	const deleteSelfVideoCommentResponse = await deleteSelfVideoCommentService(deleteSelfVideoCommentRequest, uid, token)
+	const deleteSelfVideoCommentResponse = await deleteSelfVideoCommentService(deleteSelfVideoCommentRequest, uuid, token)
 	ctx.body = deleteSelfVideoCommentResponse
 	await next()
 }
@@ -160,11 +179,11 @@ export const deleteSelfVideoCommentController = async (ctx: koaCtx, next: koaNex
  */
 export const adminDeleteVideoCommentController = async (ctx: koaCtx, next: koaNext) => {
 	const data = ctx.request.body as Partial<AdminDeleteVideoCommentRequestDto>
-	const uid = parseInteger(ctx.cookies.get('uid'))
+	const uuid = ctx.cookies.get('uuid')
 	const token = ctx.cookies.get('token')
 
 	// RBAC 权限验证
-	if (!await isPassRbacCheck({ uid, apiPath: ctx.path }, ctx)) {
+	if (!await isPassRbacCheck({ uuid, apiPath: ctx.path }, ctx)) {
 		return
 	}
 
@@ -174,7 +193,7 @@ export const adminDeleteVideoCommentController = async (ctx: koaCtx, next: koaNe
 		/** 评论的路由 */
 		commentRoute: data.commentRoute,
 	}
-	const adminDeleteVideoCommentResponse = await adminDeleteVideoCommentService(adminDeleteVideoCommentRequest, uid, token)
+	const adminDeleteVideoCommentResponse = await adminDeleteVideoCommentService(adminDeleteVideoCommentRequest, uuid, token)
 	ctx.body = adminDeleteVideoCommentResponse
 	await next()
 }

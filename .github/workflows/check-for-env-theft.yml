@@ -1,27 +1,49 @@
 name: Check for env theft
 
 on:
-  pull_request:
-    branches:
-      - '**'
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+# 同一 PR 的检查依次执行，避免连续推送时重复留言。
+concurrency:
+  group: env-warning-${{ github.event.pull_request.number }}
+  queue: max
 
 jobs:
   check-process-env:
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v2
-
-    - name: Fetch target branch
+    # Only read the diff; never check out or execute PR code with a write token.
+    - name: Check environment access and notify the PR
+      shell: bash
       run: |
-        git fetch origin ${{ github.base_ref }}
+        gh pr diff "$PR_NUMBER" --color never > "$RUNNER_TEMP/pr.diff"
+        warningIds=$(gh api --paginate "repos/$GH_REPO/issues/$PR_NUMBER/comments?per_page=100" --jq '
+          .[] | select(.user.login == "github-actions[bot]")
+              | select(.body | startswith("Potential environment variable theft detected:"))
+              | .id')
 
-    - name: Search for process.env in code diff
-      run: |
-        # Check for changes in code (not just file names)
-        if git diff origin/${{ github.base_ref }} --unified=0 | grep -E "^\+.*process.env"; then
-          echo "Found process.env in changed code, check failed!"
+        if grep -qE '^\+.*process\.env' "$RUNNER_TEMP/pr.diff"; then
+          if [[ -n "$warningIds" ]]; then
+            exit 1
+          fi
+
+          gh pr comment "$PR_NUMBER" --body 'Potential environment variable theft detected: this PR adds references to `process.env`. Please review whether these changes could expose secrets. This is a heuristic warning, not proof of theft.'
           exit 1
-        else
-          echo "No process.env found in changed code, check passed!"
+        elif [[ $? -ne 1 ]]; then
+          # grep 返回 1 才表示没有匹配，读取失败时保留原警告。
+          exit 1
         fi
+
+        # 旧版可能留下多条警告。改为“已修改”后，再次命中时会重新提醒。
+        for id in $warningIds; do
+          gh api --method PATCH "repos/$GH_REPO/issues/comments/$id" -f body='**已修改** 本次检查未发现新增的环境变量读取。' --silent
+        done

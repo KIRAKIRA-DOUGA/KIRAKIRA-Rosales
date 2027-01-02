@@ -1,4 +1,4 @@
-import { logging } from "../service/loggingService.js"
+import { logging } from '../service/loggingService.js'
 
 /**
  *
@@ -33,7 +33,7 @@ type NestedArray<T> = T | NestedArray<T>[]
  * // ? 去重时，对象的属性顺序发生变化时无法比较, {foo: 1, bar: 2} 和 {bar: 2, foo: 1} 算作不同的对象，性能更好
  * BY: ChatGPT-4, 02
  *
- * @param array 被去重的数组
+ * @param inputArray 被去重的数组
  * @returns 去重完成的数组
  */
 export const removeDuplicateObjectsInDeepArrayStrong = <T>(inputArray: NestedArray<T>): T[] => {
@@ -68,13 +68,18 @@ export const removeDuplicateObjectsInDeepArrayStrong = <T>(inputArray: NestedArr
 			logging('ERROR', 'something error in function removeDuplicateObjectsStrongInDeepArray, required data "inputArray" is empty')
 			return []
 		}
-	} catch (error) {
+	} catch (_error) {
 		logging('ERROR', 'something error in function removeDuplicateObjectsStrongInDeepArray')
 		return []
 	}
 }
 
-// 对象比较函数
+/**
+ * 按键名和属性值比较两个对象
+ * @param a 第一个对象
+ * @param b 第二个对象
+ * @returns 两个对象均存在、键名相同且每个对应属性值严格相等时返回 true
+ */
 const objectsAreEqual = <T>(a: T, b: T): boolean => {
 	if (a && b) {
 		const keysA = Object.keys(a).sort()
@@ -103,7 +108,7 @@ const objectsAreEqual = <T>(a: T, b: T): boolean => {
  * // > 去重时，对象的属性顺序发生变化时仍然可以比较，{foo: 1, bar: 2} 和 {bar: 2, foo: 1} 算作相同的对象，性能降低
  * BY: ChatGPT-4, 02
  *
- * @param array 被去重的数组
+ * @param inputArray 被去重的数组
  * @returns 去重完成的数组
  */
 export const removeDuplicateObjectsInDeepArrayAndDeepObjectStrong = <T>(inputArray: NestedArray<T>): T[] => {
@@ -133,7 +138,7 @@ export const removeDuplicateObjectsInDeepArrayAndDeepObjectStrong = <T>(inputArr
 			logging('ERROR', 'something error in function removeDuplicateObjectsStrongInDeepArray, required data "inputArray" is empty')
 			return []
 		}
-	} catch (error) {
+	} catch (_error) {
 		logging('ERROR', 'something error in function removeDuplicateObjectsStrongInDeepArray')
 		return []
 	}
@@ -153,8 +158,8 @@ export const mergeAndDeduplicateObjectArrays = <T>(arr1: T[], arr2: T[]): T[] =>
 		// 检查数组是否为空
 		if (arr1 || arr2) {
 			// 处理空数组情况
-			if (arr1 === undefined || arr1 === null) return arr2
-			if (arr2 === undefined || arr2 === null) return arr1
+			if (arr1 === undefined || arr1 === null) { return arr2 }
+			if (arr2 === undefined || arr2 === null) { return arr1 }
 
 			// 合并数组并去重
 			const mergedArray: T[] = [...arr1, ...arr2]
@@ -172,7 +177,7 @@ export const mergeAndDeduplicateObjectArrays = <T>(arr1: T[], arr2: T[]): T[] =>
 			logging('ERROR', 'something error in function mergeAndDeduplicateObjectArrays, required data "inputArray(arr1 and arr2)" is empty')
 			return []
 		}
-	} catch (error) {
+	} catch (_error) {
 		logging('ERROR', 'something error in function mergeAndDeduplicateObjectArrays')
 		return []
 	}

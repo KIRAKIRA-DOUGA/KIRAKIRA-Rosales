@@ -1,5 +1,5 @@
 import { CreateVideoTagRequestDto, CreateVideoTagResponseDto, GetVideoTagByTagIdRequestDto, GetVideoTagByTagIdResponseDto, SearchVideoTagRequestDto, SearchVideoTagResponseDto } from '../controller/VideoTagControllerDto.js'
-import { checkUserTokenService } from './UserService.js'
+import { checkUserTokenByUuidService } from './UserService.js'
 import { getNextSequenceValueService } from './SequenceValueService.js'
 import { VideoTagSchema } from '../dbPool/schema/VideoTagSchema.js'
 import { InferSchemaType } from 'mongoose'
@@ -10,14 +10,14 @@ import { logging } from './loggingService.js'
 /**
  * 创建视频 TAG
  * @param createVideoTagRequest 创建视频 TAG 的请求载荷，即 TAG 数据
- * @param uid 用户 ID
+ * @param uuid 当前用户的 UUID
  * @param token 用户安全令牌
  * @returns 创建视频 TAG 的响应结果
  */
-export const createVideoTagService = async (createVideoTagRequest: CreateVideoTagRequestDto, uid: number, token: string): Promise<CreateVideoTagResponseDto> => {
+export const createVideoTagService = async (createVideoTagRequest: CreateVideoTagRequestDto, uuid: string, token: string): Promise<CreateVideoTagResponseDto> => {
 	try {
 		if (checkCreateVideoTagRequest(createVideoTagRequest)) {
-			if ((await checkUserTokenService(uid, token)).success) {
+			if ((await checkUserTokenByUuidService(uuid, token)).success) {
 				try {
 					const { collectionName, schemaInstance } = VideoTagSchema
 					type videoTagListType = InferSchemaType<typeof schemaInstance>
@@ -45,7 +45,7 @@ export const createVideoTagService = async (createVideoTagRequest: CreateVideoTa
 						logging('ERROR', '创建视频 TAG 时出错，获取到的 TAG 自增编号为空')
 						return { success: false, message: '创建视频 TAG 时出错，生成的 TAG 编号为空' }
 					}
-				} catch (error) {
+				} catch (_error) {
 					logging('ERROR', '创建视频 TAG 时出错，获取 TAG 自增编号时出错')
 					return { success: false, message: '创建视频 TAG 时出错，获取 TAG 编号时出错' }
 				}
@@ -85,7 +85,7 @@ export const searchVideoTagService = async (searchVideoTagRequest: SearchVideoTa
 
 			try {
 				const searchVideoTagResult = await selectDataFromMongoDB<VideoTag>(where, select, schemaInstance, collectionName)
-				const result = searchVideoTagResult?.result as unknown as SearchVideoTagResponseDto['result']
+				const result = searchVideoTagResult?.result as SearchVideoTagResponseDto['result']
 				if (searchVideoTagResult.success) {
 					if (result?.length > 0) {
 						return { success: true, message: '搜索视频 TAG 成功', result }
@@ -131,7 +131,7 @@ export const getVideoTagByTagIdService = async (getVideoTagByTagIdRequest: GetVi
 
 			try {
 				const searchVideoTagResult = await selectDataFromMongoDB<VideoTag>(where, select, schemaInstance, collectionName)
-				const result = searchVideoTagResult?.result as unknown as SearchVideoTagResponseDto['result']
+				const result = searchVideoTagResult?.result as SearchVideoTagResponseDto['result']
 				if (searchVideoTagResult.success) {
 					if (result?.length > 0) {
 						return { success: true, message: '获取视频 TAG 成功', result }
@@ -162,10 +162,12 @@ export const getVideoTagByTagIdService = async (getVideoTagByTagIdRequest: GetVi
  * @returns 合法返回 true, 不合法返回 false
  */
 const checkCreateVideoTagRequest = (createVideoTagRequest: CreateVideoTagRequestDto): boolean => {
-	const isAllTagItemNotNull = createVideoTagRequest?.tagNameList?.every(tag => tag && tag.lang && tag.tagName?.length > 0 && tag.tagName.every(tagName => !!tagName.name))
-	return (
-		createVideoTagRequest && createVideoTagRequest?.tagNameList?.length > 0
-		&& isAllTagItemNotNull
+	const languages = createVideoTagRequest?.tagNameList
+	return Array.isArray(languages) && languages.length > 0 && languages.every(language =>
+		typeof language?.lang === 'string' && language.lang.length > 0
+		&& Array.isArray(language.tagName) && language.tagName.length > 0
+		&& language.tagName.every(name => typeof name?.name === 'string' && name.name.length > 0
+			&& typeof name.isDefault === 'boolean' && typeof name.isOriginalTagName === 'boolean'),
 	)
 }
 

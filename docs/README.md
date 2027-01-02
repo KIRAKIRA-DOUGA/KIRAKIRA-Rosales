@@ -47,11 +47,11 @@ git clone https://github.com/KIRAKIRA-DOUGA/KIRAKIRA-Rosales.git
 
 ### 2. 设置环境变量
 > [!IMPORTANT]
-> 下方的示例代码中并不包含全部环境变量，在实际使用时必须为每一个环境变量赋值。
+> 下方仅列出部分环境变量。MongoDB 使用包含数据库名称的 `MONGODB_URI`，认证与 TLS 的可选配置见 [MongoDB 连接配置](mongodb-connection.md)。
 > 全部环境变量及其作用请参阅：[.env.template](https://github.com/KIRAKIRA-DOUGA/KIRAKIRA-Rosales/blob/develop/.env.template)。
 ``` powershell
 # 对于不同操作系统，设置环境变量的方式也不同。以下为 Windows PowerShell 的示例
-$env:SERVER_PORT="9999"
+$env:SERVER_PORT="30000"
 $env:SERVER_ENV="dev"
 $env:SERVER_ROOT_URL="kirakira.moe"
 ...
@@ -75,8 +75,8 @@ npm run dev-hot
 
 
 ### 4. 检查
-成功执行以上命令后，您应该会获得一个监听 9999（或您在环境变量中自定义的）端口的 KIRAKIRA-Rosales 开发服务器。🎉
-在您的浏览器中输入 https://localhost:9999 即可测试运行状态。如果已经正常启动完毕，应当可以看到 “Hello World” 或类似字样。
+成功执行以上命令后，您应该会获得一个监听 30000（或您在环境变量中自定义的）端口的 KIRAKIRA-Rosales 开发服务器。🎉
+在您的浏览器中输入 https://localhost:30000 即可测试运行状态。如果已经正常启动完毕，应当可以看到 “Hello World” 或类似字样。
 
 在此基础上，您可以编写、贡献代码，参与 KIRAKIRA 项目开发。
 
@@ -177,7 +177,7 @@ await next()
 这一行代码的作用是等待下一个中间件执行完成，如果没有下一个，则完成请求并将响应返回给客户端。
 
 以上便是 KIRAKIRA-Rosales 通过 Koa 响应一个网络请求的最简单的流程。
-打开您的浏览器，在地址栏输入`https://localhost:9999?something=Beautiful` 后回车，您将会在页面中看到 `Hello Beautiful World` 字样。🎉
+打开您的浏览器，在地址栏输入`https://localhost:30000?something=Beautiful` 后回车，您将会在页面中看到 `Hello Beautiful World` 字样。🎉
 
 
 ### 路由
@@ -227,7 +227,7 @@ HTTP 请求的 URL 中可以传递数据。
 使用 URL 传递数据时，本项目倾向于使用 [Parameters (参数)](https://developer.mozilla.org/en-US/docs/Learn/Common_questions/Web_mechanics/What_is_a_URL#parameters) 而不是 [Path (路径)](https://developer.mozilla.org/en-US/docs/Learn/Common_questions/Web_mechanics/What_is_a_URL#path_to_resource)，因为 Path 需要动态路由匹配。
 ``` shell
 # 使用 curl 命令向一个带有 Parameters 的 URL 发送 GET 请求
-curl https://localhost:9999?something=Beautiful
+curl https://localhost:30000?something=Beautiful
 ```
 
 > [!IMPORTANT]
@@ -249,7 +249,7 @@ const something = ctx.query.something
 
 ``` shell
 # 使用 curl 命令向一个 URL 发送带有请求体的 POST 请求
-curl -d "param1=value1&param2=value2" -X POST https://localhost:9999/xxxxx
+curl -d "param1=value1&param2=value2" -X POST https://localhost:30000/xxxxx
 ```
 在后端 Controller 函数中，你可以从 ctx 对象中获取请求体数据
 ``` typescript
@@ -293,8 +293,9 @@ await next() // 假设已经是最后一个中间件
 在程序初始化时，会立即执行 `src\dbPool\DbClusterPool.ts` 文件中的 `connectMongoDBCluster` 函数，该函数首先会读取环境变量中的连接字符串和数据库账号密码等数据，然后创建数据库连接池。创建的连接池是在 Mongoose 内部维护的，Mongoose 暴露一个 `mongoose` 实例用来执行数据库增删改查操作，用户无需关心连接池的具体实现及负载均衡问题。
 
 > [!IMPORTANT]
-> 对于副本集，写操作总是向主分片提交，随后再由主分片同步至副本分片。
-> 而读操作偏好则由用户设置，本程序默认的数据库读偏好为优先从副本中读取，但在某些情况下会覆盖这个设置，比如说使用事务时会优先从主读取。
+> 在副本集中，写入由主节点处理，再复制到副本节点。
+> 普通读取默认使用 `secondaryPreferred`，优先从副本节点读取。调用共通 CRUD 时，`session` 和 `readPreference` 都可以省略，同时传入会产生 TypeScript 类型错误。
+> `createAndStartSession()` 在启动事务时指定 `primary`，事务内的操作只需传 `{ session }`。
 
 使用 Mongoose 暴露的 `mongoose` 实例，用户可以直接执行增删改查操作，本项目在 `src\dbPool\DbClusterPool.ts` 文件中也封装了带有类型约束的便捷函数来执行这些操作。
 
@@ -455,5 +456,5 @@ docker buildx build --platform linux/amd64,linux/arm64 -t <username>/<repo-name>
 > 生产环境及容器镜像环境也不要忘记配置环境变量！
 
 ## 六、开源与安全
-* 本项目遵守 BSD-3-Clause license 开源协议。
+* 本项目采用 [GNU Affero General Public License v3.0 only（AGPL-3.0）](../LICENSE)。
 * 一般问题请创建 Issue，涉及隐私或报告安全问题请前往 [Discord 频道](https://discord.gg/maveEWn6VP)。

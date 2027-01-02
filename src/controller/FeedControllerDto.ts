@@ -1,7 +1,5 @@
-import { ThumbVideoResponseDto } from "./VideoControllerDto.js"
-
 // marker.ts
-const ONLY_IN_TS_FILE = Symbol("ONLY_IN_TS_FILE") // WARN: DO NOT RENAME THIS FILE AS `*.d.ts`
+const ONLY_IN_TS_FILE = Symbol('ONLY_IN_TS_FILE') // WARN: DO NOT RENAME THIS FILE AS `*.d.ts`
 void ONLY_IN_TS_FILE
 
 /** 关注的类型 */
@@ -55,16 +53,16 @@ export type UnfollowingUploaderResponseDto = {
 /**
  * 动态分组
  */
-type FeedGroup = {
+export type FeedGroup = {
 	/** 动态分组的 UUID - 非空 */
 	feedGroupUuid: string,
 	/** 动态分组的名称 - 非空 */
 	feedGroupName: string,
-	/** 动态分组创建者 UUID - 非空 */
-	feedGroupCreatorUuid: string,
-	/** 动态分组中的用户 - 非空 */
-	uuidList: string[],
-	/** 动态分组的自定义封面 */
+	/** 动态分组创建者的公开 UID - 非空 */
+	feedGroupCreatorUid: number,
+	/** 动态分组中成员的公开 UID - 非空 */
+	uidList: number[],
+	/** 通过本站上传的分组封面图片 ID，空值表示默认封面 */
 	customCover?: string,
 	/** 系统专用字段-最后编辑时间 - 非空 */
 	editDateTime: number,
@@ -80,14 +78,14 @@ export type CreateFeedGroupRequestDto = {
 	feedGroupName: string;
 	/** 创建动态分组时包含 UID 列表 */
 	withUidList?: number[];
-	/** 创建动态分组时包含自定义动态分组封面 */
-	withCustomCoverUrl?: string;
 };
 
 /**
  * 创建动态分组的请求响应
  */
 export type CreateFeedGroupResponseDto = {
+	/** 新建分组的 UUID，可用于设置该分组的封面 */
+	feedGroupUuid?: string;
 	/** 执行结果 */
 	success: boolean;
 	/** 一次添加了太多 UID */
@@ -172,29 +170,43 @@ export type GetFeedGroupCoverUploadSignedUrlResponseDto = {
 	success: boolean;
 	/** 附加的文本消息 */
 	message?: string;
-	/** 请求到的视频封面图上传预签名 URL 数据 */
+	/** 动态分组封面的上传地址和图片 ID */
 	result?: {
 		/** 预签名 URL */
 		signedUrl: string;
-		/** 文件名 */
+		/** 官方图片 ID，上传成功后作为 coverImageId 提交 */
 		fileName: string;
 	};
 }
 
+/** 修改动态分组封面的请求载荷 */
+export type UpdateFeedGroupCoverRequestDto = {
+	/** 要更换封面的动态分组 UUID */
+	feedGroupUuid: string;
+	/** 官方上传接口返回的图片 ID，上传完成后传入，空字符串表示恢复默认封面 */
+	coverImageId: string;
+}
+
+/** 修改动态分组封面的请求响应 */
+export type UpdateFeedGroupCoverResponseDto = {
+	/** 执行结果 */
+	success: boolean;
+	/** 附加的文本消息 */
+	message?: string;
+}
+
 /**
- * 删除动态分组的请求载荷
+ * 更新已有动态分组信息的请求载荷
  */
 export type CreateOrEditFeedGroupInfoRequestDto = {
-	/** 要删除动态分组的 UUID */
+	/** 要更新的动态分组的 UUID */
 	feedGroupUuid: string;
 	/** 动态分组的名字 */
-	feedGroupName?: string;
-	/** 创建动态分组时包含自定义动态分组封面 */
-	feedGroupCustomCoverUrl?: string;
+	feedGroupName: string;
 }
 
 /***
- * 创建或更新动态分组信息的请求响应
+ * 更新已有动态分组信息的请求响应
  */
 export type CreateOrEditFeedGroupInfoResponseDto = {
 	/** 执行结果 */
@@ -203,24 +215,6 @@ export type CreateOrEditFeedGroupInfoResponseDto = {
 	message?: string;
 	/** 如果成功，返回动态分组 */
 	feedGroupResult?: FeedGroup
-}
-
-/**
- * 管理员通过动态分组信息更新审核的请求载荷
- */
-export type AdministratorApproveFeedGroupInfoChangeRequestDto = {
-	/** 动态分组的 UUID */
-	feedGroupUuid: string;
-}
-
-/**
- * 管理员通过动态分组信息更新审核的请求响应
- */
-export type AdministratorApproveFeedGroupInfoChangeResponseDto = {
-	/** 执行结果 */
-	success: boolean;
-	/** 附加的文本消息 */
-	message?: string;
 }
 
 /**
@@ -267,6 +261,32 @@ export type GetFeedContentRequestDto = {
 	};
 }
 
+/** 动态中的视频信息。 */
+type FeedVideo = {
+	/** 视频 ID (KVID) */
+	videoId: number;
+	/** 视频标题 */
+	title: string;
+	/** 封面图链接 */
+	image?: string;
+	/** 视频上传的日期，时间戳格式 */
+	uploadDate?: number;
+	/** 视频播放量 */
+	watchedCount?: number;
+	/** 视频作者名 */
+	uploader?: string;
+	/** 视频作者昵称 */
+	uploaderNickname?: string;
+	/** 创作者 UID */
+	uploaderId?: number;
+	/** 视频时长，单位 ms */
+	duration?: number;
+	/** 视频描述 */
+	description?: string;
+	/** 是否被屏蔽 */
+	isBlockedByOther?: boolean;
+}
+
 /**
  * 获取动态内容的请求响应
  */
@@ -288,7 +308,7 @@ export type GetFeedContentResponseDto = {
 		/** 内容数量 */
 		count: number;
 		/** 内容 */
-		content: ThumbVideoResponseDto['videos'];
+		content: FeedVideo[];
 	};
 }
 
